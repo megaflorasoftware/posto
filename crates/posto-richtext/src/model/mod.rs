@@ -16,5 +16,5 @@ pub use fragment::Fragment;
 pub use mark::{find_mark, remove_kind};
 pub use node::*;
 pub use resolved::{NodeRange, PositionError, ResolvedPos};
-pub use schema::{check, mark_from_json, node_from_json, SchemaError};
+pub use schema::{check, check_content, mark_from_json, node_from_json, SchemaError};
 pub use slice::{replace, ReplaceError, Slice};

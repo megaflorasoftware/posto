@@ -88,7 +88,8 @@ fn collect(parent: &Node, start: usize, found: &mut Vec<Named>) {
             NodeKind::Image
                 | NodeKind::BlockImage
                 | NodeKind::MdxComponent
-                | NodeKind::MdxRawInline
+                | NodeKind::RawBlock
+                | NodeKind::RawInline
                 | NodeKind::HtmlBlock
                 | NodeKind::HtmlInline
         ) {
@@ -108,10 +109,10 @@ fn collect(parent: &Node, start: usize, found: &mut Vec<Named>) {
 #[cfg(test)]
 mod tests {
     use super::NodeIds;
-    use posto_richtext::markdown::{parse, MarkdownOptions};
+    use posto_richtext::markdown::{parse, BodySyntax};
 
     fn doc(markdown: &str) -> std::sync::Arc<posto_richtext::model::Node> {
-        parse(markdown, MarkdownOptions { mdx: true })
+        parse(markdown, &BodySyntax::MDX)
     }
 
     fn ids(ids: &NodeIds) -> Vec<u64> {

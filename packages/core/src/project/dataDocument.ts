@@ -1,14 +1,18 @@
-import { Document, parseDocument } from "yaml";
+import type { Document } from "yaml";
 import { parse as parseToml, stringify as stringifyToml } from "smol-toml";
 import {
   appendListItem,
   deleteValue,
   getValue,
+  makeList,
   moveListItem,
+  parseYaml,
   removeListItem,
   setValue,
+  withLineEndings,
+  yamlText,
   type ValuePath,
-} from "../pagescms/frontmatter";
+} from "../site/frontmatter";
 
 export type DataDocumentFormat = "json" | "yaml" | "toml";
 
@@ -20,9 +24,31 @@ export interface DataEntryLocator {
 
 export interface ParsedDataDocument {
   format: DataDocumentFormat;
+  /** The text it was read from. */
+  source: string;
   value: unknown;
   yaml?: Document;
   error?: string;
+  /** Why the document can be read but not written. */
+  readOnly?: string;
+}
+
+/** Rust edits TOML in place. The writer here would drop its comments. */
+const TOML_COMMENTS =
+  "This file has comments, which editing it on this device would remove. Edit it on a computer.";
+
+/** The same for JSON's numbers: this device knows `1.0` and very large ones as
+ * something else. */
+const JSON_NUMBERS =
+  "This file has numbers that editing it on this device would change. Edit it on a computer.";
+
+function hasOwnNumbers(source: string): boolean {
+  const numbers = source.replace(/"(?:[^"\\]|\\.)*"/g, "").match(/-?\d[\d.eE+-]*/g) ?? [];
+  return numbers.some((text) => String(Number(text)) !== text);
+}
+
+function requireWritable(parsed: ParsedDataDocument): void {
+  if (parsed.readOnly) throw new Error(parsed.readOnly);
 }
 
 function isRecord(value: unknown): value is Record<string, unknown> {
@@ -45,20 +71,31 @@ export function dataDocumentFormat(path: string): DataDocumentFormat | null {
   return null;
 }
 
+/** Whether a data file can be an entry as a whole: an object, or nothing yet. */
+export function holdsFields(source: string, format: DataDocumentFormat): boolean {
+  const { error, value } = parseDataDocument(source, format);
+  return error === undefined && (value === null || isRecord(value));
+}
+
 export function parseDataDocument(source: string, format: DataDocumentFormat): ParsedDataDocument {
   try {
     if (format === "yaml") {
-      const yaml = parseDocument(source);
+      const yaml = parseYaml(source);
       const error = yaml.errors[0]?.message;
-      return { format, yaml, value: error ? undefined : yaml.toJS(), error };
+      return { format, source, yaml, value: error ? undefined : yaml.toJS(), error };
     }
-    return {
-      format,
-      value: format === "json" ? JSON.parse(source) : parseToml(source),
-    };
+    const value = format === "json" ? JSON.parse(source) : parseToml(source);
+    if (format === "toml" && source.includes("#")) {
+      return { format, source, value, readOnly: TOML_COMMENTS };
+    }
+    if (format === "json" && hasOwnNumbers(source)) {
+      return { format, source, value, readOnly: JSON_NUMBERS };
+    }
+    return { format, source, value };
   } catch (error) {
     return {
       format,
+      source,
       value: undefined,
       error: error instanceof Error ? error.message : String(error),
     };
@@ -153,6 +190,7 @@ export function setDataValue(
   value: unknown,
   options?: { dateField?: boolean },
 ): void {
+  requireWritable(parsed);
   if (parsed.yaml) setValue(parsed.yaml, path, value, options);
   else {
     const target = ensureParent(parsed.value, path);
@@ -161,6 +199,7 @@ export function setDataValue(
 }
 
 export function deleteDataValue(parsed: ParsedDataDocument, path: ValuePath): void {
+  requireWritable(parsed);
   if (parsed.yaml) deleteValue(parsed.yaml, path);
   else {
     const target = parentAt(parsed.value, path);
@@ -168,11 +207,18 @@ export function deleteDataValue(parsed: ParsedDataDocument, path: ValuePath): vo
   }
 }
 
+export function makeDataList(parsed: ParsedDataDocument, path: ValuePath, items: unknown[]): void {
+  requireWritable(parsed);
+  if (parsed.yaml) makeList(parsed.yaml, path, items);
+  else setDataValue(parsed, path, items);
+}
+
 export function appendDataListItem(
   parsed: ParsedDataDocument,
   path: ValuePath,
   value: unknown,
 ): void {
+  requireWritable(parsed);
   if (parsed.yaml) appendListItem(parsed.yaml, path, value);
   else {
     const current = plainAt(parsed, path);
@@ -186,6 +232,7 @@ export function removeDataListItem(
   path: ValuePath,
   index: number,
 ): void {
+  requireWritable(parsed);
   if (parsed.yaml) removeListItem(parsed.yaml, path, index);
   else {
     const current = plainAt(parsed, path);
@@ -199,6 +246,7 @@ export function moveDataListItem(
   from: number,
   to: number,
 ): void {
+  requireWritable(parsed);
   if (parsed.yaml) moveListItem(parsed.yaml, path, from, to);
   else {
     const current = plainAt(parsed, path);
@@ -209,12 +257,25 @@ export function moveDataListItem(
 }
 
 export function serializeDataDocument(parsed: ParsedDataDocument): string {
-  if (parsed.yaml) return parsed.yaml.toString({ lineWidth: 0 });
-  if (parsed.format === "json") return JSON.stringify(parsed.value, null, 2) + "\n";
-  return stringifyToml(parsed.value as Record<string, unknown>);
+  const { source, value } = parsed;
+  if (parsed.yaml) return yamlText(parsed.yaml, source);
+  const text =
+    parsed.format === "json"
+      ? jsonText(value, source)
+      : stringifyToml(value as Record<string, unknown>);
+  return withLineEndings(text, source);
+}
+
+/** `value` indented the way `source` is, or on one line if that is. */
+function jsonText(value: unknown, source: string): string {
+  const indent = /\n([ \t]+)\S/.exec(source)?.[1];
+  const onOneLine = indent === undefined && /[[{][^\n]*\S[^\n]*[\]}]\s*$/.test(source.trim());
+  const text = JSON.stringify(value, null, onOneLine ? undefined : (indent ?? 2));
+  return source.trim() === "" || source.endsWith("\n") ? `${text}\n` : text;
 }
 
 export function removeDataEntry(parsed: ParsedDataDocument, locator: DataEntryLocator): void {
+  requireWritable(parsed);
   const target = parentAt(parsed.yaml ? parsed.yaml.toJS() : parsed.value, locator.path);
   if (parsed.yaml) {
     const parentPath = locator.path.slice(0, -1);

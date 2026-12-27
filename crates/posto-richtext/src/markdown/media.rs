@@ -1,10 +1,8 @@
 //! Media dropped or picked into the body: the path the markdown stores and
 //! the node that goes into the document (`packages/editor/src/markdownMedia.ts`).
 
-use super::js::{slice_utf16_from, utf16_len};
 use super::json::{to_model, JMark, JNode};
 use crate::model::Node;
-use posto_core::pagescms::config::relative_media_path;
 use serde::{Deserialize, Serialize};
 use serde_json::{Map, Value};
 use std::sync::Arc;
@@ -58,56 +56,6 @@ pub fn media_kind(path: &str) -> MediaKind {
     } else {
         MediaKind::Link
     }
-}
-
-fn normalize_file_path(path: &str) -> String {
-    path.replace('\\', "/")
-}
-
-/// `encodeURIComponent`, plus `!'()*`, which it leaves alone.
-fn encode_path_segment(segment: &str) -> String {
-    let mut out = String::with_capacity(segment.len());
-    for byte in segment.bytes() {
-        if byte.is_ascii_alphanumeric() || matches!(byte, b'-' | b'_' | b'.' | b'~') {
-            out.push(byte as char);
-        } else {
-            out.push_str(&format!("%{byte:02X}"));
-        }
-    }
-    out
-}
-
-/// The site-root URL of a file under the project's `public/` folder.
-pub fn public_media_output_path(root: &str, absolute_path: &str) -> Option<String> {
-    let normalized_root = normalize_file_path(root).trim_end_matches('/').to_string();
-    let normalized_path = normalize_file_path(absolute_path);
-    let prefix = format!("{normalized_root}/public/");
-    let bytes = normalized_root.as_bytes();
-    let windows = (bytes.len() >= 3
-        && bytes[0].is_ascii_alphabetic()
-        && bytes[1] == b':'
-        && bytes[2] == b'/')
-        || normalized_root.starts_with("//");
-    let matches = if windows {
-        normalized_path
-            .to_lowercase()
-            .starts_with(&prefix.to_lowercase())
-    } else {
-        normalized_path.starts_with(&prefix)
-    };
-    if !matches {
-        return None;
-    }
-    let rest = slice_utf16_from(&normalized_path, utf16_len(&prefix));
-    let encoded: Vec<String> = rest.split('/').map(encode_path_segment).collect();
-    Some(format!("/{}", encoded.join("/")))
-}
-
-/// The path a markdown or MDX document stores for a file on disk: a
-/// site-root URL for public files, a document-relative path otherwise.
-pub fn media_output_path(root: &str, document_path: &str, absolute_path: &str) -> String {
-    public_media_output_path(root, absolute_path)
-        .unwrap_or_else(|| relative_media_path(document_path, absolute_path))
 }
 
 fn escape_html_attribute(value: &str) -> String {

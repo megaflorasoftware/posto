@@ -1,0 +1,41 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "anyOf": [
+    {
+      "type": "object",
+      "properties": {
+        "layout": {
+          "type": "string",
+          "const": "a"
+        },
+        "title": {
+          "type": "string"
+        }
+      },
+      "required": [
+        "layout",
+        "title"
+      ]
+    },
+    {
+      "type": "object",
+      "properties": {
+        "layout": {
+          "type": "string",
+          "const": "b"
+        },
+        "title": {
+          "type": "string"
+        },
+        "size": {
+          "type": "number"
+        }
+      },
+      "required": [
+        "layout",
+        "title",
+        "size"
+      ]
+    }
+  ]
+}

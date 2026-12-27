@@ -15,14 +15,18 @@ mod parse;
 mod rules;
 mod schema_dom;
 mod slices;
+mod templates;
 
 use crate::model::Fragment;
 use crate::model::{Node, NodeKind, ResolvedPos, Slice};
 use crate::state::{EditorState, Transaction, UiEvent};
 use dom::{DomNode, Element};
 use parse::{parse_slice, ParseOptions, PreserveWs};
+use posto_core::BodySyntax;
+use schema_dom::PastedComponents;
 use serde_json::Value;
 use std::sync::Arc;
+use templates::{raw_node, Part};
 
 pub use link::should_auto_link;
 
@@ -115,12 +119,12 @@ pub fn paste(state: &EditorState, input: &PasteInput) -> (bool, Option<Transacti
 /// schema's parse rules as a slice, whitespace preserved ("full"). MDX
 /// rules are included, so MDX markup parses as MDX nodes.
 pub fn parse_html_content(html: &str) -> Fragment {
-    parse_html_content_with(html, true)
+    parse_html_content_with(html, &BodySyntax::MDX)
 }
 
-/// [`parse_html_content`] for a schema with (`mdx`) or without the MDX
+/// [`parse_html_content`] for a document that has these components, or no
 /// nodes.
-pub fn parse_html_content_with(html: &str, mdx: bool) -> Fragment {
+pub fn parse_html_content_with(html: &str, syntax: &BodySyntax) -> Fragment {
     let mut body = dom::parse_document_body(html);
     remove_whitespace_nodes(&mut body);
     parse_slice(
@@ -129,7 +133,7 @@ pub fn parse_html_content_with(html: &str, mdx: bool) -> Fragment {
             preserve_whitespace: Some(PreserveWs::Full),
             context: None,
             ignore_trailing_br: false,
-            mdx,
+            components: PastedComponents::of(syntax),
         },
     )
     .content
@@ -217,6 +221,11 @@ pub(crate) fn clipboard_text(doc: &Arc<Node>, from: usize, to: usize) -> String 
             }
             return false;
         }
+        // TypeScript leaves out what isn't text.
+        if matches!(node.kind, NodeKind::RawBlock | NodeKind::RawInline) {
+            let source = node.attrs.get("source").and_then(Value::as_str);
+            text.push_str(source.unwrap_or(""));
+        }
         if node.is_text() {
             let value = node.text_str();
             let start = from.max(pos) - pos;
@@ -269,15 +278,25 @@ fn parse_from_clipboard(
         // the cursor through an HTML round trip as ProseMirror does.
         let marks = context.marks();
         let mut div = Element::new("div");
-        for block in split_lines(text) {
-            let mut p = Element::new("p");
-            if !block.is_empty() {
-                p.children.push(schema_dom::serialize_node(&Node::text(
-                    block,
-                    marks.clone(),
-                )));
+        for part in templates::parts(text, state.config.syntax.templates) {
+            let text = match part {
+                Part::Text(text) => text,
+                Part::Block(source) => {
+                    let block = raw_node(NodeKind::RawBlock, source, Vec::new());
+                    div.children.push(schema_dom::serialize_node(&block));
+                    continue;
+                }
+            };
+            for block in split_lines(text) {
+                let mut p = Element::new("p");
+                if !block.is_empty() {
+                    p.children.push(schema_dom::serialize_node(&Node::text(
+                        block,
+                        marks.clone(),
+                    )));
+                }
+                div.children.push(DomNode::Element(p));
             }
-            div.children.push(DomNode::Element(p));
         }
         div
     } else {
@@ -310,9 +329,10 @@ fn parse_from_clipboard(
             preserve_whitespace: Some(preserve),
             context: Some(context),
             ignore_trailing_br: true,
-            mdx: state.config.mdx,
+            components: PastedComponents::of(&state.config.syntax),
         },
     );
+    let from_editor = slice_data.is_some();
     let slice = match slice_data {
         Some(data) => slices::add_context(
             slices::close_slice(slice, data.open_start, data.open_end),
@@ -349,7 +369,11 @@ fn parse_from_clipboard(
             }
         }
     };
-    Some(slice)
+    if from_editor {
+        return Some(slice);
+    }
+    let content = templates::read(&slice.content, state.config.syntax.templates);
+    Some(Slice::new(content, slice.open_start, slice.open_end))
 }
 
 /// Splits pasted text at line breaks, collapsing runs of them, as

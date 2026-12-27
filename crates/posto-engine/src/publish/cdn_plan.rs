@@ -1,62 +1,46 @@
-//! What publishing CDN-bound media would do (`packages/editor/src/cdnPublish/plan.ts`).
+//! What publishing CDN-bound media would do.
 //!
 //! Local images stay in the working tree until Publish, so planning reads them,
 //! computes their object keys and URLs, and prepares every content rewrite
 //! without changing anything. Files and git are read through `posto-backend`;
 //! images through [`MediaIo`].
 
+use crate::editor_tabs::is_markdown;
+use crate::media::files::Reference;
 use crate::media::image_library_references::{
-    data_format, default_library_media, entry_for_path, group_paths, is_image_value_field,
-    object_values, rewrite_markdown_media_destinations, value_at, visit_string_values,
+    data_format, default_library_media, group_paths, is_image_value_field, object_values,
+    rewrite_markdown_media_destinations, value_at, visit_string_values,
 };
 use crate::media::media_io::{CdnUpload, DerivedSizes, MediaInspection, MediaIo};
 use crate::media::ordered_map::OrderedMap;
 use crate::media::paths::normalize_file_path;
-use posto_core::js::{decode_uri_component, encode_uri_component, locale_compare};
-use posto_core::media::sources::{
-    cdn_object_key, cdn_object_url, derived_image_sizes, is_remote_media_url, srcset_for,
+use crate::media::site_text::is_site_text;
+use posto_backend::NativeIo;
+use posto_core::frontmatter::{
+    entry_can_have_fields, parse_entry, serialize_file, ParsedFile, SetOptions,
 };
-use posto_core::pagescms::config::{
-    expand_media_entry, media_input_path, media_output_path, resolve_media,
-    resolve_media_for_value, resolve_relative_media_path,
-};
-use posto_core::pagescms::frontmatter::{
-    parse_file, serialize_file, set_value, ParsedFile, SetOptions,
-};
+use posto_core::js::{encode_uri_component, locale_compare};
+use posto_core::media::paths::{expand_media_entry, media_output_path, resolve_media};
+use posto_core::media::sources::{cdn_object_key, cdn_object_url, derived_image_sizes, srcset_for};
 use posto_core::project::data_document::{
-    data_document_entries, data_document_format, data_entry_values, parse_data_document,
+    collection_entries, data_document_format, data_entry_values, parse_data_document,
     serialize_data_document, set_data_value, ParsedDataDocument,
 };
+use posto_core::project::detect::detect_project;
 use posto_core::project::media_library::{
     discover_image_library_assets, image_detail_updates, image_dimension_fields, uses_placeholder,
     ImageDetails, ImageLibraryAsset, ImageLibraryHealth, ImageLibraryMetadataFile, InitialFill,
 };
+use posto_core::project::Project;
+use posto_core::schema::matching::match_entry;
 use posto_core::{
-    CdnSource, ContentEntry, Field, FileGroup, MediaEntry, MediaLibrary, MetadataExtension,
-    PagesConfig, PathSegment,
+    CdnSource, Collection, Field, FileGroup, MediaEntry, MediaLibrary, MetadataExtension,
+    PathSegment, SiteConfig,
 };
-use posto_richtext::markdown::media::{
-    media_kind, media_output_path as markdown_media_output_path, MediaKind,
-};
+use posto_richtext::markdown::media::{media_kind, MediaKind};
 use serde::{Deserialize, Serialize};
 use serde_json::{Map, Value};
 use std::collections::{HashMap, HashSet};
-
-/// Text formats that can reference an image outside the fields Posto rewrites.
-const REFERENCE_EXTENSIONS: [&str; 22] = [
-    "astro", "cjs", "css", "html", "js", "json", "jsx", "less", "markdown", "md", "mdx", "mjs",
-    "njk", "sass", "scss", "svelte", "toml", "ts", "tsx", "vue", "yaml", "yml",
-];
-const CONTENT_CONFIG_PATHS: [&str; 8] = [
-    "src/content.config.ts",
-    "src/content.config.mts",
-    "src/content.config.js",
-    "src/content.config.mjs",
-    "src/content/config.ts",
-    "src/content/config.mts",
-    "src/content/config.js",
-    "src/content/config.mjs",
-];
 
 /// A CDN object whose library entry was deleted, removed after Publish lands.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -124,7 +108,7 @@ struct LibraryImage {
 
 struct ContentDocument {
     path: String,
-    entry: ContentEntry,
+    entry: Collection,
     previous: String,
 }
 
@@ -133,7 +117,7 @@ struct DocumentRecord {
     base_path: Vec<PathSegment>,
 }
 
-/// One parsed content file, whether Markdown frontmatter or a data document.
+/// One parsed content file, whether text with frontmatter or a data document.
 enum OpenDocument {
     Markdown {
         parsed: Box<ParsedFile>,
@@ -155,9 +139,7 @@ impl OpenDocument {
     fn set(&mut self, path: &[PathSegment], value: &str) {
         let value = Value::String(value.to_string());
         match self {
-            Self::Markdown { parsed, .. } => {
-                set_value(&mut parsed.doc, path, &value, SetOptions::default())
-            }
+            Self::Markdown { parsed, .. } => parsed.doc.set(path, &value, SetOptions::default()),
             Self::Data { parsed, .. } => {
                 set_data_value(parsed.as_mut(), path, &value, SetOptions::default())
             }
@@ -174,7 +156,7 @@ impl OpenDocument {
 
 struct PlanContext<'a> {
     root: &'a str,
-    config: &'a PagesConfig,
+    config: &'a SiteConfig,
     sources: HashMap<String, CdnSource>,
     /// CDN URLs still used by a library entry, which must never be deleted.
     live_urls: HashSet<String>,
@@ -205,23 +187,15 @@ fn add_pending(pending: &mut OrderedMap<PendingImage>, image: PendingImage) {
     }
 }
 
-fn option_str<'a>(field: &'a Field, name: &str) -> Option<&'a str> {
-    field
-        .options
-        .as_ref()
-        .and_then(|options| options.get(name))
-        .and_then(Value::as_str)
-}
-
 fn uses_cdn_binding(fields: &[Field]) -> bool {
     fields.iter().any(|field| {
-        option_str(field, "mediaSource").is_some()
+        field.options.media_source.is_some()
             || uses_cdn_binding(field.fields.as_deref().unwrap_or_default())
     })
 }
 
 /// `encodeURI`: escapes everything but letters, digits and `;,/?:@&=+$-_.!~*'()#`.
-fn encode_uri(text: &str) -> String {
+pub(crate) fn encode_uri(text: &str) -> String {
     let mut out = String::with_capacity(text.len());
     for character in text.chars() {
         if character.is_ascii_alphanumeric() || ";,/?:@&=+$-_.!~*'()#".contains(character) {
@@ -253,13 +227,22 @@ fn unreadable_binding_blockers(context: &PlanContext) -> Result<Vec<String>, Str
     if resolved {
         return Ok(Vec::new());
     }
-    for path in CONTENT_CONFIG_PATHS {
+    let project = detect_project(context.root, &NativeIo)?;
+    let schemas = Project::from(project).schema_sources(context.root, &NativeIo);
+    let defined = schemas.into_iter().flat_map(|schemas| {
+        let generated = schemas.generated;
+        let paths = schemas.definitions.into_iter();
+        paths.map(move |path| (path, generated))
+    });
+    for (path, generated) in defined {
         let source =
             posto_backend::fs::read_text_file_optional(format!("{}/{path}", context.root))?;
         if source.is_some_and(|source| source.contains("value=posto.media.")) {
-            return Ok(vec![format!(
-                "{path} assigns images to a CDN source, but Posto can't read this site's generated schemas. Run the site once and commit .astro/collections, then publish again."
-            )]);
+            let unread = format!("{path} assigns images to a CDN source, but Posto can't read");
+            return Ok(vec![match generated {
+                Some(folder) => format!("{unread} this site's generated schemas. Run the site once and commit {folder}, then publish again."),
+                None => format!("{unread} this site's schemas, so it can't tell which."),
+            }]);
         }
     }
     Ok(Vec::new())
@@ -340,7 +323,7 @@ fn collect_library_images(
     Ok(images)
 }
 
-/// A Pages CMS media entry named after a CDN source hands that whole folder to
+/// A media entry named after a CDN source hands that whole folder to
 /// the CDN, matching how its picker offers every file inside.
 fn collect_media_source_images(
     context: &PlanContext,
@@ -390,21 +373,16 @@ fn collect_deletes(context: &PlanContext) -> Result<Vec<CdnDelete>, String> {
         .collect())
 }
 
-fn is_markdown_path(path: &str) -> bool {
-    let lower = path.to_lowercase();
-    lower.ends_with(".md") || lower.ends_with(".mdx") || lower.ends_with(".markdown")
-}
-
 fn read_documents(
     context: &PlanContext,
     groups: &[FileGroup],
 ) -> Result<Vec<ContentDocument>, String> {
     let mut documents = Vec::new();
     for path in group_paths(groups) {
-        let Some(entry) = entry_for_path(context.config, context.root, &path) else {
+        let Some(entry) = match_entry(context.config, context.root, &path) else {
             continue;
         };
-        if entry.data_file.is_none() && !is_markdown_path(&path) {
+        if entry.data_file.is_none() && !entry_can_have_fields(&path) {
             continue;
         }
         documents.push(ContentDocument {
@@ -427,7 +405,7 @@ fn open_document(document: &ContentDocument) -> Result<OpenDocument, String> {
         if let Some(error) = &parsed.error {
             return Err(format!("{path}: {error}"));
         }
-        let records = data_document_entries(&parsed)
+        let records = collection_entries(entry, &parsed)
             .into_iter()
             .filter_map(|locator| {
                 data_entry_values(&parsed, &locator).map(|values| DocumentRecord {
@@ -441,8 +419,8 @@ fn open_document(document: &ContentDocument) -> Result<OpenDocument, String> {
             records,
         });
     }
-    let parsed = parse_file(previous);
-    if let Some(error) = &parsed.error {
+    let parsed = parse_entry(path, previous);
+    if let Some(error) = parsed.error.as_ref().filter(|error| error.is_broken()) {
         return Err(format!("{path}: {error}"));
     }
     let records = vec![DocumentRecord {
@@ -491,53 +469,31 @@ fn local_candidates(
     values: &Map<String, Value>,
     value: &str,
 ) -> Vec<String> {
-    if is_remote_media_url(value) {
-        return Vec::new();
+    Reference {
+        root: context.root,
+        config: context.config,
+        document: Some(&document.path),
+        field,
+        values,
+        value,
     }
-    let (config, root) = (context.config, context.root);
-    // Malformed escapes remain literal filenames.
-    let decoded = decode_uri_component(value).unwrap_or_else(|| value.to_string());
-    let media: Vec<MediaEntry> = [
-        resolve_media_for_value(config, field, value, Some(&document.entry), values),
-        resolve_media(config, field, Some(&document.entry), Some(values)),
-    ]
+    .candidates()
     .into_iter()
-    .flatten()
-    .chain(config.media.iter().cloned())
-    .chain(library_media(context))
-    .collect();
-    let mut candidates: Vec<String> = media
-        .iter()
-        .filter_map(|candidate| media_input_path(root, candidate, &decoded, Some(&document.path)))
-        .collect();
-    let fallback = if decoded.starts_with('/') {
-        Some(format!("{root}/public{decoded}"))
-    } else {
-        resolve_relative_media_path(&document.path, value)
-    };
-    candidates.extend(fallback);
-    let mut seen = HashSet::new();
-    candidates
-        .into_iter()
-        .map(|path| normalize_file_path(&path))
-        .filter(|path| seen.insert(path.clone()))
-        .collect()
+    .map(|path| normalize_file_path(&path))
+    .collect()
 }
 
 fn bound_source(
     context: &PlanContext,
     field: &Field,
-    entry: &ContentEntry,
     values: &Map<String, Value>,
 ) -> Option<CdnSource> {
     if field.kind != "image" {
         return None;
     }
-    let name = match option_str(field, "mediaSource") {
+    let name = match &field.options.media_source {
         Some(name) => Some(name.to_string()),
-        None => {
-            resolve_media(context.config, field, Some(entry), Some(values)).map(|media| media.name)
-        }
+        None => resolve_media(context.config, field, Some(values)).map(|media| media.name),
     }?;
     context.sources.get(&name).cloned()
 }
@@ -558,9 +514,7 @@ fn collect_field_images(
                 &document.entry.fields,
                 record,
                 &mut |field, _path, value| {
-                    let Some(source) =
-                        bound_source(context, field, &document.entry, &record.values)
-                    else {
+                    let Some(source) = bound_source(context, field, &record.values) else {
                         return;
                     };
                     let candidates =
@@ -578,9 +532,12 @@ fn collect_field_images(
                 continue;
             }
             let relative = inside(context.root, &path).unwrap_or_else(|| basename(&path));
-            let trimmed = relative
-                .strip_prefix("src/")
-                .or_else(|| relative.strip_prefix("public/"))
+            let layout = &context.config.layout;
+            let folders = layout.source_folders.iter().map(|folder| &folder.path);
+            let folders = folders.chain(layout.static_folders.iter().map(|folder| &folder.path));
+            let trimmed = folders
+                .filter_map(|folder| relative.strip_prefix(folder.as_str())?.strip_prefix('/'))
+                .next()
                 .unwrap_or(&relative);
             add_pending(
                 pending,
@@ -604,12 +561,11 @@ fn body_replacements(
     values: &Map<String, Value>,
     uploads: &OrderedMap<CdnUpload>,
 ) -> OrderedMap<String> {
-    let media: Vec<MediaEntry> = document
-        .entry
+    let media: Vec<MediaEntry> = context
+        .config
         .media
         .iter()
         .cloned()
-        .chain(context.config.media.iter().cloned())
         .chain(library_media(context))
         .filter_map(|candidate| expand_media_entry(&candidate, values))
         .collect();
@@ -630,11 +586,12 @@ fn body_replacements(
     };
     for (path, upload) in uploads.iter() {
         add(
-            Some(markdown_media_output_path(
-                context.root,
-                &document.path,
-                path,
-            )),
+            Some(
+                context
+                    .config
+                    .layout
+                    .reference(context.root, &document.path, path),
+            ),
             &upload.url,
         );
         for candidate in &media {
@@ -672,6 +629,9 @@ fn rewrite_document(
         open.set(path, url);
     }
     changed |= !updates.is_empty();
+    if !is_markdown(&document.path) {
+        return changed.then(|| open.serialize());
+    }
     if let OpenDocument::Markdown { parsed, records } = open {
         let values = records
             .first()
@@ -804,7 +764,7 @@ fn still_referenced(
     references
 }
 
-fn plan_context<'a>(root: &'a str, config: &'a PagesConfig) -> PlanContext<'a> {
+fn plan_context<'a>(root: &'a str, config: &'a SiteConfig) -> PlanContext<'a> {
     PlanContext {
         root,
         config,
@@ -822,7 +782,7 @@ fn plan_context<'a>(root: &'a str, config: &'a PagesConfig) -> PlanContext<'a> {
 /// and git state; changes nothing.
 pub fn plan_cdn_publish(
     root: &str,
-    config: &PagesConfig,
+    config: &SiteConfig,
     groups: &[FileGroup],
     media: &dyn MediaIo,
 ) -> Result<CdnPublishPlan, String> {
@@ -944,18 +904,16 @@ pub fn plan_cdn_publish(
 
     let mut upload_list: Vec<CdnUpload> = uploads.into_iter().map(|(_, upload)| upload).collect();
     upload_list.sort_by(|a, b| locale_compare(&a.key, &b.key));
-    let listed: Vec<String> = posto_backend::fs::list_dir_files_optional(
-        root.to_string(),
-        REFERENCE_EXTENSIONS
-            .iter()
-            .map(|extension| extension.to_string())
-            .collect(),
-    )?
-    .unwrap_or_default()
-    .into_iter()
-    .map(|file| file.path)
-    .collect();
-    // Ignored files, such as build caches, never reach the site.
+    // A build counts too, if the site commits it.
+    let listed: Vec<String> =
+        posto_backend::fs::list_dir_files_optional(root.to_string(), Vec::new())?
+            .unwrap_or_default()
+            .into_iter()
+            .map(|file| file.path)
+            .filter(|path| is_site_text(path))
+            .collect();
+    // Ignored files and what the site's tools write, such as a build, don't
+    // reach the site.
     let ignored: HashSet<String> =
         posto_backend::git::ignored_paths(root.to_string(), listed.clone())
             .unwrap_or_default()
@@ -992,7 +950,7 @@ pub fn plan_cdn_publish(
 /// Publish can be offered when only a migration or a retried delete is pending.
 /// Images used only by CDN-bound content fields are found when that content is
 /// next published.
-pub fn count_pending_cdn_media(root: &str, config: &PagesConfig) -> Result<usize, String> {
+pub fn count_pending_cdn_media(root: &str, config: &SiteConfig) -> Result<usize, String> {
     let mut context = plan_context(root, config);
     if context.sources.is_empty() {
         return Ok(0);

@@ -1,0 +1,185 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "type": "object",
+  "properties": {
+    "plain": {
+      "type": "string"
+    },
+    "short": {
+      "type": "string",
+      "minLength": 2,
+      "maxLength": 10
+    },
+    "exact": {
+      "type": "string",
+      "minLength": 4,
+      "maxLength": 4
+    },
+    "filled": {
+      "type": "string",
+      "minLength": 1
+    },
+    "twice": {
+      "type": "string",
+      "minLength": 5,
+      "maxLength": 7
+    },
+    "email": {
+      "type": "string",
+      "format": "email",
+      "pattern": "^(?:[A-Za-z0-9_'+\\-]+\\.)*[A-Za-z0-9_'+\\-]*[A-Za-z0-9_+-]@(?:[A-Za-z0-9][A-Za-z0-9\\-]*\\.)+[A-Za-z]{2,}$"
+    },
+    "url": {
+      "type": "string",
+      "format": "uri"
+    },
+    "uuid": {
+      "type": "string",
+      "format": "uuid",
+      "pattern": "^([0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[1-8][0-9a-fA-F]{3}-[89abAB][0-9a-fA-F]{3}-[0-9a-fA-F]{12}|00000000-0000-0000-0000-000000000000|ffffffff-ffff-ffff-ffff-ffffffffffff)$"
+    },
+    "slug": {
+      "type": "string",
+      "pattern": "^[a-z0-9-]+$"
+    },
+    "loose": {
+      "type": "string",
+      "pattern": "^a.c$"
+    },
+    "several": {
+      "type": "string",
+      "allOf": [
+        {
+          "pattern": "^a"
+        },
+        {
+          "pattern": "b$"
+        }
+      ]
+    },
+    "starts": {
+      "type": "string",
+      "format": "starts_with",
+      "pattern": "^https:\\/\\/x\\.y.*"
+    },
+    "ends": {
+      "type": "string",
+      "format": "ends_with",
+      "pattern": ".*\\.png$"
+    },
+    "holds": {
+      "type": "string",
+      "format": "includes",
+      "pattern": "a\\+b"
+    },
+    "neat": {
+      "type": "string"
+    },
+    "day": {
+      "type": "string",
+      "format": "date",
+      "pattern": "^(?:(?:\\d\\d[2468][048]|\\d\\d[13579][26]|\\d\\d0[48]|[02468][048]00|[13579][26]00)-02-29|\\d{4}-(?:(?:0[13578]|1[02])-(?:0[1-9]|[12]\\d|3[01])|(?:0[469]|11)-(?:0[1-9]|[12]\\d|30)|(?:02)-(?:0[1-9]|1\\d|2[0-8])))$"
+    },
+    "moment": {
+      "type": "string",
+      "format": "date-time",
+      "pattern": "^(?:(?:\\d\\d[2468][048]|\\d\\d[13579][26]|\\d\\d0[48]|[02468][048]00|[13579][26]00)-02-29|\\d{4}-(?:(?:0[13578]|1[02])-(?:0[1-9]|[12]\\d|3[01])|(?:0[469]|11)-(?:0[1-9]|[12]\\d|30)|(?:02)-(?:0[1-9]|1\\d|2[0-8])))T(?:(?:[01]\\d|2[0-3]):[0-5]\\d:[0-5]\\d(?:\\.\\d+)?(?:Z))$"
+    },
+    "zoned": {
+      "type": "string",
+      "format": "date-time",
+      "pattern": "^(?:(?:\\d\\d[2468][048]|\\d\\d[13579][26]|\\d\\d0[48]|[02468][048]00|[13579][26]00)-02-29|\\d{4}-(?:(?:0[13578]|1[02])-(?:0[1-9]|[12]\\d|3[01])|(?:0[469]|11)-(?:0[1-9]|[12]\\d|30)|(?:02)-(?:0[1-9]|1\\d|2[0-8])))T(?:(?:[01]\\d|2[0-3]):[0-5]\\d:[0-5]\\d\\.\\d{3}(?:Z|([+-](?:[01]\\d|2[0-3]):[0-5]\\d)))$"
+    },
+    "clock": {
+      "type": "string",
+      "pattern": "^(?:[01]\\d|2[0-3]):[0-5]\\d(?::[0-5]\\d(?:\\.\\d+)?)?$"
+    },
+    "span": {
+      "type": "string",
+      "format": "duration",
+      "pattern": "^P(?:(\\d+W)|(?!.*W)(?=\\d|T\\d)(\\d+Y)?(\\d+M)?(\\d+D)?(T(?=\\d)(\\d+H)?(\\d+M)?(\\d+([.,]\\d+)?S)?)?)$"
+    },
+    "ids": {
+      "type": "object",
+      "properties": {
+        "a": {
+          "type": "string",
+          "format": "cuid2",
+          "pattern": "^[0-9a-z]+$"
+        },
+        "b": {
+          "type": "string",
+          "format": "nanoid",
+          "pattern": "^[a-zA-Z0-9_-]{21}$"
+        },
+        "c": {
+          "type": "string",
+          "format": "ulid",
+          "pattern": "^[0-7][0-9A-HJKMNP-TV-Za-hjkmnp-tv-z]{25}$"
+        },
+        "d": {
+          "type": "string",
+          "format": "emoji",
+          "pattern": "^(?=[\\s\\S]*[\\p{Extended_Pictographic}\\p{Regional_Indicator}\\u20E3])[\\p{Extended_Pictographic}\\p{Emoji_Component}]+$"
+        }
+      },
+      "required": [
+        "a",
+        "b",
+        "c",
+        "d"
+      ]
+    },
+    "described": {
+      "type": "string",
+      "description": "What it is"
+    },
+    "describedLast": {
+      "type": "string",
+      "minLength": 2,
+      "description": "Two"
+    },
+    "mailOr": {
+      "anyOf": [
+        {
+          "type": "string",
+          "format": "email",
+          "pattern": "^(?:[A-Za-z0-9_'+\\-]+\\.)*[A-Za-z0-9_'+\\-]*[A-Za-z0-9_+-]@(?:[A-Za-z0-9][A-Za-z0-9\\-]*\\.)+[A-Za-z]{2,}$"
+        },
+        {
+          "type": "string",
+          "const": ""
+        }
+      ]
+    },
+    "$schema": {
+      "type": "string"
+    }
+  },
+  "required": [
+    "plain",
+    "short",
+    "exact",
+    "filled",
+    "twice",
+    "email",
+    "url",
+    "uuid",
+    "slug",
+    "loose",
+    "several",
+    "starts",
+    "ends",
+    "holds",
+    "neat",
+    "day",
+    "moment",
+    "zoned",
+    "clock",
+    "span",
+    "ids",
+    "described",
+    "describedLast",
+    "mailOr"
+  ]
+}

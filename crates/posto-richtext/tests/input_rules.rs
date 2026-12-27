@@ -6,10 +6,19 @@
 //! needs. The rest are unit tests for the engine's edges.
 
 use posto_richtext::input_rules::{self, run_group, RuleGroup};
+use posto_richtext::markdown::BodySyntax;
 use posto_richtext::model::{node_from_json, Node};
 use posto_richtext::state::{EditorConfig, EditorState, Selection};
 use serde_json::{json, Value};
 use std::sync::Arc;
+
+fn syntax(mdx: bool) -> BodySyntax {
+    if mdx {
+        BodySyntax::MDX
+    } else {
+        BodySyntax::MARKDOWN
+    }
+}
 
 fn doc(value: Value) -> Arc<Node> {
     node_from_json(&value).expect("valid document")
@@ -17,7 +26,7 @@ fn doc(value: Value) -> Arc<Node> {
 
 fn state_at(doc: Arc<Node>, anchor: usize, head: usize, mdx: bool) -> EditorState {
     let config = EditorConfig {
-        mdx,
+        syntax: syntax(mdx),
         ..EditorConfig::default()
     };
     EditorState::with_selection(doc, Selection::text_unchecked(anchor, head), config)

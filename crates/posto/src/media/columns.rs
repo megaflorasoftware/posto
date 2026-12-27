@@ -2,11 +2,13 @@
 //! in the folder chosen in the one before it.
 
 use super::browser::MediaItem;
+use super::grid::edge_scroll;
 use super::index::FolderListing;
-use gpui_kit::{px, Bounds, Pixels, Point, ScrollStrategy, UniformListScrollHandle};
+use gpui_kit::{point, px, Bounds, Pixels, Point, ScrollStrategy, UniformListScrollHandle};
 use posto_engine::media::image_library_assets::LibrarySnapshot;
 use posto_engine::media::media_browser::{file_media_view, library_view};
 use posto_engine::media::media_manage::original_library_filename;
+use std::collections::HashSet;
 use std::ops::Range;
 use std::rc::Rc;
 use std::sync::Arc;
@@ -227,6 +229,15 @@ impl Columns {
             }
         }
         (files, folders)
+    }
+
+    /// The rows chosen, from the top down.
+    pub fn chosen_rows(&self) -> impl Iterator<Item = &Row> {
+        let chosen: HashSet<&str> = self.selected.iter().map(String::as_str).collect();
+        let at = self.selected.first().and_then(|key| self.find(key));
+        let rows = at.map(|(column, _)| self.all[column].rows.iter());
+        let rows = rows.into_iter().flatten();
+        rows.filter(move |row| chosen.contains(row.key()))
     }
 
     /// Chooses the rows from where the last choice started to this one. In
@@ -513,7 +524,37 @@ impl Columns {
         })
     }
 
-    /// The same for the row that leads up.
+    /// How fast a drag at `position` scrolls the column there, if it's near an
+    /// edge that has more beyond it.
+    pub fn edge_speed(&self, position: Point<Pixels>) -> f32 {
+        let mut shown = self.all[self.shown()].iter();
+        let Some(column) = shown.find(|column| column.bounds.contains(&position)) else {
+            return 0.;
+        };
+        let (top, bottom) = (column.bounds.top(), column.bounds.bottom());
+        let speed = edge_scroll(position.y.into(), top.into(), bottom.into());
+        let scroll = &column.scroll.0.borrow().base_handle;
+        let (now, most) = (-scroll.offset().y, scroll.max_offset().y);
+        match (speed < 0. && now <= px(0.)) || (speed > 0. && now >= most) {
+            true => 0.,
+            false => speed,
+        }
+    }
+
+    /// Scrolls it that much.
+    pub fn scroll_at_edge(&self, position: Point<Pixels>) {
+        let speed = self.edge_speed(position);
+        let mut shown = self.all[self.shown()].iter();
+        let column = shown.find(|column| column.bounds.contains(&position));
+        if let Some(column) = column.filter(|_| speed != 0.) {
+            let scroll = &column.scroll.0.borrow().base_handle;
+            let offset = scroll.offset();
+            let y = (offset.y - px(speed)).clamp(-scroll.max_offset().y, px(0.));
+            scroll.set_offset(point(offset.x, y));
+        }
+    }
+
+    /// Where files dropped on the row that leads up go.
     pub fn drop_above(&self) -> Option<DropTarget> {
         Some(DropTarget {
             folder: self.above()?.to_string(),
@@ -654,6 +695,8 @@ mod tests {
         // Which closes the folder that was open.
         columns.extend_to(&listing(), "/s", 0, 2);
         assert_eq!(chosen(&columns), is("/s/z.png", "a none"));
+        let rows: Vec<_> = columns.chosen_rows().map(Row::key).collect();
+        assert_eq!(rows, ["a", "none", "/s/z.png"]);
         assert_eq!(columns.open(), "");
         columns.extend_to(&listing(), "/s", 0, 1);
         assert_eq!(chosen(&columns), is("", "a none"));

@@ -262,7 +262,8 @@ pub mod conflict_dialog {
     use super::BranchConflict;
 
     pub const TITLE: &str = "Unpublished changes in the way";
-    pub const ADVICE: &str = "Publish first to keep them, or discard them and switch.";
+    pub const ADVICE: &str =
+        "To keep them, publish first or copy them elsewhere. Or discard them and switch.";
     pub const CANCEL: &str = "Cancel";
     pub const DISCARD: &str = "Discard changes and switch";
 

@@ -10,3 +10,11 @@ editor-insert-move.json: insertMedia download link at block boundary
 # label, so the next drop lands inside the link. The port returns the
 # position after the label.
 editor-insert-move.json: insertMedia download link inline
+
+# HTML and other syntax kept as source lost it on the clipboard.
+editor-clipboard.json: cut node selection html block
+editor-clipboard.json: copy text with inline atoms
+
+# Copying a component lost its props.
+editor-clipboard.json: copy node selection component
+editor-clipboard.json: cut node selection component

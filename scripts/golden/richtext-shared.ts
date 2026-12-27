@@ -35,7 +35,7 @@ import {
   type ComponentBlockSchema,
 } from "../../packages/editor/src/components/MdxNodes";
 import { importInfo, splitLeadingImports } from "../../packages/core/src/mdx/mdx";
-import { parseFile } from "../../packages/core/src/pagescms/frontmatter";
+import { parseFile } from "../../packages/core/src/site/frontmatter";
 
 // The app's .tsx files compile with the classic JSX runtime here.
 (globalThis as typeof globalThis & { React: typeof React }).React = React;

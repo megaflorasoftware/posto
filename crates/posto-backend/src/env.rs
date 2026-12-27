@@ -7,11 +7,13 @@
 //! directories prepended to PATH, so system installs still win when present.
 //! Every function blocks, most of them on a child process.
 
-use serde::Serialize;
-use std::path::Path;
+use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
 
+use crate::devserver::serving;
 use crate::Backend;
+use posto_core::project::detect::WORKSPACE_MANIFESTS;
+use posto_core::project::package_json::PackageJson;
 
 /// Adopts the login shell's environment (PATH above all). Apps launched
 /// from Finder or a desktop launcher get a minimal PATH, so the preview's
@@ -93,12 +95,21 @@ fn tool_command(tool: &str) -> Command {
     Command::new(tool)
 }
 
-/// `<tool> --version` under posto's PATH, or None if it can't run. Corepack
+/// What `<tool> --version` prints under posto's PATH, or None if it can't run. Corepack
 /// networking is disabled so probing a pnpm/yarn shim reports "missing"
 /// instead of silently downloading — installs belong to the install step.
 fn tool_version(backend: &Backend, tool: &str, cwd: Option<&Path>) -> Option<String> {
+    tool_output(backend, tool, "--version", cwd)
+}
+
+fn tool_output(
+    backend: &Backend,
+    tool: &str,
+    argument: &str,
+    cwd: Option<&Path>,
+) -> Option<String> {
     let mut cmd = tool_command(tool);
-    cmd.arg("--version")
+    cmd.arg(argument)
         .env("PATH", setup_path(backend))
         .env("COREPACK_ENABLE_NETWORK", "0")
         .env("COREPACK_ENABLE_DOWNLOAD_PROMPT", "0")
@@ -114,28 +125,69 @@ fn tool_version(backend: &Backend, tool: &str, cwd: Option<&Path>) -> Option<Str
     (!v.is_empty()).then_some(v)
 }
 
-/// Which tools a site's dev server needs are present.
-#[derive(Clone, Debug, PartialEq, Serialize)]
+/// What a site's dev server needs, and which of it is there.
+#[derive(Clone, Debug, PartialEq)]
 pub struct EnvCheck {
-    pub node_version: Option<String>,
-    /// "npm", "pnpm" or "yarn", from the lockfile.
-    pub package_manager: String,
-    pub package_manager_version: Option<String>,
-    pub needs_node_modules: bool,
+    /// For a site that needs Node.
+    pub node: Option<NodeCheck>,
+    /// For a site that needs a program Posto can't install.
+    pub tool: Option<ToolCheck>,
 }
 
-pub fn check_environment(backend: &Backend, root: String) -> EnvCheck {
+#[derive(Clone, Debug, PartialEq)]
+pub struct NodeCheck {
+    pub version: Option<String>,
+    /// "npm", "pnpm", "yarn" or "bun".
+    pub package_manager: String,
+    pub package_manager_version: Option<String>,
+    /// How to get the package manager, when Posto can't install it.
+    pub package_manager_missing: Option<&'static str>,
+    pub needs_install: bool,
+}
+
+#[derive(Clone, Debug, PartialEq)]
+pub struct ToolCheck {
+    pub label: &'static str,
+    /// Its version, or how to get it.
+    pub version: Result<String, &'static str>,
+}
+
+/// Fails for a site that Posto doesn't know how to serve.
+pub fn check_environment(backend: &Backend, root: String) -> Result<EnvCheck, String> {
+    let serving = serving(&root)?;
     let path = Path::new(&root);
-    let pm = package_manager(path);
     // cwd matters for corepack shims: a `packageManager` pin in package.json
     // decides which pnpm/yarn version the shim resolves.
-    EnvCheck {
-        node_version: tool_version(backend, "node", None),
-        package_manager: pm.to_string(),
-        package_manager_version: tool_version(backend, pm, Some(path)),
-        needs_node_modules: path.join("package.json").exists()
-            && !path.join("node_modules").exists(),
-    }
+    let node = serving.needs_node.then(|| {
+        let packages = dependency_root(path);
+        let pm = package_manager(packages);
+        NodeCheck {
+            version: tool_version(backend, "node", None),
+            package_manager: pm.to_string(),
+            package_manager_version: tool_version(backend, pm, Some(packages)),
+            package_manager_missing: (pm == "bun").then_some(BUN_MISSING),
+            needs_install: needs_install(&root),
+        }
+    });
+    let tool = serving.tool.map(|tool| ToolCheck {
+        label: tool.label,
+        version: tool_output(backend, tool.program, tool.version_argument, Some(path))
+            .map(|output| version_number(&output))
+            .ok_or(tool.missing),
+    });
+    Ok(EnvCheck { node, tool })
+}
+
+/// `0.173.1` in `hugo v0.173.1-854946+extended darwin/arm64 …`.
+fn version_number(output: &str) -> String {
+    let is_number = |word: &&str| word.starts_with(|char: char| char.is_ascii_digit());
+    output
+        .split_whitespace()
+        .map(|word| word.trim_start_matches('v'))
+        .find(is_number)
+        .and_then(|word| word.split(['-', '+']).next())
+        .unwrap_or_default()
+        .to_string()
 }
 
 /// Downloads Node.js into app data when the system has none, and returns
@@ -181,7 +233,7 @@ pub fn install_node(backend: &Backend) -> Result<String, String> {
 /// Provisions the site's package manager through corepack when it's
 /// missing, and returns its version.
 pub fn install_package_manager(backend: &Backend, root: String) -> Result<String, String> {
-    let path = Path::new(&root);
+    let path = dependency_root(Path::new(&root));
     let pm = package_manager(path);
     if let Some(v) = tool_version(backend, pm, Some(path)) {
         return Ok(v);
@@ -190,6 +242,9 @@ pub fn install_package_manager(backend: &Backend, root: String) -> Result<String
         // npm ships inside every Node distribution, so a missing npm means a
         // broken Node install — corepack can't help.
         return Err("npm should come with Node.js but wasn't found — reinstall Node.js".into());
+    }
+    if pm == "bun" {
+        return Err(BUN_MISSING.into());
     }
     let shim_dir = corepack_shim_dir(backend).ok_or("No app data directory available")?;
     std::fs::create_dir_all(&shim_dir).map_err(|e| format!("Failed to create shim dir: {e}"))?;
@@ -229,29 +284,43 @@ pub fn install_package_manager(backend: &Backend, root: String) -> Result<String
     }
 }
 
+/// Corepack doesn't provide it.
+const BUN_MISSING: &str = "Not found. Install it as described at bun.sh/docs/installation \
+     (on a Mac: brew install oven-sh/bun/bun), then retry.";
+
+/// The one `package.json` names, else the one whose lockfile is there.
 fn package_manager(root: &Path) -> &'static str {
-    if root.join("pnpm-lock.yaml").exists() {
-        "pnpm"
-    } else if root.join("yarn.lock").exists() {
-        "yarn"
-    } else {
-        "npm"
-    }
+    const LOCKFILES: [(&str, &str); 5] = [
+        ("pnpm", "pnpm-lock.yaml"),
+        // Before Yarn's, which Bun can write too.
+        ("bun", "bun.lock"),
+        ("bun", "bun.lockb"),
+        ("yarn", "yarn.lock"),
+        ("npm", "package-lock.json"),
+    ];
+    let package = read_package(root);
+    let named = package.as_ref().and_then(PackageJson::package_manager);
+    LOCKFILES
+        .iter()
+        .find(|(name, _)| named == Some(name))
+        .or_else(|| LOCKFILES.iter().find(|(_, file)| root.join(file).exists()))
+        .map_or("npm", |(name, _)| name)
+}
+
+fn read_package(folder: &Path) -> Option<PackageJson> {
+    let source = std::fs::read_to_string(folder.join("package.json")).ok()?;
+    PackageJson::parse(&source).ok()
 }
 
 fn has_workspace_manifest(path: &Path) -> bool {
-    if path.join("pnpm-workspace.yaml").is_file()
-        || path.join("lerna.json").is_file()
-        || path.join("turbo.json").is_file()
-    {
-        return true;
-    }
-    std::fs::read_to_string(path.join("package.json"))
-        .ok()
-        .and_then(|source| serde_json::from_str::<serde_json::Value>(&source).ok())
-        .is_some_and(|package| package.get("workspaces").is_some())
+    WORKSPACE_MANIFESTS
+        .iter()
+        .any(|name| path.join(name).is_file())
+        || read_package(path).is_some_and(|package| package.has_workspaces())
 }
 
+/// Where the site's packages are installed from: its workspace's root, when
+/// it's part of one.
 fn dependency_root(path: &Path) -> &Path {
     let mut current = Some(path);
     let mut workspace = None;
@@ -267,12 +336,28 @@ fn dependency_root(path: &Path) -> &Path {
     workspace.unwrap_or(path)
 }
 
-/// Whether the site (or the workspace it belongs to) has a `package.json`
-/// but no `node_modules`.
-pub fn needs_install(root: String) -> bool {
-    let selected = Path::new(&root);
-    let path = dependency_root(selected);
-    path.join("package.json").exists() && !path.join("node_modules").exists()
+/// The `node_modules` folders that programs for the site can be in, its own
+/// first.
+pub(crate) fn package_folders(site: &Path) -> Vec<PathBuf> {
+    let top = dependency_root(site);
+    site.ancestors()
+        .take_while(|folder| folder.starts_with(top))
+        .map(|folder| folder.join("node_modules"))
+        .collect()
+}
+
+/// Whether the site has packages that aren't installed.
+pub(crate) fn needs_install(root: &str) -> bool {
+    let site = Path::new(root);
+    let has_packages =
+        read_package(site).is_some_and(|package| package.dependencies().next().is_some());
+    let installed = if package_manager(dependency_root(site)) == "pnpm" {
+        site.join("node_modules").exists()
+    } else {
+        // npm, Yarn and Bun put a workspace's packages at its top.
+        package_folders(site).iter().any(|folder| folder.exists())
+    };
+    has_packages && !installed
 }
 
 /// Runs the package manager's install in the site's dependency root (its
@@ -300,5 +385,80 @@ pub fn install_dependencies(backend: &Backend, root: String) -> Result<(), Strin
             "{pm} install failed: {}",
             tail.into_iter().rev().collect::<Vec<_>>().join("\n")
         ))
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::paths::PathExt as _;
+
+    #[test]
+    fn versions_are_found_in_what_tools_print() {
+        for (output, version) in [
+            (
+                "hugo v0.173.1-854946429e+extended darwin/arm64 BuildDate=2026-12-24",
+                "0.173.1",
+            ),
+            ("Bundler version 4.0.23", "4.0.23"),
+            ("jekyll 4.4.1", "4.4.1"),
+        ] {
+            assert_eq!(version_number(output), version);
+        }
+    }
+
+    #[test]
+    fn the_package_manager_is_named_or_left_a_lockfile() {
+        let manager = |package: &str, lockfiles: &[&str]| {
+            let dir = tempfile::tempdir().unwrap();
+            std::fs::write(dir.path().join("package.json"), package).unwrap();
+            for name in lockfiles {
+                std::fs::write(dir.path().join(name), "").unwrap();
+            }
+            package_manager(dir.path())
+        };
+        assert_eq!(manager("{}", &[]), "npm");
+        assert_eq!(manager("{}", &["bun.lock"]), "bun");
+        assert_eq!(manager("{}", &["bun.lockb"]), "bun");
+        assert_eq!(manager("{}", &["yarn.lock"]), "yarn");
+        assert_eq!(manager("{}", &["yarn.lock", "bun.lockb"]), "bun");
+        let named = |name: &str| format!(r#"{{"packageManager":"{name}"}}"#);
+        assert_eq!(manager(&named("bun@1.3.14"), &[]), "bun");
+        assert_eq!(manager(&named("pnpm@10.4.0+sha512.abc"), &[]), "pnpm");
+        assert_eq!(manager(&named("npm@11.0.0"), &["yarn.lock"]), "npm");
+        // Nothing Posto knows how to run.
+        assert_eq!(manager(&named("vlt@1.0.0"), &["yarn.lock"]), "yarn");
+    }
+
+    #[test]
+    fn a_workspaces_packages_are_installed_at_its_top_or_beside_each_site() {
+        let dir = tempfile::tempdir().unwrap();
+        let (repo, site) = (dir.path().join("repo"), dir.path().join("repo/apps/site"));
+        let write = |path: PathBuf, source: &str| {
+            std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+            std::fs::write(path, source).unwrap();
+        };
+        let package = r#"{"dependencies":{"astro":"7"}}"#;
+        write(repo.join("package.json"), r#"{"workspaces":["apps/*"]}"#);
+        write(site.join("package.json"), package);
+        assert!(needs_install(&site.to_text()));
+
+        write(repo.join("node_modules/.package-lock.json"), "{}");
+        assert!(!needs_install(&site.to_text()));
+        assert_eq!(
+            package_folders(&site),
+            [&site, &repo.join("apps"), &repo].map(|folder| folder.join("node_modules"))
+        );
+
+        // A site that was just pulled has none of its links yet.
+        write(repo.join("pnpm-lock.yaml"), "");
+        assert!(needs_install(&site.to_text()));
+        write(site.join("node_modules/.keep"), "");
+        assert!(!needs_install(&site.to_text()));
+
+        // There's nothing to install.
+        let plain = dir.path().join("plain");
+        write(plain.join("package.json"), r#"{"scripts":{"dev":"serve"}}"#);
+        assert!(!needs_install(&plain.to_text()));
     }
 }

@@ -12,6 +12,7 @@ A collection is treated as a media library when all of these hold:
 1. It uses a **`glob()` loader** with a static string `base`.
 2. Its schema has **exactly one** [`image()`](https://docs.astro.build/en/guides/images/#images-in-content-collections) field, and that field is a scalar (nested only through objects, never inside a list).
 3. The loader's `pattern` matches **YAML or JSON** metadata files.
+4. Most of its entries have their image beside them by the same name, as `beach.jpg` and `beach.yml` do, or on a CDN. Authors with a portrait from another folder are an ordinary collection. This doesn't matter for a new collection without entries, or if the image field names a CDN source.
 
 Recognized image formats are `avif`, `gif`, `jpeg`, `jpg`, `png`, `svg`, `tif`, `tiff`, and `webp`.
 

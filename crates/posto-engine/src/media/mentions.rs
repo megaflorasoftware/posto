@@ -3,13 +3,16 @@
 //! A document says so in its text. Pages that list images, or have them through
 //! a component, only show it once they're rendered.
 
-use posto_core::project::adapter::{FileRoute, ProjectAdapter};
+use posto_core::frontmatter::{can_have_frontmatter, parse_file};
+use posto_core::media::paths::composed;
+use posto_core::project::layout::SiteLayout;
+use posto_core::project::routes::{FileRoute, RouteIndex};
 use posto_core::FileGroup;
+use serde_json::Value;
 use std::path::{Component, Path, PathBuf};
 
-use super::image_library_references::group_paths;
-
-const PAGE_EXTENSIONS: [&str; 5] = ["astro", "md", "mdx", "markdown", "html"];
+use super::site_text::list_site;
+use posto_backend::paths::PathExt as _;
 
 /// An image, by everything that can refer to it.
 #[derive(Clone, Debug, Default)]
@@ -18,6 +21,8 @@ pub struct MentionedImage {
     pub root: String,
     /// Its file, if it's one of the site's.
     pub path: Option<String>,
+    /// Where the site serves its files from.
+    pub layout: SiteLayout,
     /// Its entry in an image library.
     pub entry_id: Option<String>,
     /// Where it was published.
@@ -29,16 +34,17 @@ impl MentionedImage {
     /// or a component's props.
     pub fn in_document(&self, document: &str, text: &str) -> bool {
         let text = &decoded(text);
+        let text = &composed(text);
         if self.url.as_ref().is_some_and(|url| text.contains(url)) {
             return true;
         }
         let id = self.entry_id.as_deref().filter(|id| !id.is_empty());
-        if id.is_some_and(|id| has_value(document, text, id)) {
+        if id.is_some_and(|id| has_value(document, text, &composed(id))) {
             return true;
         }
         let Some(path) = &self.path else { return false };
-        let name = path.rsplit('/').next().unwrap_or(path);
-        text.match_indices(name).any(|(start, _)| {
+        let name = &composed(path.rsplit('/').next().unwrap_or(path));
+        text.match_indices(name.as_ref()).any(|(start, _)| {
             let ends = text[start + name.len()..]
                 .chars()
                 .next()
@@ -55,30 +61,37 @@ impl MentionedImage {
     /// Whether `reference`, in that document, leads to its file.
     fn is_at(&self, document: &str, reference: &str) -> bool {
         let Some(path) = &self.path else { return false };
+        let same = |file: &str| composed(file) == composed(path);
         let folder = Path::new(document).parent().unwrap_or(Path::new(""));
-        if normalized(&folder.join(reference)) == Path::new(path) {
+        if same(&normalized(&folder.join(reference)).to_text()) {
             return true;
         }
         if reference.starts_with('.') {
             return false;
         }
-        // From the top of `public`, or through an alias of a folder.
+        // From the top of the site, or through an alias of a folder.
         let absolute = reference.trim_start_matches('/');
-        if *path == format!("{}/public/{absolute}", self.root) {
+        let mut files = self
+            .layout
+            .files_at(&self.root, &format!("/{absolute}"))
+            .into_iter();
+        if files.any(|file| same(&file)) {
             return true;
         }
         let aliased = match absolute.split_once('/') {
             Some((alias, rest)) if alias.starts_with(['@', '~', '#']) => rest,
             _ => absolute,
         };
-        aliased.contains('/') && path.ends_with(&format!("/{aliased}"))
+        aliased.contains('/') && composed(path).ends_with(&*composed(&format!("/{aliased}")))
     }
 
     /// Whether a page, as [`decoded`], shows it.
     pub fn in_page(&self, page: &str) -> bool {
-        let below_root = |path: &String| {
-            let path = path.strip_prefix(&self.root)?;
-            Some(path.strip_prefix("/public").unwrap_or(path).to_string())
+        // One the site doesn't serve as it is keeps its path while it's edited,
+        // or its name.
+        let below_root = |path: &String| match self.layout.url_of(&self.root, path) {
+            Some(url) => Some(decoded(&url)),
+            None => Some(path.strip_prefix(&self.root)?.to_string()),
         };
         let file = self.path.as_ref().and_then(below_root);
         if file.is_some_and(|file| page.contains(&file)) {
@@ -97,27 +110,34 @@ impl MentionedImage {
 
 /// Whether `id` is a value in the document: in quotes, or a whole value of its
 /// fields. As a mere word it could be about anything.
-fn has_value(document: &str, text: &str, id: &str) -> bool {
+pub(super) fn has_value(document: &str, text: &str, id: &str) -> bool {
     let quoted = text.match_indices(id).any(|(start, _)| {
         let before = text[..start].chars().next_back();
         before.is_some_and(|c| "\"'`".contains(c))
             && text[start + id.len()..].chars().next() == before
     });
-    let extension = document.rsplit('.').next().unwrap_or_default();
-    let fields = match extension {
-        "md" | "mdx" | "markdown" => text
-            .strip_prefix("---")
-            .and_then(|rest| rest.split_once("\n---"))
-            .map_or("", |(fields, _)| fields),
-        _ => text,
-    };
-    quoted
-        || fields.lines().any(|line| {
-            let line = line.trim();
-            let item = line.strip_prefix("- ").unwrap_or(line);
-            let value = item.split_once(": ").map_or(item, |(_, value)| value);
-            value.trim() == id
-        })
+    if quoted {
+        return true;
+    }
+    if can_have_frontmatter(document) {
+        return holds(&parse_file(text).doc.to_value(), id);
+    }
+    text.lines().any(|line| {
+        let line = line.trim();
+        let item = line.strip_prefix("- ").unwrap_or(line);
+        let value = item.split_once(": ").map_or(item, |(_, value)| value);
+        value.trim() == id
+    })
+}
+
+/// Whether `text` is one of the strings in `value`.
+fn holds(value: &Value, text: &str) -> bool {
+    match value {
+        Value::String(string) => string == text,
+        Value::Array(items) => items.iter().any(|item| holds(item, text)),
+        Value::Object(map) => map.values().any(|item| holds(item, text)),
+        _ => false,
+    }
 }
 
 fn normalized(path: &Path) -> PathBuf {
@@ -158,46 +178,36 @@ pub fn decoded(text: &str) -> String {
 pub fn document_routes(
     image: &MentionedImage,
     groups: &[FileGroup],
-    adapter: &dyn ProjectAdapter,
+    routes: &RouteIndex,
 ) -> Vec<FileRoute> {
-    let route = |path: String| {
-        let text = posto_backend::fs::read_text_file(path.clone()).ok()?;
-        let mentioned = image.in_document(&path, &text);
-        mentioned.then(|| adapter.route_for_file(&image.root, &path, &text))?
+    let pages = |path: String| {
+        let pages = routes.routes_of(&path);
+        let text = (!pages.is_empty()).then(|| posto_backend::fs::read_text_file(path.clone()));
+        let mentioned = matches!(text, Some(Ok(text)) if image.in_document(&path, &text));
+        if mentioned {
+            pages
+        } else {
+            Vec::new()
+        }
     };
-    group_paths(groups).into_iter().filter_map(route).collect()
+    let site = list_site(&image.root, groups);
+    let paths = site.text.into_iter().map(|text| text.path);
+    paths.flat_map(pages).collect()
 }
 
-/// The routes of pages that have a file of their own.
-pub fn static_routes(root: &str, adapter: &dyn ProjectAdapter) -> Vec<String> {
-    let mut routes = Vec::new();
-    let mut folders = vec![PathBuf::from(root).join("src/pages")];
-    while let Some(folder) = folders.pop() {
-        for entry in std::fs::read_dir(folder).into_iter().flatten().flatten() {
-            let path = entry.path();
-            if entry.file_type().is_ok_and(|kind| kind.is_dir()) {
-                folders.push(path);
-                continue;
-            }
-            let extension = path.extension().and_then(|extension| extension.to_str());
-            if !extension.is_some_and(|extension| PAGE_EXTENSIONS.contains(&extension)) {
-                continue;
-            }
-            let path = path.to_string_lossy().replace('\\', "/");
-            let route = adapter.route_for_file(root, &path, "");
-            routes.extend(route.filter(|route| route.certain).map(|route| route.route));
-        }
-    }
-    routes.retain(|route| route != "/404" && route != "/500");
-    routes.sort();
+/// Pages that are worth rendering to look for an image in them.
+pub fn pages_to_search(routes: &RouteIndex) -> Vec<String> {
+    // Listings are near the top of a site. Every page of a large one would
+    // take minutes, and as much memory as they are long.
+    const MOST: usize = 300;
+    let mut routes = routes.certain_routes();
+    routes.truncate(MOST);
     routes
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
-    use posto_core::project::detect::ProjectType;
-    use posto_core::project::registry::project_adapter;
     use posto_core::FileEntry;
 
     fn image() -> MentionedImage {
@@ -205,7 +215,7 @@ mod tests {
             root: "/site".into(),
             path: Some("/site/src/media/north/fjord.png".into()),
             entry_id: Some("north/fjord".into()),
-            url: None,
+            ..MentionedImage::default()
         }
     }
 
@@ -216,6 +226,11 @@ mod tests {
         assert!(has("![Sea](../../media/north/fjord.png \"Title\")"));
         assert!(has("import sea from '@/media/north/fjord.png';"));
         assert!(has("cover: /src/media/north/fjord.png"));
+        let accents = MentionedImage {
+            path: Some("/site/src/cafe\u{301}.png".into()),
+            ..image()
+        };
+        assert!(accents.in_document("/site/src/a.md", "![](./caf\u{e9}.png)"));
         // Another folder's, and another file's.
         assert!(!has("![Sea](../../media/south/fjord.png)"));
         assert!(!has("![Sea](./fjord.png)"));
@@ -248,6 +263,9 @@ mod tests {
         assert!(has("---\ncover: bridge\n---\n"));
         assert!(has("<MediaImage id=\"bridge\" />"));
         assert!(!has("---\ntitle: The bridge\n---\n\nbridge\n"));
+        assert!(has("+++\ncover = 'bridge' # c\n+++\n"));
+        assert!(has("---\ncover: bridge # c\n---\n"));
+        assert!(!has("+++\ntitle = 'The bridge'\n+++\nbridge\n"));
         assert!(!has("<MediaImage id=\"bridges\" />"));
     }
 
@@ -267,38 +285,34 @@ mod tests {
     }
 
     #[test]
-    fn finds_the_pages_of_a_site() {
+    fn finds_the_pages_of_documents() {
         let site = tempfile::tempdir().unwrap();
         let root = site.path().to_string_lossy().replace('\\', "/");
-        let write = |name: &str, text: &str| {
-            let path = site.path().join(name);
-            std::fs::create_dir_all(path.parent().unwrap()).unwrap();
-            std::fs::write(path, text).unwrap();
-        };
-        for page in ["index.astro", "404.astro", "photos.astro", "feed.xml.js"] {
-            write(&format!("src/pages/{page}"), "");
+        for (name, text) in [
+            ("a.md", "---\nimages:\n  - north/fjord\n---\n"),
+            ("b.md", "---\nimages: []\n---\n"),
+        ] {
+            std::fs::write(site.path().join(name), text).unwrap();
         }
-        write("src/pages/blog/index.astro", "");
-        write("src/pages/blog/[id].astro", "");
-        write(
-            "src/content/works/a.md",
-            "---\nimages:\n  - north/fjord\n---\n",
-        );
-        write("src/content/works/b.md", "---\nimages: []\n---\n");
-        let adapter = project_adapter(ProjectType::Astro);
-        assert_eq!(static_routes(&root, adapter), ["/", "/blog", "/photos"]);
-
-        let file = |name: &str| FileEntry {
-            path: format!("{root}/src/content/works/{name}"),
-            ..FileEntry::default()
-        };
+        let files = ["a.md", "b.md", "gone.md"].map(|name| format!("{root}/{name}"));
+        let pages = files
+            .iter()
+            .enumerate()
+            .map(|(index, file)| FileRoute::new(file, &format!("/works/{index}"), false));
+        let index = RouteIndex::new(pages.collect(), &[]);
         let groups = [FileGroup {
-            files: vec![file("a.md"), file("b.md"), file("gone.md")],
+            files: files
+                .iter()
+                .map(|path| FileEntry {
+                    path: path.clone(),
+                    ..FileEntry::default()
+                })
+                .collect(),
             ..FileGroup::default()
         }];
         let image = MentionedImage { root, ..image() };
-        let routes = document_routes(&image, &groups, adapter);
+        let routes = document_routes(&image, &groups, &index);
         let routes: Vec<_> = routes.iter().map(|route| route.route.as_str()).collect();
-        assert_eq!(routes, ["/works/a"]);
+        assert_eq!(routes, ["/works/0"]);
     }
 }

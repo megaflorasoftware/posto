@@ -29,6 +29,27 @@ pub fn select_search_results(
         .collect()
 }
 
+/// How many values a text field suggests at once.
+const SUGGESTED: usize = 8;
+
+/// The known values to offer for what's typed: those that start with it, then
+/// those that have it somewhere. `taken` are the values of a list's other items.
+pub fn suggestions(known: &[String], typed: &str, taken: &[&str]) -> Vec<String> {
+    let query = js_trim(typed).to_lowercase();
+    let mut found: Vec<(bool, &String)> = known
+        .iter()
+        .filter(|value| *value != typed && !taken.contains(&value.as_str()))
+        .filter_map(|value| {
+            let at = value.to_lowercase().find(&query)?;
+            Some((at > 0, value))
+        })
+        .collect();
+    // Known values are in the order of how much they're used.
+    found.sort_by_key(|(inside, _)| *inside);
+    let found = found.into_iter().take(SUGGESTED);
+    found.map(|(_, value)| value.clone()).collect()
+}
+
 /// The form's select fields show at most this many choices; search narrows
 /// large sets (icon-name enums, say).
 pub const SELECT_FIELD_LIMIT: usize = 50;
@@ -125,6 +146,15 @@ mod tests {
         );
         assert_eq!(drawer_options(&all, "RUST", true), (all.clone(), None));
         assert_eq!(drawer_options(&all, "go", false).1, None);
+    }
+
+    #[test]
+    fn suggests_known_values() {
+        let known = ["go", "Hugo", "golang", "rust"].map(str::to_string);
+        assert_eq!(suggestions(&known, "", &["rust"]), ["go", "Hugo", "golang"]);
+        assert_eq!(suggestions(&known, "GO", &[]), ["go", "golang", "Hugo"]);
+        assert_eq!(suggestions(&known, "go", &[]), ["golang", "Hugo"]);
+        assert_eq!(suggestions(&known, "new", &[]), [""; 0]);
     }
 
     #[test]

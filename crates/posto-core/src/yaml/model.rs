@@ -3,9 +3,8 @@
 //! must parse back to the model's value before the document accepts it.
 //!
 //! The model keeps anchors and aliases, because an alias reads whatever its
-//! anchored node holds: replacing an anchored value keeps its anchor, so the
-//! aliases follow the new value, and deleting a node some alias still needs is
-//! refused.
+//! anchored node holds. That's how `YamlDoc::run` knows that an edit would
+//! change more than it names.
 
 use super::scalar::{js_object, key_string, number_value};
 use super::tree::{Kind, Node};

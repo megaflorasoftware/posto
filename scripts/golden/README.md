@@ -1,8 +1,8 @@
 # Golden fixture generators
 
-These scripts run the real TypeScript and record what it does, so the Rust
-ports can be tested against it. Run them from the repo root with the installed
-`node_modules`.
+These scripts run the TypeScript that Rust was ported from and that the mobile
+apps still use, and record what it does, so Rust can be tested against it. Run
+them from the repo root with the installed `node_modules`.
 
 ## Markdown parse and serialize (`crates/posto-richtext`)
 
@@ -39,18 +39,24 @@ POSTO_GOLDEN_SITE=/path/to/site POSTO_GOLDEN_SITE_OUT=/tmp/site-golden.json \
   --config scripts/golden/richtext-markdown.vitest.config.ts richtext-site
 ```
 
-## Form edits and new files (`crates/posto-engine`)
+## The others
 
-`forms.mjs` replays edits through the frontmatter and data form editors
-(`FormEditor.tsx`, `DataFormEditor.tsx` and the `FieldEditor` handlers the
-operations stand for) over the real `@posto/core` and editor modules, plus
-`buildNewFileFromValues` and `renameTargetForContent`, and writes
-`crates/posto-engine/tests/golden/forms.json`:
+Each says at its top how to run it and what it writes:
 
-```sh
-node scripts/golden/forms.mjs
-```
+- `yaml.mjs` (cases in `yaml-cases.mjs`): parsing and editing YAML and data files
+- `yaml-corpus.mjs`: the same for a folder of your own files; writes nothing to
+  the repo
+- `mdx.mjs`: scanning MDX components and their props
+- `js.mjs`: number formatting, sorting, URL escapes, slugs and globs
+- `entities.mjs`: HTML character references
+- `marked.mjs`: Markdown tokens
+- `media.test.ts`: media moves, renames and CDN plans
 
-`tests/forms_golden.rs` checks every write byte for byte, except cases marked
-`exact: false`, where npm `yaml` or smol-toml reformats bytes the port leaves
-alone on purpose; those compare the values and body instead.
+## Records that Rust keeps
+
+Schemas, `.posto/`, detection, new files, component props and the form are
+Rust's own now, so nothing here records them. Their fixtures stay as they are, or
+are recorded from Rust where a behaviour changes on purpose:
+`crates/posto-core/tests/golden/project.json`, parts of `mdx.json` (which
+`mdx.mjs` keeps) and `crates/posto-engine/tests/golden/forms.json`, which
+`POSTO_RECORD=1 cargo test -p posto-engine --test forms_golden` writes.

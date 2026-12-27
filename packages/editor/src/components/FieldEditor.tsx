@@ -1,27 +1,26 @@
-import { useEffect, useId, useRef, useState, type ReactNode } from "react";
+import { useEffect, useId, useMemo, useState, type ReactNode } from "react";
 import { ActionIcon, Alert, Button, NumberInput, Switch, Textarea, TextInput } from "@mantine/core";
 import { Check, GripVertical, Image, Pencil, Plus, RefreshCw, X } from "lucide-react";
 import { SortableContext, useSortable, verticalListSortingStrategy } from "@dnd-kit/sortable";
 import { CSS } from "@dnd-kit/utilities";
-import { Document } from "yaml";
+import { Document, stringify } from "yaml";
 
+import { fileAtAddress, layoutOf } from "@posto/core/media/layout";
 import { isRemoteMediaUrl } from "@posto/core/media/sources";
-import type { ContentEntry, Field, MediaEntry, PagesConfig } from "@posto/core/pagescms/config";
+import type { Collection, Field, MediaEntry, SiteConfig } from "@posto/core/site/config";
 import {
-  collectionExtension,
   entryFilenamePattern,
   expandFieldTemplate,
-  matchCollectionForDir,
+  fieldKey,
+  fieldApplies,
   mediaInputPath,
   mediaOutputPath,
   newEntryValues,
   resolveMedia,
   resolveMediaForValue,
-} from "@posto/core/pagescms/config";
-import type { EntryIdSource } from "@posto/core/project/entryIds";
-import { expandEntryName } from "@posto/core/posto/config";
+  UNSUPPORTED,
+} from "@posto/core/site/config";
 import { isLockedField } from "@posto/core/posto/annotations";
-import { applyCollectionPrefs } from "../collectionPrefs";
 import {
   dateControlValue,
   dateTimeControlValue,
@@ -29,20 +28,18 @@ import {
   dateValueFromControl,
   hasTimeOfDay,
 } from "../dateValues";
+import { serializeFile, type ValuePath } from "@posto/core/site/frontmatter";
+import { listItems, misfits, type Errors } from "@posto/core/site/validate";
+import type { FileGroup } from "@posto/ipc";
+import { FrontmatterForm, type FormStore } from "../forms";
+import { useFileForm } from "../hooks/useFileForm";
 import {
-  appendListItem,
-  deleteValue,
-  getValue,
-  moveListItem,
-  removeListItem,
-  setValue,
-  type ValuePath,
-} from "@posto/core/pagescms/frontmatter";
-import { validateForm, type Errors } from "@posto/core/pagescms/validate";
-import type { FileEntry, FileGroup } from "@posto/ipc";
-import { invoke } from "@posto/ipc";
-import { createDataDocumentEntry } from "../dataEntries";
-import { buildNewFileFromValues } from "../newFile";
+  createReferencedEntry,
+  EMPTY_PROJECT,
+  referenceChoices,
+  storesEntryId,
+  type LoadedProject,
+} from "../project";
 import { CachedImage } from "./CachedImage";
 import { ImagePicker } from "./ImagePicker";
 import { ImageLibraryReferenceField } from "./ImageLibraryReferenceField";
@@ -52,22 +49,25 @@ import { Dialog } from "./Dialog";
 import { useMediaDropZone, type PostoListDragData } from "./MediaDragDrop";
 import {
   asString,
+  controlValue,
+  fieldOfBlock,
+  inheritedNote,
   newItemValue,
-  referenceOptions,
-  referenceTemplate,
+  placeholderOf,
   selectValues,
+  type SelectValue,
 } from "../formModel";
 
 export interface FieldContext {
-  config: PagesConfig;
+  config: SiteConfig;
   root: string;
   /** Collection entry the edited file belongs to; scopes media resolution. */
-  entry: ContentEntry | null;
+  entry: Collection | null;
   /** Absolute path of the document that owns relative Astro image values. */
   documentPath?: string;
   groups: FileGroup[];
-  /** Adapter-owned entry ID behavior; absent adapters store reference paths. */
-  entryIds?: EntryIdSource | null;
+  /** What Rust says about the site, for references. */
+  project?: LoadedProject;
   errors: () => Errors;
   /** Current top-level frontmatter used to expand per-entry settings. */
   templateValues: () => Record<string, unknown>;
@@ -80,161 +80,79 @@ export interface FieldContext {
   /** Reloads the effective collection config after an item-level template edit. */
   onPostoSaved?: () => void;
   /** Refreshes collection data after creating an item from a reference field. */
-  onReferenceCreated?: (collection: ContentEntry) => Promise<void> | void;
+  onReferenceCreated?: (collection: Collection, notices: string[]) => Promise<void> | void;
 }
 
-function draftValues(doc: Document): Record<string, unknown> {
-  const value = doc.toJS();
-  return value && typeof value === "object" && !Array.isArray(value)
-    ? (value as Record<string, unknown>)
-    : {};
+/** A form's fields. When its file can't be edited here they're only shown. */
+export function FieldList(props: { form: FormStore; ctx: FieldContext; header?: ReactNode }) {
+  const values = props.form.values();
+  return (
+    <div className="form-fields">
+      {props.header}
+      {props.form.readOnly && <Alert color="yellow">{props.form.readOnly}</Alert>}
+      <fieldset className="form-fieldset" disabled={props.form.readOnly !== null}>
+        {props.form.fields
+          .filter((field) => fieldApplies(field, values))
+          .map((field) => (
+            <FieldEditor key={field.name} field={field} path={[field.name]} ctx={props.ctx} />
+          ))}
+      </fieldset>
+    </div>
+  );
 }
 
-/** The same field tree used by ordinary frontmatter forms, backed by a
- * temporary YAML document until the dialog's single Save action is used. */
+/** The same field tree used by ordinary frontmatter forms, over a new entry
+ * that isn't a file until the dialog's single Save action is used. */
 function ReferenceEntryDraft(props: {
-  collection: ContentEntry;
+  collection: Collection;
   field: Field;
   path: ValuePath;
   ctx: FieldContext;
   onClose: () => void;
 }) {
-  const initialValues = newEntryValues(entryFilenamePattern(props.collection), props.collection);
-  const docRef = useRef(new Document(initialValues));
-  const [values, setValues] = useState(initialValues);
-  const fields = props.collection.fields.filter((field) => field.name !== "body");
-  const [errors, setErrors] = useState(() => validateForm(fields, initialValues));
+  const { collection, ctx } = props;
+  const project = ctx.project ?? EMPTY_PROJECT;
+  const [content, setContent] = useState(() => {
+    const doc = new Document(newEntryValues(entryFilenamePattern(collection), collection));
+    return serializeFile({ doc, body: "", hadFrontmatter: true });
+  });
+  const folder = project.newEntryFolders[collection.name] ?? collection.path;
+  const provisionalPath = collection.dataFile
+    ? `${ctx.root}/${collection.dataFile.path}`
+    : `${ctx.root}/${folder}/untitled.md`;
+  const { form, values, context } = useFileForm({
+    root: ctx.root,
+    path: provisionalPath,
+    content,
+    entry: collection,
+    create: (text, fields, currentEntry) => new FrontmatterForm(text, fields, currentEntry),
+    onChange: setContent,
+  });
   const [saving, setSaving] = useState(false);
   const [saveError, setSaveError] = useState<string | null>(null);
-
-  function emit() {
-    const current = draftValues(docRef.current);
-    setValues(current);
-    setErrors(validateForm(fields, current));
-  }
-
-  function applyControlledTemplates() {
-    const schemas = props.collection.fieldSchemas;
-    if (!schemas) return;
-    const controlled = Object.entries(schemas).filter(
-      ([name, schema]) =>
-        name !== "filename" && schema.template && schema.editBehavior === "controlled",
-    );
-    for (let pass = 0; pass <= controlled.length; pass++) {
-      let changed = false;
-      for (const [name, schema] of controlled) {
-        const expanded = expandFieldTemplate(schema.template!, draftValues(docRef.current));
-        const valuePath = name.split(".");
-        if (expanded === null || getValue(docRef.current, valuePath) === expanded) continue;
-        setValue(docRef.current, valuePath, expanded);
-        changed = true;
-      }
-      if (!changed) break;
-    }
-  }
-
-  const provisionalPath = props.collection.dataFile
-    ? `${props.ctx.root}/${props.collection.dataFile.path}`
-    : `${props.ctx.root}/${props.collection.path}/untitled.${
-        collectionExtension(props.collection) ?? "md"
-      }`;
+  const valid = form !== null && form.errors().size === 0;
   const draftCtx: FieldContext = {
-    ...props.ctx,
-    entry: props.collection,
+    ...ctx,
+    ...context,
+    entry: collection,
     documentPath: provisionalPath,
-    errors: () => errors,
-    templateValues: () => values,
-    value: (path) => getValue(docRef.current, path),
-    edit: (path, value) => {
-      if (value === undefined) deleteValue(docRef.current, path);
-      else setValue(docRef.current, path, value);
-      applyControlledTemplates();
-      emit();
-    },
-    listAppend: (path, value) => {
-      appendListItem(docRef.current, path, value);
-      emit();
-    },
-    listRemove: (path, index) => {
-      removeListItem(docRef.current, path, index);
-      emit();
-    },
-    listMove: (path, from, to) => {
-      moveListItem(docRef.current, path, from, to);
-      emit();
-    },
   };
 
   async function save() {
-    if (errors.size > 0 || saving) return;
+    if (!valid || saving) return;
     setSaving(true);
     setSaveError(null);
     try {
-      const current = draftValues(docRef.current);
-      let referenceValue: string;
-      if (props.collection.dataFile) {
-        const group = props.ctx.groups.find(
-          (candidate) => candidate.dataCollection === props.collection.name,
-        ) ?? {
-          label: props.collection.label ?? props.collection.name,
-          path: `${props.ctx.root}/${props.collection.dataFile.path}`,
-          files: [],
-          dataCollection: props.collection.name,
-        };
-        referenceValue = await createDataDocumentEntry(group, props.collection, current);
-      } else {
-        const dir = `${props.ctx.root}/${props.collection.path}`;
-        const existing = await invoke<FileEntry[]>("list_dir_files", {
-          dir,
-          extensions: [],
-        });
-        const group: FileGroup = {
-          label: props.collection.label ?? props.collection.name,
-          path: dir,
-          files: existing,
-        };
-        const created = buildNewFileFromValues(
-          props.ctx.root,
-          group,
-          { config: props.ctx.config },
-          current,
-        );
-        await invoke("create_text_file", created);
-        const valueTemplate =
-          typeof props.field.options?.value === "string" ? props.field.options.value : null;
-        const frameworkBase =
-          props.field.options?.idScheme === "framework" && props.ctx.entryIds
-            ? `${props.ctx.root}/${props.collection.path}/`
-            : null;
-        const createdFile: FileEntry = {
-          name: created.path.slice(created.path.lastIndexOf("/") + 1),
-          path: created.path,
-          title:
-            typeof current.title === "string"
-              ? current.title
-              : typeof current.name === "string"
-                ? current.name
-                : null,
-          frontmatter: Object.fromEntries(
-            Object.entries(current).flatMap(([key, value]) =>
-              typeof value === "string" || typeof value === "number" || typeof value === "boolean"
-                ? [[key, String(value)]]
-                : [],
-            ),
-          ),
-        };
-        referenceValue = frameworkBase
-          ? props.ctx.entryIds!.derive(
-              created.path.slice(frameworkBase.length),
-              createdFile.frontmatter?.slug,
-            )
-          : valueTemplate
-            ? referenceTemplate(valueTemplate, props.ctx.root, createdFile)
-            : created.path.slice(props.ctx.root.length + 1);
-      }
-      await props.ctx.onReferenceCreated?.(props.collection);
-      if (props.field.list) props.ctx.listAppend(props.path, referenceValue);
-      else props.ctx.edit(props.path, referenceValue);
+      const created = await createReferencedEntry({
+        root: ctx.root,
+        project,
+        collection: collection.name,
+        field: props.field,
+        values,
+      });
+      await ctx.onReferenceCreated?.(collection, created.notices);
+      if (props.field.list) ctx.listAppend(props.path, created.value);
+      else ctx.edit(props.path, created.value);
       props.onClose();
     } catch (error) {
       setSaveError(error instanceof Error ? error.message : String(error));
@@ -245,13 +163,9 @@ function ReferenceEntryDraft(props: {
   return (
     <>
       {saveError && <Alert color="red">{saveError}</Alert>}
-      <div className="form-fields reference-entry-form">
-        {fields.map((field) => (
-          <FieldEditor key={field.name} field={field} path={[field.name]} ctx={draftCtx} />
-        ))}
-      </div>
+      <div className="reference-entry-form">{form && <FieldList form={form} ctx={draftCtx} />}</div>
       <div className="reference-entry-dialog-footer">
-        <Button disabled={errors.size > 0} loading={saving} onClick={() => void save()}>
+        <Button disabled={!valid} loading={saving} onClick={() => void save()}>
           Save
         </Button>
       </div>
@@ -299,13 +213,30 @@ function CreateReferenceAction(props: { field: Field; path: ValuePath; ctx: Fiel
   );
 }
 
-export function FieldEditor(props: { field: Field; path: ValuePath; ctx: FieldContext }) {
+export function FieldEditor(props: {
+  field: Field;
+  path: ValuePath;
+  ctx: FieldContext;
+  /** It's in a block, whose fields have no templates. */
+  inBlock?: boolean;
+}) {
   if (props.field.hidden) return null;
-  return props.field.list ? (
+  const shown =
+    props.field.type === UNSUPPORTED || misfits(props.field, props.ctx.value(props.path));
+  return props.field.list && !shown ? (
     <ListField field={props.field} path={props.path} ctx={props.ctx} />
   ) : (
-    <SingleField field={props.field} path={props.path} ctx={props.ctx} />
+    <SingleField field={props.field} path={props.path} ctx={props.ctx} inBlock={props.inBlock} />
   );
+}
+
+const KEPT = "It's kept as it is. Edit it in the raw file.";
+const KEPT_UNSUPPORTED = "Posto has no control for this kind of value. Edit it in the raw file.";
+
+/** The fields of the branch that an object's values pick. */
+function applicable(fields: Field[], value: unknown): Field[] {
+  const record = value && typeof value === "object" ? (value as Record<string, unknown>) : {};
+  return fields.filter((field) => fieldApplies(field, record));
 }
 
 /** Text-like fields with an image-ish name get a "Choose image" CTA even
@@ -321,7 +252,7 @@ function imagePickable(field: Field): boolean {
 
 /** The CDN source an image field's picks belong to, from its schema annotation
  * or a media source named after one. */
-function fieldCdnSource(config: PagesConfig, field: Field, media: MediaEntry) {
+function fieldCdnSource(config: SiteConfig, field: Field, media: MediaEntry) {
   const name =
     typeof field.options?.mediaSource === "string" ? field.options.mediaSource : media.name;
   return config.cdnSources?.find((source) => source.name === name);
@@ -335,8 +266,8 @@ function PickImageCta(props: { field: Field; path: ValuePath; ctx: FieldContext 
   const currentValue = props.ctx.value(props.path);
   const media =
     typeof currentValue === "string" && currentValue !== ""
-      ? resolveMediaForValue(props.ctx.config, props.field, currentValue, props.ctx.entry, values)
-      : resolveMedia(props.ctx.config, props.field, props.ctx.entry, values);
+      ? resolveMediaForValue(props.ctx.config, props.field, currentValue, values)
+      : resolveMedia(props.ctx.config, props.field, values);
   if (!media) return null;
   return (
     <>
@@ -369,6 +300,7 @@ function FieldShell(props: {
   actions?: ReactNode;
 }) {
   const error = props.ctx.errors().get(props.path.join("."));
+  const inherited = inheritedNote(props.field, props.ctx.value(props.path));
   return (
     <div className={`form-field${error ? " invalid" : ""}`}>
       {props.field.label !== false && (
@@ -384,6 +316,7 @@ function FieldShell(props: {
         </div>
       )}
       {props.children}
+      {inherited && <div className="field-description">{inherited}</div>}
       {props.field.description && (
         <div className="field-description">{props.field.description}</div>
       )}
@@ -392,17 +325,24 @@ function FieldShell(props: {
   );
 }
 
-function SingleField(props: { field: Field; path: ValuePath; ctx: FieldContext }) {
-  const value = props.ctx.value(props.path);
+function SingleField(props: {
+  field: Field;
+  path: ValuePath;
+  ctx: FieldContext;
+  inBlock?: boolean;
+}) {
+  const own = props.ctx.value(props.path);
+  const value = controlValue(props.field, own);
+  const placeholder = placeholderOf(props.field, own);
   // Cleared text-like inputs delete the key so optional fields don't leave
   // `key: ""` litter behind in the frontmatter.
   const editText = (raw: string) => props.ctx.edit(props.path, raw === "" ? undefined : raw);
-  const schemaName = props.path
-    .filter((part): part is string => typeof part === "string")
-    .join(".");
+  const schemaName = fieldKey(
+    props.path.filter((part): part is string => typeof part === "string"),
+  );
   const templateSchema = props.ctx.entry?.fieldSchemas?.[schemaName];
   const fieldLabel = typeof props.field.label === "string" ? props.field.label : props.field.name;
-  const templatable = !props.path.some((part) => typeof part === "number");
+  const templatable = !props.inBlock && !props.path.some((part) => typeof part === "number");
   const generate = (template: string) => {
     const expanded = expandFieldTemplate(template, props.ctx.templateValues());
     if (expanded !== null) props.ctx.edit(props.path, expanded);
@@ -436,7 +376,7 @@ function SingleField(props: { field: Field; path: ValuePath; ctx: FieldContext }
   const locked = isLockedField(props.field);
   const control = () => {
     const field = props.field;
-    switch (field.type) {
+    switch (misfits(field, value) ? UNSUPPORTED : field.type) {
       case "string": {
         const rows = templateSchema?.rows ?? 1;
         const regenerate =
@@ -458,6 +398,7 @@ function SingleField(props: { field: Field; path: ValuePath; ctx: FieldContext }
             size="xs"
             rows={rows}
             disabled={locked || templateSchema?.editBehavior === "controlled"}
+            placeholder={placeholder}
             value={asString(value)}
             rightSection={regenerate}
             rightSectionPointerEvents="all"
@@ -468,6 +409,7 @@ function SingleField(props: { field: Field; path: ValuePath; ctx: FieldContext }
             className="templated-control"
             size="xs"
             disabled={locked || templateSchema?.editBehavior === "controlled"}
+            placeholder={placeholder}
             value={asString(value)}
             rightSection={regenerate}
             rightSectionPointerEvents="all"
@@ -482,6 +424,7 @@ function SingleField(props: { field: Field; path: ValuePath; ctx: FieldContext }
             disabled={locked}
             min={typeof field.options?.min === "number" ? field.options.min : undefined}
             max={typeof field.options?.max === "number" ? field.options.max : undefined}
+            placeholder={placeholder}
             value={typeof value === "number" ? value : asString(value)}
             onChange={(raw) =>
               props.ctx.edit(
@@ -530,6 +473,7 @@ function SingleField(props: { field: Field; path: ValuePath; ctx: FieldContext }
           <Switch
             size="sm"
             checked={value === true}
+            disabled={locked}
             onChange={(e) => props.ctx.edit(props.path, e.currentTarget.checked)}
           />
         );
@@ -556,15 +500,31 @@ function SingleField(props: { field: Field; path: ValuePath; ctx: FieldContext }
       case "object":
         return (
           <div className="object-fields">
-            {(field.fields ?? []).map((child) => (
+            {applicable(field.fields ?? [], value).map((child) => (
               <FieldEditor
                 key={child.name}
                 field={child}
                 path={[...props.path, child.name]}
                 ctx={props.ctx}
+                inBlock={props.inBlock || field.options?.blockKey !== undefined}
               />
             ))}
           </div>
+        );
+      case UNSUPPORTED:
+        // A shape the form can't edit, as the raw file has it.
+        return (
+          <>
+            <Textarea
+              size="xs"
+              autosize
+              readOnly
+              value={value === undefined || value === null ? "" : stringify(value).trimEnd()}
+            />
+            <div className="field-description">
+              {field.type === UNSUPPORTED ? KEPT_UNSUPPORTED : KEPT}
+            </div>
+          </>
         );
       default:
         // text and anything the form doesn't know how to render
@@ -573,6 +533,7 @@ function SingleField(props: { field: Field; path: ValuePath; ctx: FieldContext }
             size="xs"
             autosize
             minRows={3}
+            placeholder={placeholder}
             value={asString(value)}
             onChange={(e) => editText(e.currentTarget.value)}
           />
@@ -697,7 +658,7 @@ function SortableRow(props: {
 
 function ListField(props: { field: Field; path: ValuePath; ctx: FieldContext }) {
   const rawItems = props.ctx.value(props.path);
-  const items = Array.isArray(rawItems) ? rawItems : [];
+  const items = listItems(props.field, rawItems) ?? [];
   const limits = typeof props.field.list === "object" ? props.field.list : {};
   const itemField: Field = { ...props.field, list: undefined, label: false, required: false };
   const isObjectList = props.field.type === "object";
@@ -742,7 +703,7 @@ function ListField(props: { field: Field; path: ValuePath; ctx: FieldContext }) 
       ids: [...current.ids, `${rowIdPrefix}:${current.nextId}`],
       nextId: current.nextId + 1,
     }));
-    props.ctx.listAppend(props.path, newItemValue(props.field));
+    props.ctx.listAppend(props.path, newItemValue(props.field) ?? "");
     if (isObjectList) setItemExpanded(newIndex, true);
   }
 
@@ -773,33 +734,43 @@ function ListField(props: { field: Field; path: ValuePath; ctx: FieldContext }) 
       : {};
   }
 
+  /** Which kind of block it is, and what its first value is. */
   function itemSummary(index: number): string {
+    const kinds = props.field.fields?.find(({ name }) => name === props.field.options?.blockKey);
+    const kind = kinds && asString(itemRecord(index)[kinds.name]);
+    const text = itemText(index);
+    if (!kinds || !kind) return text ?? `Item ${index + 1}`;
+    const label = selectValues(kinds).find(({ value }) => value === kind)?.label ?? kind;
+    return text === null ? label : `${label}: ${text}`;
+  }
+
+  function itemText(index: number): string | null {
     const record = itemRecord(index);
-    if (previewImage) {
-      const value = descendantString(record, previewImage.path);
+    const field = fieldOfBlock(props.field, record);
+    const image = imageDescendant(field);
+    if (image) {
+      const value = descendantString(record, image.path);
       if (value) return value.split("/").pop() ?? value;
     }
-    for (const child of props.field.fields ?? []) {
+    for (const child of field.fields ?? []) {
+      if (child.name === props.field.options?.blockKey) continue;
       const value = record[child.name];
       if (typeof value === "string" && value.trim() !== "") {
         return child.type === "reference" ? referenceLabel(props.ctx, value) : value;
       }
       if (typeof value === "number") return String(value);
     }
-    return `Item ${index + 1}`;
+    return null;
   }
 
   function thumbPath(index: number): string | null {
-    if (!previewImage) return null;
-    const value = descendantString(itemRecord(index), previewImage.path);
+    const record = itemRecord(index);
+    const image = imageDescendant(fieldOfBlock(props.field, record));
+    if (!image) return null;
+    const value = descendantString(record, image.path);
     if (!value) return null;
     if (isRemoteMediaUrl(value)) return value;
-    const media = resolveMedia(
-      props.ctx.config,
-      previewImage.field,
-      props.ctx.entry,
-      props.ctx.templateValues(),
-    );
+    const media = resolveMedia(props.ctx.config, image.field, props.ctx.templateValues());
     if (!media) return null;
     const absolute = mediaInputPath(props.ctx.root, media, value, props.ctx.documentPath);
     return absolute;
@@ -950,10 +921,10 @@ function ListField(props: { field: Field; path: ValuePath; ctx: FieldContext }) 
 function ImageField(props: { field: Field; path: ValuePath; ctx: FieldContext }) {
   const [pickerOpen, setPickerOpen] = useState(false);
   const values = props.ctx.templateValues();
-  const media = resolveMedia(props.ctx.config, props.field, props.ctx.entry, values);
+  const media = resolveMedia(props.ctx.config, props.field, values);
   const value = asString(props.ctx.value(props.path));
   const valueMedia = value
-    ? resolveMediaForValue(props.ctx.config, props.field, value, props.ctx.entry, values)
+    ? resolveMediaForValue(props.ctx.config, props.field, value, values)
     : null;
   const libraryMedia = (props.ctx.config.mediaLibraries ?? []).map((library) => {
     const input = library.base.replace(/^\.\//, "").replace(/^\/+|\/+$/g, "");
@@ -965,6 +936,7 @@ function ImageField(props: { field: Field; path: ValuePath; ctx: FieldContext })
   } catch {
     // Preserve malformed percent escapes so the field remains editable.
   }
+  const served = fileAtAddress(layoutOf(props.ctx.config), decodedValue);
   const previewPath =
     value && isRemoteMediaUrl(value)
       ? value
@@ -975,7 +947,7 @@ function ImageField(props: { field: Field; path: ValuePath; ctx: FieldContext })
               mediaInputPath(props.ctx.root, candidate, value, props.ctx.documentPath),
             )
             .find((candidate): candidate is string => candidate !== null) ??
-          (value.startsWith("/") ? `${props.ctx.root}/public${decodedValue}` : null))
+          (served && `${props.ctx.root}/${served}`))
         : null;
 
   const imageDrop = useMediaDropZone({
@@ -1048,13 +1020,7 @@ function referenceLabel(ctx: FieldContext, value: string): string {
   const path = ctx.root + "/" + value;
   for (const group of ctx.groups) {
     const file = group.files.find((f) => f.path === path);
-    if (file) {
-      const collection = matchCollectionForDir(ctx.config, ctx.root, group.path);
-      const label = collection?.entryName
-        ? expandEntryName(collection.entryName, file.frontmatter)
-        : null;
-      return label || file.title || file.name;
-    }
+    if (file) return file.label || file.title || file.name;
   }
   return value;
 }
@@ -1063,7 +1029,7 @@ function ReferenceField(props: { field: Field; path: ValuePath; ctx: FieldContex
   const imageLibrary = props.ctx.config.mediaLibraries?.find(
     (library) => library.collection === props.field.options?.collection,
   );
-  if (props.field.options?.idScheme === "framework" && props.ctx.entryIds && imageLibrary) {
+  if (imageLibrary && storesEntryId(props.field, props.ctx.project ?? EMPTY_PROJECT)) {
     return <ImageLibraryReferenceField {...props} library={imageLibrary} />;
   }
   return <FileReferenceField {...props} />;
@@ -1073,59 +1039,27 @@ function FileReferenceField(props: { field: Field; path: ValuePath; ctx: FieldCo
   const collection = props.ctx.config.content.find(
     (entry) => entry.type === "collection" && entry.name === props.field.options?.collection,
   );
-  // Options come from listing the collection's folder directly — the sidebar
-  // groups only hold markdown/text files, but references can target any file
-  // type (layouts, components, data files, …). The extension implied by the
-  // collection's `filename`/`extension` settings filters the list; without
-  // one, every file in the folder is offered.
-  const dir = collection ? props.ctx.root + "/" + collection.path : null;
-  const extension = collection ? collectionExtension(collection) : null;
-  const [listed, setListed] = useState<FileEntry[]>([]);
+  const [files, setFiles] = useState<SelectValue[]>([]);
+  const { root, groups, project } = props.ctx;
+  // List items get a new field object each time; only its options matter here.
+  const field = useMemo(
+    () => props.field,
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+    [JSON.stringify(props.field.options)],
+  );
   useEffect(() => {
-    if (collection?.dataFile) {
-      setListed(
-        props.ctx.groups.find((group) => group.dataCollection === collection.name)?.files ?? [],
-      );
-      return;
-    }
-    if (!dir) return;
+    if (!collection) return;
     let cancelled = false;
-    invoke<FileEntry[]>("list_dir_files", { dir, extensions: extension ? [extension] : [] })
-      .then((files) => {
-        if (!cancelled) setListed(files);
-      })
-      .catch(() => {
-        if (!cancelled) setListed([]);
+    void referenceChoices({ root, project: project ?? EMPTY_PROJECT, groups, collection, field })
+      .catch(() => [])
+      .then((choices) => {
+        if (!cancelled) setFiles(choices);
       });
     return () => {
       cancelled = true;
     };
-  }, [dir, extension, collection?.dataFile, collection?.name, props.ctx.groups]);
-
-  // list_dir_files carries no frontmatter; recover title and frontmatter from
-  // the sidebar groups, then apply the collection's `.posto` preferences so
-  // the dropdown shows the same entry labels in the same order as the sidebar.
-  const known = new Map<string, FileEntry>();
-  for (const group of props.ctx.groups) {
-    for (const file of group.files) known.set(file.path, file);
-  }
-  const enriched = listed.map((file) => {
-    if (file.dataEntry) return file;
-    const match = known.get(file.path);
-    return match
-      ? { ...file, title: file.title ?? match.title, frontmatter: match.frontmatter }
-      : file;
-  });
-  const ordered = collection ? applyCollectionPrefs(enriched, collection) : enriched;
-
-  const files = referenceOptions({
-    files: ordered,
-    field: props.field,
-    collection: collection ?? null,
-    root: props.ctx.root,
-    entryIds: props.ctx.entryIds ?? null,
-  });
-  const value = asString(props.ctx.value(props.path));
+  }, [root, groups, project, collection, field]);
+  const value = asString(controlValue(props.field, props.ctx.value(props.path)));
   const missing = value !== "" && !files.some((f) => f.value === value);
 
   return (

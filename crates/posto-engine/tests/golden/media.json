@@ -20,7 +20,7 @@
         "src/content/posts/untouched.md": "---\ntitle:    'Spaced   out'\ntags: [a,   b]\n---\n![Other](/other.jpg)\n",
         "src/data/team.yml": "# Team members\n- id: ana\n  photo: /images/old/photo.jpg # portrait\n  related: old/photo\n- id: ben\n  photo: /images/archive/keep.jpg\n",
         "src/data/links.json": "{\n  \"harbor\": {\n    \"image\": \"/images/old/photo.jpg\"\n  },\n  \"other\": {\n    \"image\": \"/images/x.jpg\"\n  }\n}",
-        "src/data/places.toml": "# Places\n[harbor]\nhero = \"/images/old/photo.jpg\" # main\n\n[dock]\nhero = \"/images/x.jpg\"\n"
+        "src/data/places.toml": "[harbor]\nhero = \"/images/old/photo.jpg\"\n\n[dock]\nhero = \"/images/x.jpg\"\n"
       }
     },
     "config": {
@@ -152,7 +152,20 @@
             }
           ]
         }
-      ]
+      ],
+      "layout": {
+        "staticFolders": [
+          {
+            "path": "public",
+            "url": ""
+          }
+        ],
+        "sourceFolders": [
+          {
+            "path": "src"
+          }
+        ]
+      }
     },
     "groups": [
       {
@@ -264,17 +277,17 @@
         {
           "path": "/site/src/content/posts/hello.md",
           "previous": "---\n# Leading comment\ntitle: Hello   # trailing comment\nhero: /images/old/photo.jpg\nrelated: old/photo\ngallery:\n  - src: /images/old/boat.png\n    caption: Boat\n  - src: images/old/deeper/gull.jpg\n---\nIntro with ![Photo](/images/old/photo.jpg) inline.\n\n![Boat](images/old/boat.png?w=480#top)\n[Link to photo](/images/old/photo.jpg)\n<img src=\"/images/old/photo.jpg\" alt=\"raw\" />\n\n```md\n![Example](/images/old/photo.jpg)\n```\n~~~\n![Tilde](/images/old/photo.jpg)\n~~~\n![After](</images/old/deeper/gull.jpg>)\n",
-          "content": "---\n# Leading comment\ntitle: Hello # trailing comment\nhero: \"/images/archive/photo.jpg\"\nrelated: \"archive/photo\"\ngallery:\n  - src: \"/images/archive/boat.png\"\n    caption: Boat\n  - src: \"/images/archive/deeper/gull.jpg\"\n---\nIntro with ![Harbor at dawn](/images/archive/photo.jpg) inline.\n\n![A \\[small\\] boat](images/archive/boat.png?w=480#top)\n[Link to photo](/images/old/photo.jpg)\n<img src=\"/images/old/photo.jpg\" alt=\"raw\" />\n\n```md\n![Example](/images/old/photo.jpg)\n```\n~~~\n![Tilde](/images/old/photo.jpg)\n~~~\n![After](</images/archive/deeper/gull.jpg>)\n"
+          "content": "---\n# Leading comment\ntitle: Hello   # trailing comment\nhero: \"/images/archive/photo.jpg\"\nrelated: \"archive/photo\"\ngallery:\n  - src: \"/images/archive/boat.png\"\n    caption: Boat\n  - src: \"images/archive/deeper/gull.jpg\"\n---\nIntro with ![Harbor at dawn](/images/archive/photo.jpg) inline.\n\n![A \\[small\\] boat](images/archive/boat.png?w=480#top)\n[Link to photo](/images/archive/photo.jpg)\n<img src=\"/images/archive/photo.jpg\" alt=\"raw\" />\n\n```md\n![Example](/images/old/photo.jpg)\n```\n~~~\n![Tilde](/images/old/photo.jpg)\n~~~\n![After](</images/archive/deeper/gull.jpg>)\n"
         },
         {
           "path": "/site/src/content/posts/crlf.md",
           "previous": "---\r\ntitle: Windows\r\nhero: /images/old/photo.jpg\r\n---\r\n![P](/images/old/photo.jpg)\r\nLine two\r\n",
-          "content": "---\ntitle: Windows\nhero: \"/images/archive/photo.jpg\"\n---\n![Harbor at dawn](/images/archive/photo.jpg)\r\nLine two\r\n"
+          "content": "---\r\ntitle: Windows\r\nhero: \"/images/archive/photo.jpg\"\r\n---\r\n![Harbor at dawn](/images/archive/photo.jpg)\r\nLine two\r\n"
         },
         {
           "path": "/site/src/content/posts/crlf-body.md",
           "previous": "---\ntitle: Mixed\n---\r\n![P](/images/old/boat.png)\r\n![Q](/images/archive/keep.jpg)\r\n",
-          "content": "---\ntitle: Mixed\n---\n![A \\[small\\] boat](/images/archive/boat.png)\r\n![Q](/images/archive/keep.jpg)\r\n"
+          "content": "---\ntitle: Mixed\n---\r\n![A \\[small\\] boat](/images/archive/boat.png)\r\n![Q](/images/archive/keep.jpg)\r\n"
         },
         {
           "path": "/site/src/content/posts/notes.markdown",
@@ -282,32 +295,27 @@
           "content": "![Old alt](/images/archive/photo.jpg)\n"
         },
         {
-          "path": "/site/src/content/posts/untouched.md",
-          "previous": "---\ntitle:    'Spaced   out'\ntags: [a,   b]\n---\n![Other](/other.jpg)\n",
-          "content": "---\ntitle: 'Spaced   out'\ntags: [ a, b ]\n---\n![Other](/other.jpg)\n"
-        },
-        {
           "path": "/site/src/content/posts/nested/deep/post.mdx",
           "previous": "---\ntitle: Deep\n---\nimport Figure from \"../../../components/Figure.astro\";\n\n![Gull](/images/old/deeper/gull.jpg)\n<Figure src=\"/images/old/photo.jpg\" />\n",
-          "content": "---\ntitle: Deep\n---\nimport Figure from \"../../../components/Figure.astro\";\n\n![Gull](/images/archive/deeper/gull.jpg)\n<Figure src=\"/images/old/photo.jpg\" />\n"
+          "content": "---\ntitle: Deep\n---\nimport Figure from \"../../../components/Figure.astro\";\n\n![Gull](/images/archive/deeper/gull.jpg)\n<Figure src=\"/images/archive/photo.jpg\" />\n"
         },
         {
           "path": "/site/src/data/team.yml",
           "previous": "# Team members\n- id: ana\n  photo: /images/old/photo.jpg # portrait\n  related: old/photo\n- id: ben\n  photo: /images/archive/keep.jpg\n",
-          "content": "# Team members\n- id: ana\n  photo: \"/images/archive/photo.jpg\"\n  related: \"archive/photo\"\n- id: ben\n  photo: /images/archive/keep.jpg\n"
+          "content": "# Team members\n- id: ana\n  photo: \"/images/archive/photo.jpg\" # portrait\n  related: \"archive/photo\"\n- id: ben\n  photo: /images/archive/keep.jpg\n"
         },
         {
           "path": "/site/src/data/links.json",
           "previous": "{\n  \"harbor\": {\n    \"image\": \"/images/old/photo.jpg\"\n  },\n  \"other\": {\n    \"image\": \"/images/x.jpg\"\n  }\n}",
-          "content": "{\n  \"harbor\": {\n    \"image\": \"/images/archive/photo.jpg\"\n  },\n  \"other\": {\n    \"image\": \"/images/x.jpg\"\n  }\n}\n"
+          "content": "{\n  \"harbor\": {\n    \"image\": \"/images/archive/photo.jpg\"\n  },\n  \"other\": {\n    \"image\": \"/images/x.jpg\"\n  }\n}"
         },
         {
           "path": "/site/src/data/places.toml",
-          "previous": "# Places\n[harbor]\nhero = \"/images/old/photo.jpg\" # main\n\n[dock]\nhero = \"/images/x.jpg\"\n",
+          "previous": "[harbor]\nhero = \"/images/old/photo.jpg\"\n\n[dock]\nhero = \"/images/x.jpg\"\n",
           "content": "[harbor]\nhero = \"/images/archive/photo.jpg\"\n\n[dock]\nhero = \"/images/x.jpg\"\n"
         }
       ],
-      "replacements": 16
+      "replacements": 19
     },
     "error": null,
     "files": {
@@ -319,15 +327,15 @@
       "public/images/old/deeper/gull.yaml": "image: ./gull.jpg\n",
       "public/images/old/photo.jpg": "IMAGE photo",
       "public/images/old/photo.yml": "# The harbor\nimage: ./photo.jpg\nalt: Harbor at dawn # on cards\n",
-      "src/content/posts/crlf-body.md": "---\ntitle: Mixed\n---\n![A \\[small\\] boat](/images/archive/boat.png)\r\n![Q](/images/archive/keep.jpg)\r\n",
-      "src/content/posts/crlf.md": "---\ntitle: Windows\nhero: \"/images/archive/photo.jpg\"\n---\n![Harbor at dawn](/images/archive/photo.jpg)\r\nLine two\r\n",
-      "src/content/posts/hello.md": "---\n# Leading comment\ntitle: Hello # trailing comment\nhero: \"/images/archive/photo.jpg\"\nrelated: \"archive/photo\"\ngallery:\n  - src: \"/images/archive/boat.png\"\n    caption: Boat\n  - src: \"/images/archive/deeper/gull.jpg\"\n---\nIntro with ![Harbor at dawn](/images/archive/photo.jpg) inline.\n\n![A \\[small\\] boat](images/archive/boat.png?w=480#top)\n[Link to photo](/images/old/photo.jpg)\n<img src=\"/images/old/photo.jpg\" alt=\"raw\" />\n\n```md\n![Example](/images/old/photo.jpg)\n```\n~~~\n![Tilde](/images/old/photo.jpg)\n~~~\n![After](</images/archive/deeper/gull.jpg>)\n",
-      "src/content/posts/nested/deep/post.mdx": "---\ntitle: Deep\n---\nimport Figure from \"../../../components/Figure.astro\";\n\n![Gull](/images/archive/deeper/gull.jpg)\n<Figure src=\"/images/old/photo.jpg\" />\n",
+      "src/content/posts/crlf-body.md": "---\ntitle: Mixed\n---\r\n![A \\[small\\] boat](/images/archive/boat.png)\r\n![Q](/images/archive/keep.jpg)\r\n",
+      "src/content/posts/crlf.md": "---\r\ntitle: Windows\r\nhero: \"/images/archive/photo.jpg\"\r\n---\r\n![Harbor at dawn](/images/archive/photo.jpg)\r\nLine two\r\n",
+      "src/content/posts/hello.md": "---\n# Leading comment\ntitle: Hello   # trailing comment\nhero: \"/images/archive/photo.jpg\"\nrelated: \"archive/photo\"\ngallery:\n  - src: \"/images/archive/boat.png\"\n    caption: Boat\n  - src: \"images/archive/deeper/gull.jpg\"\n---\nIntro with ![Harbor at dawn](/images/archive/photo.jpg) inline.\n\n![A \\[small\\] boat](images/archive/boat.png?w=480#top)\n[Link to photo](/images/archive/photo.jpg)\n<img src=\"/images/archive/photo.jpg\" alt=\"raw\" />\n\n```md\n![Example](/images/old/photo.jpg)\n```\n~~~\n![Tilde](/images/old/photo.jpg)\n~~~\n![After](</images/archive/deeper/gull.jpg>)\n",
+      "src/content/posts/nested/deep/post.mdx": "---\ntitle: Deep\n---\nimport Figure from \"../../../components/Figure.astro\";\n\n![Gull](/images/archive/deeper/gull.jpg)\n<Figure src=\"/images/archive/photo.jpg\" />\n",
       "src/content/posts/notes.markdown": "![Old alt](/images/archive/photo.jpg)\n",
-      "src/content/posts/untouched.md": "---\ntitle: 'Spaced   out'\ntags: [ a, b ]\n---\n![Other](/other.jpg)\n",
-      "src/data/links.json": "{\n  \"harbor\": {\n    \"image\": \"/images/archive/photo.jpg\"\n  },\n  \"other\": {\n    \"image\": \"/images/x.jpg\"\n  }\n}\n",
+      "src/content/posts/untouched.md": "---\ntitle:    'Spaced   out'\ntags: [a,   b]\n---\n![Other](/other.jpg)\n",
+      "src/data/links.json": "{\n  \"harbor\": {\n    \"image\": \"/images/archive/photo.jpg\"\n  },\n  \"other\": {\n    \"image\": \"/images/x.jpg\"\n  }\n}",
       "src/data/places.toml": "[harbor]\nhero = \"/images/archive/photo.jpg\"\n\n[dock]\nhero = \"/images/x.jpg\"\n",
-      "src/data/team.yml": "# Team members\n- id: ana\n  photo: \"/images/archive/photo.jpg\"\n  related: \"archive/photo\"\n- id: ben\n  photo: /images/archive/keep.jpg\n"
+      "src/data/team.yml": "# Team members\n- id: ana\n  photo: \"/images/archive/photo.jpg\" # portrait\n  related: \"archive/photo\"\n- id: ben\n  photo: /images/archive/keep.jpg\n"
     }
   },
   {
@@ -351,7 +359,7 @@
         "src/content/posts/untouched.md": "---\ntitle:    'Spaced   out'\ntags: [a,   b]\n---\n![Other](/other.jpg)\n",
         "src/data/team.yml": "# Team members\n- id: ana\n  photo: /images/old/photo.jpg # portrait\n  related: old/photo\n- id: ben\n  photo: /images/archive/keep.jpg\n",
         "src/data/links.json": "{\n  \"harbor\": {\n    \"image\": \"/images/old/photo.jpg\"\n  },\n  \"other\": {\n    \"image\": \"/images/x.jpg\"\n  }\n}",
-        "src/data/places.toml": "# Places\n[harbor]\nhero = \"/images/old/photo.jpg\" # main\n\n[dock]\nhero = \"/images/x.jpg\"\n"
+        "src/data/places.toml": "[harbor]\nhero = \"/images/old/photo.jpg\"\n\n[dock]\nhero = \"/images/x.jpg\"\n"
       }
     },
     "config": {
@@ -483,7 +491,20 @@
             }
           ]
         }
-      ]
+      ],
+      "layout": {
+        "staticFolders": [
+          {
+            "path": "public",
+            "url": ""
+          }
+        ],
+        "sourceFolders": [
+          {
+            "path": "src"
+          }
+        ]
+      }
     },
     "groups": [
       {
@@ -582,32 +603,12 @@
         {
           "path": "/site/src/content/posts/hello.md",
           "previous": "---\n# Leading comment\ntitle: Hello   # trailing comment\nhero: /images/old/photo.jpg\nrelated: old/photo\ngallery:\n  - src: /images/old/boat.png\n    caption: Boat\n  - src: images/old/deeper/gull.jpg\n---\nIntro with ![Photo](/images/old/photo.jpg) inline.\n\n![Boat](images/old/boat.png?w=480#top)\n[Link to photo](/images/old/photo.jpg)\n<img src=\"/images/old/photo.jpg\" alt=\"raw\" />\n\n```md\n![Example](/images/old/photo.jpg)\n```\n~~~\n![Tilde](/images/old/photo.jpg)\n~~~\n![After](</images/old/deeper/gull.jpg>)\n",
-          "content": "---\n# Leading comment\ntitle: Hello # trailing comment\nhero: /images/old/photo.jpg\nrelated: old/photo\ngallery:\n  - src: /images/old/boat.png\n    caption: Boat\n  - src: images/old/deeper/gull.jpg\n---\nIntro with ![New \\[alt\\] second line](/images/old/photo.jpg) inline.\n\n![Boat](images/old/boat.png?w=480#top)\n[Link to photo](/images/old/photo.jpg)\n<img src=\"/images/old/photo.jpg\" alt=\"raw\" />\n\n```md\n![Example](/images/old/photo.jpg)\n```\n~~~\n![Tilde](/images/old/photo.jpg)\n~~~\n![After](</images/old/deeper/gull.jpg>)\n"
+          "content": "---\n# Leading comment\ntitle: Hello   # trailing comment\nhero: /images/old/photo.jpg\nrelated: old/photo\ngallery:\n  - src: /images/old/boat.png\n    caption: Boat\n  - src: images/old/deeper/gull.jpg\n---\nIntro with ![New \\[alt\\] second line](/images/old/photo.jpg) inline.\n\n![Boat](images/old/boat.png?w=480#top)\n[Link to photo](/images/old/photo.jpg)\n<img src=\"/images/old/photo.jpg\" alt=\"raw\" />\n\n```md\n![Example](/images/old/photo.jpg)\n```\n~~~\n![Tilde](/images/old/photo.jpg)\n~~~\n![After](</images/old/deeper/gull.jpg>)\n"
         },
         {
           "path": "/site/src/content/posts/crlf.md",
           "previous": "---\r\ntitle: Windows\r\nhero: /images/old/photo.jpg\r\n---\r\n![P](/images/old/photo.jpg)\r\nLine two\r\n",
-          "content": "---\ntitle: Windows\nhero: /images/old/photo.jpg\n---\n![New \\[alt\\] second line](/images/old/photo.jpg)\r\nLine two\r\n"
-        },
-        {
-          "path": "/site/src/content/posts/crlf-body.md",
-          "previous": "---\ntitle: Mixed\n---\r\n![P](/images/old/boat.png)\r\n![Q](/images/archive/keep.jpg)\r\n",
-          "content": "---\ntitle: Mixed\n---\n![P](/images/old/boat.png)\r\n![Q](/images/archive/keep.jpg)\r\n"
-        },
-        {
-          "path": "/site/src/content/posts/untouched.md",
-          "previous": "---\ntitle:    'Spaced   out'\ntags: [a,   b]\n---\n![Other](/other.jpg)\n",
-          "content": "---\ntitle: 'Spaced   out'\ntags: [ a, b ]\n---\n![Other](/other.jpg)\n"
-        },
-        {
-          "path": "/site/src/data/links.json",
-          "previous": "{\n  \"harbor\": {\n    \"image\": \"/images/old/photo.jpg\"\n  },\n  \"other\": {\n    \"image\": \"/images/x.jpg\"\n  }\n}",
-          "content": "{\n  \"harbor\": {\n    \"image\": \"/images/old/photo.jpg\"\n  },\n  \"other\": {\n    \"image\": \"/images/x.jpg\"\n  }\n}\n"
-        },
-        {
-          "path": "/site/src/data/places.toml",
-          "previous": "# Places\n[harbor]\nhero = \"/images/old/photo.jpg\" # main\n\n[dock]\nhero = \"/images/x.jpg\"\n",
-          "content": "[harbor]\nhero = \"/images/old/photo.jpg\"\n\n[dock]\nhero = \"/images/x.jpg\"\n"
+          "content": "---\r\ntitle: Windows\r\nhero: /images/old/photo.jpg\r\n---\r\n![New \\[alt\\] second line](/images/old/photo.jpg)\r\nLine two\r\n"
         }
       ],
       "replacements": 2
@@ -622,13 +623,13 @@
       "public/images/old/deeper/gull.yaml": "image: ./gull.jpg\n",
       "public/images/old/photo.jpg": "IMAGE photo",
       "public/images/old/photo.yml": "# The harbor\nimage: ./photo.jpg\nalt: Harbor at dawn # on cards\n",
-      "src/content/posts/crlf-body.md": "---\ntitle: Mixed\n---\n![P](/images/old/boat.png)\r\n![Q](/images/archive/keep.jpg)\r\n",
-      "src/content/posts/crlf.md": "---\ntitle: Windows\nhero: /images/old/photo.jpg\n---\n![New \\[alt\\] second line](/images/old/photo.jpg)\r\nLine two\r\n",
-      "src/content/posts/hello.md": "---\n# Leading comment\ntitle: Hello # trailing comment\nhero: /images/old/photo.jpg\nrelated: old/photo\ngallery:\n  - src: /images/old/boat.png\n    caption: Boat\n  - src: images/old/deeper/gull.jpg\n---\nIntro with ![New \\[alt\\] second line](/images/old/photo.jpg) inline.\n\n![Boat](images/old/boat.png?w=480#top)\n[Link to photo](/images/old/photo.jpg)\n<img src=\"/images/old/photo.jpg\" alt=\"raw\" />\n\n```md\n![Example](/images/old/photo.jpg)\n```\n~~~\n![Tilde](/images/old/photo.jpg)\n~~~\n![After](</images/old/deeper/gull.jpg>)\n",
+      "src/content/posts/crlf-body.md": "---\ntitle: Mixed\n---\r\n![P](/images/old/boat.png)\r\n![Q](/images/archive/keep.jpg)\r\n",
+      "src/content/posts/crlf.md": "---\r\ntitle: Windows\r\nhero: /images/old/photo.jpg\r\n---\r\n![New \\[alt\\] second line](/images/old/photo.jpg)\r\nLine two\r\n",
+      "src/content/posts/hello.md": "---\n# Leading comment\ntitle: Hello   # trailing comment\nhero: /images/old/photo.jpg\nrelated: old/photo\ngallery:\n  - src: /images/old/boat.png\n    caption: Boat\n  - src: images/old/deeper/gull.jpg\n---\nIntro with ![New \\[alt\\] second line](/images/old/photo.jpg) inline.\n\n![Boat](images/old/boat.png?w=480#top)\n[Link to photo](/images/old/photo.jpg)\n<img src=\"/images/old/photo.jpg\" alt=\"raw\" />\n\n```md\n![Example](/images/old/photo.jpg)\n```\n~~~\n![Tilde](/images/old/photo.jpg)\n~~~\n![After](</images/old/deeper/gull.jpg>)\n",
       "src/content/posts/nested/deep/post.mdx": "---\ntitle: Deep\n---\nimport Figure from \"../../../components/Figure.astro\";\n\n![Gull](/images/old/deeper/gull.jpg)\n<Figure src=\"/images/old/photo.jpg\" />\n",
       "src/content/posts/notes.markdown": "![Old alt](/images/old/photo.jpg)\n",
-      "src/content/posts/untouched.md": "---\ntitle: 'Spaced   out'\ntags: [ a, b ]\n---\n![Other](/other.jpg)\n",
-      "src/data/links.json": "{\n  \"harbor\": {\n    \"image\": \"/images/old/photo.jpg\"\n  },\n  \"other\": {\n    \"image\": \"/images/x.jpg\"\n  }\n}\n",
+      "src/content/posts/untouched.md": "---\ntitle:    'Spaced   out'\ntags: [a,   b]\n---\n![Other](/other.jpg)\n",
+      "src/data/links.json": "{\n  \"harbor\": {\n    \"image\": \"/images/old/photo.jpg\"\n  },\n  \"other\": {\n    \"image\": \"/images/x.jpg\"\n  }\n}",
       "src/data/places.toml": "[harbor]\nhero = \"/images/old/photo.jpg\"\n\n[dock]\nhero = \"/images/x.jpg\"\n",
       "src/data/team.yml": "# Team members\n- id: ana\n  photo: /images/old/photo.jpg # portrait\n  related: old/photo\n- id: ben\n  photo: /images/archive/keep.jpg\n"
     }
@@ -711,7 +712,20 @@
             }
           ]
         }
-      ]
+      ],
+      "layout": {
+        "staticFolders": [
+          {
+            "path": "public",
+            "url": ""
+          }
+        ],
+        "sourceFolders": [
+          {
+            "path": "src"
+          }
+        ]
+      }
     },
     "groups": [
       {
@@ -785,7 +799,7 @@
         {
           "path": "/site/src/content/posts/one.md",
           "previous": "---\ncover: ../photos/trips/harbor.jpg\nphoto: trips/harbor\n---\n![Harbor](../photos/trips/harbor.jpg)\n![Dock](../photos/trips/old/dock.jpg \"title\")\n",
-          "content": "---\ncover: ../photos/trips/harbor.jpg\nphoto: \"archive/harbor\"\n---\n![Harbor](../photos/archive/harbor.jpg)\n![Dock](../photos/archive/old/dock.jpg \"title\")\n"
+          "content": "---\ncover: \"../photos/archive/harbor.jpg\"\nphoto: \"archive/harbor\"\n---\n![Harbor](../photos/archive/harbor.jpg)\n![Dock](../photos/archive/old/dock.jpg \"title\")\n"
         },
         {
           "path": "/site/src/content/posts/three.md",
@@ -795,10 +809,10 @@
         {
           "path": "/site/src/content/posts/2026/nested/two.mdx",
           "previous": "---\ncover: ../../../photos/trips/old/dock.jpg\n---\n![Dock](../../../photos/trips/old/dock.jpg)\r\n<img src=\"../../../photos/trips/harbor.jpg\" />\n",
-          "content": "---\ncover: ../../../photos/trips/old/dock.jpg\n---\n![Dock](../../../photos/archive/old/dock.jpg)\r\n<img src=\"../../../photos/trips/harbor.jpg\" />\n"
+          "content": "---\ncover: \"../../../photos/archive/old/dock.jpg\"\n---\n![Dock](../../../photos/archive/old/dock.jpg)\r\n<img src=\"../../../photos/archive/harbor.jpg\" />\n"
         }
       ],
-      "replacements": 5
+      "replacements": 8
     },
     "error": null,
     "files": {
@@ -807,8 +821,8 @@
       "src/content/photos/trips/harbor.yaml": "src: ./harbor.jpg\nalt: Harbor # caption\n",
       "src/content/photos/trips/old/dock.jpg": "IMAGE dock",
       "src/content/photos/trips/old/dock.yaml": "src: ./dock.jpg\nalt: Dock\n",
-      "src/content/posts/2026/nested/two.mdx": "---\ncover: ../../../photos/trips/old/dock.jpg\n---\n![Dock](../../../photos/archive/old/dock.jpg)\r\n<img src=\"../../../photos/trips/harbor.jpg\" />\n",
-      "src/content/posts/one.md": "---\ncover: ../photos/trips/harbor.jpg\nphoto: \"archive/harbor\"\n---\n![Harbor](../photos/archive/harbor.jpg)\n![Dock](../photos/archive/old/dock.jpg \"title\")\n",
+      "src/content/posts/2026/nested/two.mdx": "---\ncover: \"../../../photos/archive/old/dock.jpg\"\n---\n![Dock](../../../photos/archive/old/dock.jpg)\r\n<img src=\"../../../photos/archive/harbor.jpg\" />\n",
+      "src/content/posts/one.md": "---\ncover: \"../photos/archive/harbor.jpg\"\nphoto: \"archive/harbor\"\n---\n![Harbor](../photos/archive/harbor.jpg)\n![Dock](../photos/archive/old/dock.jpg \"title\")\n",
       "src/content/posts/three.md": "![Harbor](/src/content/photos/archive/harbor.jpg)\n"
     }
   },
@@ -857,7 +871,20 @@
           "path": "src/content/posts",
           "fields": []
         }
-      ]
+      ],
+      "layout": {
+        "staticFolders": [
+          {
+            "path": "public",
+            "url": ""
+          }
+        ],
+        "sourceFolders": [
+          {
+            "path": "src"
+          }
+        ]
+      }
     },
     "groups": [
       {
@@ -937,433 +964,6 @@
     }
   },
   {
-    "name": "a file that can't be parsed stops the plan",
-    "kind": "references",
-    "site": {
-      "files": {
-        "public/images/old/photo.jpg": "IMAGE photo",
-        "public/images/old/photo.yml": "# The harbor\nimage: ./photo.jpg\nalt: Harbor at dawn # on cards\n",
-        "public/images/old/boat.png": "IMAGE boat",
-        "public/images/old/boat.json": "{\n  \"image\": \"./boat.png\",\n  \"alt\": \"A [small] boat\"\n}\n",
-        "public/images/old/deeper/gull.jpg": "IMAGE gull",
-        "public/images/old/deeper/gull.yaml": "image: ./gull.jpg\n",
-        "public/images/archive/keep.jpg": "IMAGE keep",
-        "public/images/archive/keep.yml": "image: ./keep.jpg\nalt: Keep\n",
-        "src/content/posts/hello.md": "---\n# Leading comment\ntitle: Hello   # trailing comment\nhero: /images/old/photo.jpg\nrelated: old/photo\ngallery:\n  - src: /images/old/boat.png\n    caption: Boat\n  - src: images/old/deeper/gull.jpg\n---\nIntro with ![Photo](/images/old/photo.jpg) inline.\n\n![Boat](images/old/boat.png?w=480#top)\n[Link to photo](/images/old/photo.jpg)\n<img src=\"/images/old/photo.jpg\" alt=\"raw\" />\n\n```md\n![Example](/images/old/photo.jpg)\n```\n~~~\n![Tilde](/images/old/photo.jpg)\n~~~\n![After](</images/old/deeper/gull.jpg>)\n",
-        "src/content/posts/nested/deep/post.mdx": "---\ntitle: Deep\n---\nimport Figure from \"../../../components/Figure.astro\";\n\n![Gull](/images/old/deeper/gull.jpg)\n<Figure src=\"/images/old/photo.jpg\" />\n",
-        "src/content/posts/crlf.md": "---\r\ntitle: Windows\r\nhero: /images/old/photo.jpg\r\n---\r\n![P](/images/old/photo.jpg)\r\nLine two\r\n",
-        "src/content/posts/crlf-body.md": "---\ntitle: Mixed\n---\r\n![P](/images/old/boat.png)\r\n![Q](/images/archive/keep.jpg)\r\n",
-        "src/content/posts/notes.markdown": "![Old alt](/images/old/photo.jpg)\n",
-        "src/content/posts/untouched.md": "---\ntitle:    'Spaced   out'\ntags: [a,   b]\n---\n![Other](/other.jpg)\n",
-        "src/data/team.yml": "# Team members\n- id: ana\n  photo: /images/old/photo.jpg # portrait\n  related: old/photo\n- id: ben\n  photo: /images/archive/keep.jpg\n",
-        "src/data/links.json": "{\n  \"harbor\": {\n    \"image\": \"/images/old/photo.jpg\"\n  },\n  \"other\": {\n    \"image\": \"/images/x.jpg\"\n  }\n}",
-        "src/data/places.toml": "# Places\n[harbor]\nhero = \"/images/old/photo.jpg\" # main\n\n[dock]\nhero = \"/images/x.jpg\"\n",
-        "src/content/posts/broken.md": "---\ntitle: [unclosed\n---\nBody\n"
-      }
-    },
-    "config": {
-      "media": [
-        {
-          "name": "images",
-          "input": "public/images",
-          "output": "/images"
-        }
-      ],
-      "mediaLibraries": [
-        {
-          "collection": "images",
-          "base": "public/images",
-          "patterns": [
-            "**/*.{yml,yaml,json}"
-          ],
-          "metadataExtensions": [
-            "yml",
-            "yaml",
-            "json"
-          ],
-          "imageFieldPath": [
-            "image"
-          ],
-          "fields": [
-            {
-              "name": "image",
-              "type": "image"
-            },
-            {
-              "name": "alt",
-              "type": "string"
-            }
-          ]
-        }
-      ],
-      "content": [
-        {
-          "name": "posts",
-          "type": "collection",
-          "path": "src/content/posts",
-          "fields": [
-            {
-              "name": "title",
-              "type": "string"
-            },
-            {
-              "name": "hero",
-              "type": "image"
-            },
-            {
-              "name": "related",
-              "type": "reference",
-              "options": {
-                "collection": "images"
-              }
-            },
-            {
-              "name": "gallery",
-              "type": "object",
-              "list": true,
-              "fields": [
-                {
-                  "name": "src",
-                  "type": "string"
-                },
-                {
-                  "name": "caption",
-                  "type": "string"
-                }
-              ]
-            },
-            {
-              "name": "body",
-              "type": "rich-text"
-            }
-          ]
-        },
-        {
-          "name": "team",
-          "type": "collection",
-          "path": "src/data/team.yml",
-          "dataFile": {
-            "path": "src/data/team.yml",
-            "format": "yaml"
-          },
-          "fields": [
-            {
-              "name": "photo",
-              "type": "image"
-            },
-            {
-              "name": "related",
-              "type": "reference",
-              "options": {
-                "collection": "images"
-              }
-            }
-          ]
-        },
-        {
-          "name": "links",
-          "type": "collection",
-          "path": "src/data/links.json",
-          "dataFile": {
-            "path": "src/data/links.json",
-            "format": "json"
-          },
-          "fields": [
-            {
-              "name": "image",
-              "type": "string"
-            }
-          ]
-        },
-        {
-          "name": "places",
-          "type": "collection",
-          "path": "src/data/places.toml",
-          "dataFile": {
-            "path": "src/data/places.toml",
-            "format": "toml"
-          },
-          "fields": [
-            {
-              "name": "hero",
-              "type": "image"
-            }
-          ]
-        }
-      ]
-    },
-    "groups": [
-      {
-        "label": "src/content/posts",
-        "path": "/site/src/content/posts",
-        "files": [
-          {
-            "name": "hello.md",
-            "path": "/site/src/content/posts/hello.md"
-          },
-          {
-            "name": "crlf.md",
-            "path": "/site/src/content/posts/crlf.md"
-          },
-          {
-            "name": "crlf-body.md",
-            "path": "/site/src/content/posts/crlf-body.md"
-          },
-          {
-            "name": "notes.markdown",
-            "path": "/site/src/content/posts/notes.markdown"
-          },
-          {
-            "name": "untouched.md",
-            "path": "/site/src/content/posts/untouched.md"
-          },
-          {
-            "name": "broken.md",
-            "path": "/site/src/content/posts/broken.md"
-          }
-        ]
-      },
-      {
-        "label": "src/content/posts/nested/deep",
-        "path": "/site/src/content/posts/nested/deep",
-        "files": [
-          {
-            "name": "post.mdx",
-            "path": "/site/src/content/posts/nested/deep/post.mdx"
-          }
-        ]
-      },
-      {
-        "label": "src/data",
-        "path": "/site/src/data",
-        "files": [
-          {
-            "name": "team.yml",
-            "path": "/site/src/data/team.yml"
-          },
-          {
-            "name": "links.json",
-            "path": "/site/src/data/links.json"
-          },
-          {
-            "name": "places.toml",
-            "path": "/site/src/data/places.toml"
-          }
-        ]
-      }
-    ],
-    "input": {
-      "library": {
-        "collection": "images",
-        "base": "public/images",
-        "patterns": [
-          "**/*.{yml,yaml,json}"
-        ],
-        "metadataExtensions": [
-          "yml",
-          "yaml",
-          "json"
-        ],
-        "imageFieldPath": [
-          "image"
-        ],
-        "fields": [
-          {
-            "name": "image",
-            "type": "image"
-          },
-          {
-            "name": "alt",
-            "type": "string"
-          }
-        ]
-      },
-      "relocations": [
-        {
-          "oldEntryId": "old/photo",
-          "newEntryId": "archive/photo",
-          "oldImagePath": "/site/public/images/old/photo.jpg",
-          "newImagePath": "/site/public/images/archive/photo.jpg"
-        }
-      ]
-    },
-    "result": null,
-    "error": "Could not update references in /site/src/content/posts/broken.md: Flow sequence in block collection must be sufficiently indented and end with a ] at line 1, column 17:\n\ntitle: [unclosed\n                ^\n",
-    "files": {
-      "public/images/archive/keep.jpg": "IMAGE keep",
-      "public/images/archive/keep.yml": "image: ./keep.jpg\nalt: Keep\n",
-      "public/images/old/boat.json": "{\n  \"image\": \"./boat.png\",\n  \"alt\": \"A [small] boat\"\n}\n",
-      "public/images/old/boat.png": "IMAGE boat",
-      "public/images/old/deeper/gull.jpg": "IMAGE gull",
-      "public/images/old/deeper/gull.yaml": "image: ./gull.jpg\n",
-      "public/images/old/photo.jpg": "IMAGE photo",
-      "public/images/old/photo.yml": "# The harbor\nimage: ./photo.jpg\nalt: Harbor at dawn # on cards\n",
-      "src/content/posts/broken.md": "---\ntitle: [unclosed\n---\nBody\n",
-      "src/content/posts/crlf-body.md": "---\ntitle: Mixed\n---\r\n![P](/images/old/boat.png)\r\n![Q](/images/archive/keep.jpg)\r\n",
-      "src/content/posts/crlf.md": "---\r\ntitle: Windows\r\nhero: /images/old/photo.jpg\r\n---\r\n![P](/images/old/photo.jpg)\r\nLine two\r\n",
-      "src/content/posts/hello.md": "---\n# Leading comment\ntitle: Hello   # trailing comment\nhero: /images/old/photo.jpg\nrelated: old/photo\ngallery:\n  - src: /images/old/boat.png\n    caption: Boat\n  - src: images/old/deeper/gull.jpg\n---\nIntro with ![Photo](/images/old/photo.jpg) inline.\n\n![Boat](images/old/boat.png?w=480#top)\n[Link to photo](/images/old/photo.jpg)\n<img src=\"/images/old/photo.jpg\" alt=\"raw\" />\n\n```md\n![Example](/images/old/photo.jpg)\n```\n~~~\n![Tilde](/images/old/photo.jpg)\n~~~\n![After](</images/old/deeper/gull.jpg>)\n",
-      "src/content/posts/nested/deep/post.mdx": "---\ntitle: Deep\n---\nimport Figure from \"../../../components/Figure.astro\";\n\n![Gull](/images/old/deeper/gull.jpg)\n<Figure src=\"/images/old/photo.jpg\" />\n",
-      "src/content/posts/notes.markdown": "![Old alt](/images/old/photo.jpg)\n",
-      "src/content/posts/untouched.md": "---\ntitle:    'Spaced   out'\ntags: [a,   b]\n---\n![Other](/other.jpg)\n",
-      "src/data/links.json": "{\n  \"harbor\": {\n    \"image\": \"/images/old/photo.jpg\"\n  },\n  \"other\": {\n    \"image\": \"/images/x.jpg\"\n  }\n}",
-      "src/data/places.toml": "# Places\n[harbor]\nhero = \"/images/old/photo.jpg\" # main\n\n[dock]\nhero = \"/images/x.jpg\"\n",
-      "src/data/team.yml": "# Team members\n- id: ana\n  photo: /images/old/photo.jpg # portrait\n  related: old/photo\n- id: ben\n  photo: /images/archive/keep.jpg\n"
-    }
-  },
-  {
-    "name": "public media rewrites in md and mdx only",
-    "kind": "markdownReferences",
-    "site": {
-      "files": {
-        "posts/one.md": "![One](/images/old%20photo.jpg?size=2)\n[Download](/images/old%20photo.jpg)\n",
-        "posts/two.mdx": "<audio controls src=\"images/old%20photo.jpg\"></audio>\n<a HREF='/images/old%20photo.jpg#t'>x</a>\n```md\n[Example](images/old%20photo.jpg)\n```\n",
-        "posts/three.markdown": "![Three](/images/old%20photo.jpg)\n",
-        "posts/none.md": "No media references\n"
-      }
-    },
-    "config": {
-      "media": [],
-      "content": []
-    },
-    "groups": [
-      {
-        "label": "posts",
-        "path": "/site/posts",
-        "files": [
-          {
-            "name": "one.md",
-            "path": "/site/posts/one.md"
-          },
-          {
-            "name": "two.mdx",
-            "path": "/site/posts/two.mdx"
-          },
-          {
-            "name": "three.markdown",
-            "path": "/site/posts/three.markdown"
-          },
-          {
-            "name": "none.md",
-            "path": "/site/posts/none.md"
-          }
-        ]
-      }
-    ],
-    "input": {
-      "replacements": [
-        [
-          "/images/old%20photo.jpg",
-          "/images/new%20photo.jpg"
-        ],
-        [
-          "images/old%20photo.jpg",
-          "images/new%20photo.jpg"
-        ]
-      ],
-      "relocations": [],
-      "withRoot": false
-    },
-    "result": {
-      "writes": [
-        {
-          "path": "/site/posts/one.md",
-          "previous": "![One](/images/old%20photo.jpg?size=2)\n[Download](/images/old%20photo.jpg)\n",
-          "content": "![One](/images/new%20photo.jpg?size=2)\n[Download](/images/new%20photo.jpg)\n"
-        },
-        {
-          "path": "/site/posts/two.mdx",
-          "previous": "<audio controls src=\"images/old%20photo.jpg\"></audio>\n<a HREF='/images/old%20photo.jpg#t'>x</a>\n```md\n[Example](images/old%20photo.jpg)\n```\n",
-          "content": "<audio controls src=\"images/new%20photo.jpg\"></audio>\n<a HREF='/images/new%20photo.jpg#t'>x</a>\n```md\n[Example](images/old%20photo.jpg)\n```\n"
-        }
-      ],
-      "replacements": 4
-    },
-    "error": null,
-    "files": {
-      "posts/none.md": "No media references\n",
-      "posts/one.md": "![One](/images/new%20photo.jpg?size=2)\n[Download](/images/new%20photo.jpg)\n",
-      "posts/three.markdown": "![Three](/images/old%20photo.jpg)\n",
-      "posts/two.mdx": "<audio controls src=\"images/new%20photo.jpg\"></audio>\n<a HREF='/images/new%20photo.jpg#t'>x</a>\n```md\n[Example](images/old%20photo.jpg)\n```\n"
-    }
-  },
-  {
-    "name": "document-relative rewrites for media outside public",
-    "kind": "markdownReferences",
-    "site": {
-      "files": {
-        "src/content/posts/one.md": "![One](../../assets/old.jpg)\r\n",
-        "src/content/posts/nested/two.mdx": "<img src=\"../../../assets/old.jpg\" />\n",
-        "src/content/posts/three.md": "---\ntitle: x\n---\n[file](../../assets/old.jpg)\n"
-      }
-    },
-    "config": {
-      "media": [],
-      "content": []
-    },
-    "groups": [
-      {
-        "label": "src/content/posts",
-        "path": "/site/src/content/posts",
-        "files": [
-          {
-            "name": "one.md",
-            "path": "/site/src/content/posts/one.md"
-          },
-          {
-            "name": "three.md",
-            "path": "/site/src/content/posts/three.md"
-          }
-        ]
-      },
-      {
-        "label": "src/content/posts/nested",
-        "path": "/site/src/content/posts/nested",
-        "files": [
-          {
-            "name": "two.mdx",
-            "path": "/site/src/content/posts/nested/two.mdx"
-          }
-        ]
-      }
-    ],
-    "input": {
-      "replacements": [],
-      "relocations": [
-        {
-          "from": "/site/src/assets/old.jpg",
-          "to": "/site/src/assets/archive/new.jpg"
-        }
-      ],
-      "withRoot": true
-    },
-    "result": {
-      "writes": [
-        {
-          "path": "/site/src/content/posts/one.md",
-          "previous": "![One](../../assets/old.jpg)\r\n",
-          "content": "![One](../../assets/archive/new.jpg)\r\n"
-        },
-        {
-          "path": "/site/src/content/posts/three.md",
-          "previous": "---\ntitle: x\n---\n[file](../../assets/old.jpg)\n",
-          "content": "---\ntitle: x\n---\n[file](../../assets/archive/new.jpg)\n"
-        },
-        {
-          "path": "/site/src/content/posts/nested/two.mdx",
-          "previous": "<img src=\"../../../assets/old.jpg\" />\n",
-          "content": "<img src=\"../../../assets/archive/new.jpg\" />\n"
-        }
-      ],
-      "replacements": 3
-    },
-    "error": null,
-    "files": {
-      "src/content/posts/nested/two.mdx": "<img src=\"../../../assets/archive/new.jpg\" />\n",
-      "src/content/posts/one.md": "![One](../../assets/archive/new.jpg)\r\n",
-      "src/content/posts/three.md": "---\ntitle: x\n---\n[file](../../assets/archive/new.jpg)\n"
-    }
-  },
-  {
     "name": "public files and folders move together",
     "kind": "moveFiles",
     "site": {
@@ -1379,7 +979,20 @@
     },
     "config": {
       "media": [],
-      "content": []
+      "content": [],
+      "layout": {
+        "staticFolders": [
+          {
+            "path": "public",
+            "url": ""
+          }
+        ],
+        "sourceFolders": [
+          {
+            "path": "src"
+          }
+        ]
+      }
     },
     "groups": [
       {
@@ -1471,7 +1084,20 @@
     },
     "config": {
       "media": [],
-      "content": []
+      "content": [],
+      "layout": {
+        "staticFolders": [
+          {
+            "path": "public",
+            "url": ""
+          }
+        ],
+        "sourceFolders": [
+          {
+            "path": "src"
+          }
+        ]
+      }
     },
     "groups": [
       {
@@ -1557,7 +1183,20 @@
     },
     "config": {
       "media": [],
-      "content": []
+      "content": [],
+      "layout": {
+        "staticFolders": [
+          {
+            "path": "public",
+            "url": ""
+          }
+        ],
+        "sourceFolders": [
+          {
+            "path": "src"
+          }
+        ]
+      }
     },
     "groups": [
       {
@@ -1641,7 +1280,20 @@
     },
     "config": {
       "media": [],
-      "content": []
+      "content": [],
+      "layout": {
+        "staticFolders": [
+          {
+            "path": "public",
+            "url": ""
+          }
+        ],
+        "sourceFolders": [
+          {
+            "path": "src"
+          }
+        ]
+      }
     },
     "groups": [
       {
@@ -1729,7 +1381,20 @@
     },
     "config": {
       "media": [],
-      "content": []
+      "content": [],
+      "layout": {
+        "staticFolders": [
+          {
+            "path": "public",
+            "url": ""
+          }
+        ],
+        "sourceFolders": [
+          {
+            "path": "src"
+          }
+        ]
+      }
     },
     "groups": [
       {
@@ -1803,7 +1468,7 @@
         "src/content/posts/untouched.md": "---\ntitle:    'Spaced   out'\ntags: [a,   b]\n---\n![Other](/other.jpg)\n",
         "src/data/team.yml": "# Team members\n- id: ana\n  photo: /images/old/photo.jpg # portrait\n  related: old/photo\n- id: ben\n  photo: /images/archive/keep.jpg\n",
         "src/data/links.json": "{\n  \"harbor\": {\n    \"image\": \"/images/old/photo.jpg\"\n  },\n  \"other\": {\n    \"image\": \"/images/x.jpg\"\n  }\n}",
-        "src/data/places.toml": "# Places\n[harbor]\nhero = \"/images/old/photo.jpg\" # main\n\n[dock]\nhero = \"/images/x.jpg\"\n"
+        "src/data/places.toml": "[harbor]\nhero = \"/images/old/photo.jpg\"\n\n[dock]\nhero = \"/images/x.jpg\"\n"
       }
     },
     "config": {
@@ -1935,7 +1600,20 @@
             }
           ]
         }
-      ]
+      ],
+      "layout": {
+        "staticFolders": [
+          {
+            "path": "public",
+            "url": ""
+          }
+        ],
+        "sourceFolders": [
+          {
+            "path": "src"
+          }
+        ]
+      }
     },
     "groups": [
       {
@@ -2114,15 +1792,15 @@
       "public/images/archive/photo.yml": "# The harbor\nimage: ./photo.jpg\nalt: Harbor at dawn # on cards\n",
       "public/images/old/boat.json": "{\n  \"image\": \"./boat.png\",\n  \"alt\": \"A [small] boat\"\n}\n",
       "public/images/old/boat.png": "IMAGE boat",
-      "src/content/posts/crlf-body.md": "---\ntitle: Mixed\n---\n![P](/images/old/boat.png)\r\n![Q](/images/archive/keep.jpg)\r\n",
-      "src/content/posts/crlf.md": "---\ntitle: Windows\nhero: \"/images/archive/photo.jpg\"\n---\n![Harbor at dawn](/images/archive/photo.jpg)\r\nLine two\r\n",
-      "src/content/posts/hello.md": "---\n# Leading comment\ntitle: Hello # trailing comment\nhero: \"/images/archive/photo.jpg\"\nrelated: \"archive/photo\"\ngallery:\n  - src: /images/old/boat.png\n    caption: Boat\n  - src: \"/images/archive/deeper/gull.jpg\"\n---\nIntro with ![Harbor at dawn](/images/archive/photo.jpg) inline.\n\n![Boat](images/old/boat.png?w=480#top)\n[Link to photo](/images/old/photo.jpg)\n<img src=\"/images/old/photo.jpg\" alt=\"raw\" />\n\n```md\n![Example](/images/old/photo.jpg)\n```\n~~~\n![Tilde](/images/old/photo.jpg)\n~~~\n![After](</images/archive/deeper/gull.jpg>)\n",
-      "src/content/posts/nested/deep/post.mdx": "---\ntitle: Deep\n---\nimport Figure from \"../../../components/Figure.astro\";\n\n![Gull](/images/archive/deeper/gull.jpg)\n<Figure src=\"/images/old/photo.jpg\" />\n",
+      "src/content/posts/crlf-body.md": "---\ntitle: Mixed\n---\r\n![P](/images/old/boat.png)\r\n![Q](/images/archive/keep.jpg)\r\n",
+      "src/content/posts/crlf.md": "---\r\ntitle: Windows\r\nhero: \"/images/archive/photo.jpg\"\r\n---\r\n![Harbor at dawn](/images/archive/photo.jpg)\r\nLine two\r\n",
+      "src/content/posts/hello.md": "---\n# Leading comment\ntitle: Hello   # trailing comment\nhero: \"/images/archive/photo.jpg\"\nrelated: \"archive/photo\"\ngallery:\n  - src: /images/old/boat.png\n    caption: Boat\n  - src: \"images/archive/deeper/gull.jpg\"\n---\nIntro with ![Harbor at dawn](/images/archive/photo.jpg) inline.\n\n![Boat](images/old/boat.png?w=480#top)\n[Link to photo](/images/archive/photo.jpg)\n<img src=\"/images/archive/photo.jpg\" alt=\"raw\" />\n\n```md\n![Example](/images/old/photo.jpg)\n```\n~~~\n![Tilde](/images/old/photo.jpg)\n~~~\n![After](</images/archive/deeper/gull.jpg>)\n",
+      "src/content/posts/nested/deep/post.mdx": "---\ntitle: Deep\n---\nimport Figure from \"../../../components/Figure.astro\";\n\n![Gull](/images/archive/deeper/gull.jpg)\n<Figure src=\"/images/archive/photo.jpg\" />\n",
       "src/content/posts/notes.markdown": "![Old alt](/images/archive/photo.jpg)\n",
-      "src/content/posts/untouched.md": "---\ntitle: 'Spaced   out'\ntags: [ a, b ]\n---\n![Other](/other.jpg)\n",
-      "src/data/links.json": "{\n  \"harbor\": {\n    \"image\": \"/images/archive/photo.jpg\"\n  },\n  \"other\": {\n    \"image\": \"/images/x.jpg\"\n  }\n}\n",
+      "src/content/posts/untouched.md": "---\ntitle:    'Spaced   out'\ntags: [a,   b]\n---\n![Other](/other.jpg)\n",
+      "src/data/links.json": "{\n  \"harbor\": {\n    \"image\": \"/images/archive/photo.jpg\"\n  },\n  \"other\": {\n    \"image\": \"/images/x.jpg\"\n  }\n}",
       "src/data/places.toml": "[harbor]\nhero = \"/images/archive/photo.jpg\"\n\n[dock]\nhero = \"/images/x.jpg\"\n",
-      "src/data/team.yml": "# Team members\n- id: ana\n  photo: \"/images/archive/photo.jpg\"\n  related: \"archive/photo\"\n- id: ben\n  photo: /images/archive/keep.jpg\n"
+      "src/data/team.yml": "# Team members\n- id: ana\n  photo: \"/images/archive/photo.jpg\" # portrait\n  related: \"archive/photo\"\n- id: ben\n  photo: /images/archive/keep.jpg\n"
     }
   },
   {
@@ -2203,7 +1881,20 @@
             }
           ]
         }
-      ]
+      ],
+      "layout": {
+        "staticFolders": [
+          {
+            "path": "public",
+            "url": ""
+          }
+        ],
+        "sourceFolders": [
+          {
+            "path": "src"
+          }
+        ]
+      }
     },
     "groups": [
       {
@@ -2321,8 +2012,8 @@
       "src/content/photos/archive/harbor.yaml": "src: ./harbor.jpg\nalt: Harbor # caption\n",
       "src/content/photos/archive/old/dock.jpg": "IMAGE dock",
       "src/content/photos/archive/old/dock.yaml": "src: ./dock.jpg\nalt: Dock\n",
-      "src/content/posts/2026/nested/two.mdx": "---\ncover: ../../../photos/trips/old/dock.jpg\n---\n![Dock](../../../photos/archive/old/dock.jpg)\r\n<img src=\"../../../photos/trips/harbor.jpg\" />\n",
-      "src/content/posts/one.md": "---\ncover: ../photos/trips/harbor.jpg\nphoto: \"archive/harbor\"\n---\n![Harbor](../photos/archive/harbor.jpg)\n![Dock](../photos/archive/old/dock.jpg \"title\")\n",
+      "src/content/posts/2026/nested/two.mdx": "---\ncover: \"../../../photos/archive/old/dock.jpg\"\n---\n![Dock](../../../photos/archive/old/dock.jpg)\r\n<img src=\"../../../photos/archive/harbor.jpg\" />\n",
+      "src/content/posts/one.md": "---\ncover: \"../photos/archive/harbor.jpg\"\nphoto: \"archive/harbor\"\n---\n![Harbor](../photos/archive/harbor.jpg)\n![Dock](../photos/archive/old/dock.jpg \"title\")\n",
       "src/content/posts/three.md": "![Harbor](/src/content/photos/archive/harbor.jpg)\n"
     }
   },
@@ -2347,7 +2038,7 @@
         "src/content/posts/untouched.md": "---\ntitle:    'Spaced   out'\ntags: [a,   b]\n---\n![Other](/other.jpg)\n",
         "src/data/team.yml": "# Team members\n- id: ana\n  photo: /images/old/photo.jpg # portrait\n  related: old/photo\n- id: ben\n  photo: /images/archive/keep.jpg\n",
         "src/data/links.json": "{\n  \"harbor\": {\n    \"image\": \"/images/old/photo.jpg\"\n  },\n  \"other\": {\n    \"image\": \"/images/x.jpg\"\n  }\n}",
-        "src/data/places.toml": "# Places\n[harbor]\nhero = \"/images/old/photo.jpg\" # main\n\n[dock]\nhero = \"/images/x.jpg\"\n"
+        "src/data/places.toml": "[harbor]\nhero = \"/images/old/photo.jpg\"\n\n[dock]\nhero = \"/images/x.jpg\"\n"
       }
     },
     "config": {
@@ -2479,7 +2170,20 @@
             }
           ]
         }
-      ]
+      ],
+      "layout": {
+        "staticFolders": [
+          {
+            "path": "public",
+            "url": ""
+          }
+        ],
+        "sourceFolders": [
+          {
+            "path": "src"
+          }
+        ]
+      }
     },
     "groups": [
       {
@@ -2663,7 +2367,7 @@
       "src/content/posts/notes.markdown": "![Old alt](/images/old/photo.jpg)\n",
       "src/content/posts/untouched.md": "---\ntitle:    'Spaced   out'\ntags: [a,   b]\n---\n![Other](/other.jpg)\n",
       "src/data/links.json": "{\n  \"harbor\": {\n    \"image\": \"/images/old/photo.jpg\"\n  },\n  \"other\": {\n    \"image\": \"/images/x.jpg\"\n  }\n}",
-      "src/data/places.toml": "# Places\n[harbor]\nhero = \"/images/old/photo.jpg\" # main\n\n[dock]\nhero = \"/images/x.jpg\"\n",
+      "src/data/places.toml": "[harbor]\nhero = \"/images/old/photo.jpg\"\n\n[dock]\nhero = \"/images/x.jpg\"\n",
       "src/data/team.yml": "# Team members\n- id: ana\n  photo: /images/old/photo.jpg # portrait\n  related: old/photo\n- id: ben\n  photo: /images/archive/keep.jpg\n"
     }
   },
@@ -2688,7 +2392,7 @@
         "src/content/posts/untouched.md": "---\ntitle:    'Spaced   out'\ntags: [a,   b]\n---\n![Other](/other.jpg)\n",
         "src/data/team.yml": "# Team members\n- id: ana\n  photo: /images/old/photo.jpg # portrait\n  related: old/photo\n- id: ben\n  photo: /images/archive/keep.jpg\n",
         "src/data/links.json": "{\n  \"harbor\": {\n    \"image\": \"/images/old/photo.jpg\"\n  },\n  \"other\": {\n    \"image\": \"/images/x.jpg\"\n  }\n}",
-        "src/data/places.toml": "# Places\n[harbor]\nhero = \"/images/old/photo.jpg\" # main\n\n[dock]\nhero = \"/images/x.jpg\"\n",
+        "src/data/places.toml": "[harbor]\nhero = \"/images/old/photo.jpg\"\n\n[dock]\nhero = \"/images/x.jpg\"\n",
         "public/images/old/live.yml": "image: https://media.example.com/images/harbor-1a2b3c4d.jpg\n"
       }
     },
@@ -2821,7 +2525,20 @@
             }
           ]
         }
-      ]
+      ],
+      "layout": {
+        "staticFolders": [
+          {
+            "path": "public",
+            "url": ""
+          }
+        ],
+        "sourceFolders": [
+          {
+            "path": "src"
+          }
+        ]
+      }
     },
     "groups": [
       {
@@ -3007,7 +2724,7 @@
       "src/content/posts/notes.markdown": "![Old alt](/images/old/photo.jpg)\n",
       "src/content/posts/untouched.md": "---\ntitle:    'Spaced   out'\ntags: [a,   b]\n---\n![Other](/other.jpg)\n",
       "src/data/links.json": "{\n  \"harbor\": {\n    \"image\": \"/images/old/photo.jpg\"\n  },\n  \"other\": {\n    \"image\": \"/images/x.jpg\"\n  }\n}",
-      "src/data/places.toml": "# Places\n[harbor]\nhero = \"/images/old/photo.jpg\" # main\n\n[dock]\nhero = \"/images/x.jpg\"\n",
+      "src/data/places.toml": "[harbor]\nhero = \"/images/old/photo.jpg\"\n\n[dock]\nhero = \"/images/x.jpg\"\n",
       "src/data/team.yml": "# Team members\n- id: ana\n  photo: /images/old/photo.jpg # portrait\n  related: old/photo\n- id: ben\n  photo: /images/archive/keep.jpg\n"
     }
   },
@@ -3027,7 +2744,20 @@
     },
     "config": {
       "media": [],
-      "content": []
+      "content": [],
+      "layout": {
+        "staticFolders": [
+          {
+            "path": "public",
+            "url": ""
+          }
+        ],
+        "sourceFolders": [
+          {
+            "path": "src"
+          }
+        ]
+      }
     },
     "groups": [
       {
@@ -3050,16 +2780,7 @@
       "file": "/site/public/images/old photo.jpg",
       "filename": "new photo.jpg"
     },
-    "result": {
-      "writes": [
-        {
-          "path": "/site/src/content/posts/one.md",
-          "previous": "---\ntitle: One\n---\n![Old](/images/old%20photo.jpg)\n[pdf](/docs/guide.pdf)\n![A](images/trip/a.png)\n",
-          "content": "---\ntitle: One\n---\n![Old](/images/new%20photo.jpg)\n[pdf](/docs/guide.pdf)\n![A](images/trip/a.png)\n"
-        }
-      ],
-      "replacements": 1
-    },
+    "result": null,
     "error": null,
     "files": {
       "public/docs/guide.pdf": "PDF",
@@ -3092,7 +2813,7 @@
         "src/content/posts/untouched.md": "---\ntitle:    'Spaced   out'\ntags: [a,   b]\n---\n![Other](/other.jpg)\n",
         "src/data/team.yml": "# Team members\n- id: ana\n  photo: /images/old/photo.jpg # portrait\n  related: old/photo\n- id: ben\n  photo: /images/archive/keep.jpg\n",
         "src/data/links.json": "{\n  \"harbor\": {\n    \"image\": \"/images/old/photo.jpg\"\n  },\n  \"other\": {\n    \"image\": \"/images/x.jpg\"\n  }\n}",
-        "src/data/places.toml": "# Places\n[harbor]\nhero = \"/images/old/photo.jpg\" # main\n\n[dock]\nhero = \"/images/x.jpg\"\n"
+        "src/data/places.toml": "[harbor]\nhero = \"/images/old/photo.jpg\"\n\n[dock]\nhero = \"/images/x.jpg\"\n"
       }
     },
     "config": {
@@ -3224,7 +2945,20 @@
             }
           ]
         }
-      ]
+      ],
+      "layout": {
+        "staticFolders": [
+          {
+            "path": "public",
+            "url": ""
+          }
+        ],
+        "sourceFolders": [
+          {
+            "path": "src"
+          }
+        ]
+      }
     },
     "groups": [
       {
@@ -3333,32 +3067,12 @@
         {
           "path": "/site/src/content/posts/hello.md",
           "previous": "---\n# Leading comment\ntitle: Hello   # trailing comment\nhero: /images/old/photo.jpg\nrelated: old/photo\ngallery:\n  - src: /images/old/boat.png\n    caption: Boat\n  - src: images/old/deeper/gull.jpg\n---\nIntro with ![Photo](/images/old/photo.jpg) inline.\n\n![Boat](images/old/boat.png?w=480#top)\n[Link to photo](/images/old/photo.jpg)\n<img src=\"/images/old/photo.jpg\" alt=\"raw\" />\n\n```md\n![Example](/images/old/photo.jpg)\n```\n~~~\n![Tilde](/images/old/photo.jpg)\n~~~\n![After](</images/old/deeper/gull.jpg>)\n",
-          "content": "---\n# Leading comment\ntitle: Hello # trailing comment\nhero: /images/old/photo.jpg\nrelated: old/photo\ngallery:\n  - src: /images/old/boat.png\n    caption: Boat\n  - src: images/old/deeper/gull.jpg\n---\nIntro with ![Boats \\[at\\] dawn](/images/old/photo.jpg) inline.\n\n![Boat](images/old/boat.png?w=480#top)\n[Link to photo](/images/old/photo.jpg)\n<img src=\"/images/old/photo.jpg\" alt=\"raw\" />\n\n```md\n![Example](/images/old/photo.jpg)\n```\n~~~\n![Tilde](/images/old/photo.jpg)\n~~~\n![After](</images/old/deeper/gull.jpg>)\n"
+          "content": "---\n# Leading comment\ntitle: Hello   # trailing comment\nhero: /images/old/photo.jpg\nrelated: old/photo\ngallery:\n  - src: /images/old/boat.png\n    caption: Boat\n  - src: images/old/deeper/gull.jpg\n---\nIntro with ![Boats \\[at\\] dawn](/images/old/photo.jpg) inline.\n\n![Boat](images/old/boat.png?w=480#top)\n[Link to photo](/images/old/photo.jpg)\n<img src=\"/images/old/photo.jpg\" alt=\"raw\" />\n\n```md\n![Example](/images/old/photo.jpg)\n```\n~~~\n![Tilde](/images/old/photo.jpg)\n~~~\n![After](</images/old/deeper/gull.jpg>)\n"
         },
         {
           "path": "/site/src/content/posts/crlf.md",
           "previous": "---\r\ntitle: Windows\r\nhero: /images/old/photo.jpg\r\n---\r\n![P](/images/old/photo.jpg)\r\nLine two\r\n",
-          "content": "---\ntitle: Windows\nhero: /images/old/photo.jpg\n---\n![Boats \\[at\\] dawn](/images/old/photo.jpg)\r\nLine two\r\n"
-        },
-        {
-          "path": "/site/src/content/posts/crlf-body.md",
-          "previous": "---\ntitle: Mixed\n---\r\n![P](/images/old/boat.png)\r\n![Q](/images/archive/keep.jpg)\r\n",
-          "content": "---\ntitle: Mixed\n---\n![P](/images/old/boat.png)\r\n![Q](/images/archive/keep.jpg)\r\n"
-        },
-        {
-          "path": "/site/src/content/posts/untouched.md",
-          "previous": "---\ntitle:    'Spaced   out'\ntags: [a,   b]\n---\n![Other](/other.jpg)\n",
-          "content": "---\ntitle: 'Spaced   out'\ntags: [ a, b ]\n---\n![Other](/other.jpg)\n"
-        },
-        {
-          "path": "/site/src/data/links.json",
-          "previous": "{\n  \"harbor\": {\n    \"image\": \"/images/old/photo.jpg\"\n  },\n  \"other\": {\n    \"image\": \"/images/x.jpg\"\n  }\n}",
-          "content": "{\n  \"harbor\": {\n    \"image\": \"/images/old/photo.jpg\"\n  },\n  \"other\": {\n    \"image\": \"/images/x.jpg\"\n  }\n}\n"
-        },
-        {
-          "path": "/site/src/data/places.toml",
-          "previous": "# Places\n[harbor]\nhero = \"/images/old/photo.jpg\" # main\n\n[dock]\nhero = \"/images/x.jpg\"\n",
-          "content": "[harbor]\nhero = \"/images/old/photo.jpg\"\n\n[dock]\nhero = \"/images/x.jpg\"\n"
+          "content": "---\r\ntitle: Windows\r\nhero: /images/old/photo.jpg\r\n---\r\n![Boats \\[at\\] dawn](/images/old/photo.jpg)\r\nLine two\r\n"
         }
       ],
       "replacements": 2
@@ -3372,14 +3086,14 @@
       "public/images/old/deeper/gull.jpg": "IMAGE gull",
       "public/images/old/deeper/gull.yaml": "image: ./gull.jpg\n",
       "public/images/old/photo.jpg": "IMAGE photo",
-      "public/images/old/photo.yml": "image: ./photo.jpg\nalt: Boats [at] dawn\n",
-      "src/content/posts/crlf-body.md": "---\ntitle: Mixed\n---\n![P](/images/old/boat.png)\r\n![Q](/images/archive/keep.jpg)\r\n",
-      "src/content/posts/crlf.md": "---\ntitle: Windows\nhero: /images/old/photo.jpg\n---\n![Boats \\[at\\] dawn](/images/old/photo.jpg)\r\nLine two\r\n",
-      "src/content/posts/hello.md": "---\n# Leading comment\ntitle: Hello # trailing comment\nhero: /images/old/photo.jpg\nrelated: old/photo\ngallery:\n  - src: /images/old/boat.png\n    caption: Boat\n  - src: images/old/deeper/gull.jpg\n---\nIntro with ![Boats \\[at\\] dawn](/images/old/photo.jpg) inline.\n\n![Boat](images/old/boat.png?w=480#top)\n[Link to photo](/images/old/photo.jpg)\n<img src=\"/images/old/photo.jpg\" alt=\"raw\" />\n\n```md\n![Example](/images/old/photo.jpg)\n```\n~~~\n![Tilde](/images/old/photo.jpg)\n~~~\n![After](</images/old/deeper/gull.jpg>)\n",
+      "public/images/old/photo.yml": "# The harbor\nimage: ./photo.jpg\nalt: Boats [at] dawn # on cards\n",
+      "src/content/posts/crlf-body.md": "---\ntitle: Mixed\n---\r\n![P](/images/old/boat.png)\r\n![Q](/images/archive/keep.jpg)\r\n",
+      "src/content/posts/crlf.md": "---\r\ntitle: Windows\r\nhero: /images/old/photo.jpg\r\n---\r\n![Boats \\[at\\] dawn](/images/old/photo.jpg)\r\nLine two\r\n",
+      "src/content/posts/hello.md": "---\n# Leading comment\ntitle: Hello   # trailing comment\nhero: /images/old/photo.jpg\nrelated: old/photo\ngallery:\n  - src: /images/old/boat.png\n    caption: Boat\n  - src: images/old/deeper/gull.jpg\n---\nIntro with ![Boats \\[at\\] dawn](/images/old/photo.jpg) inline.\n\n![Boat](images/old/boat.png?w=480#top)\n[Link to photo](/images/old/photo.jpg)\n<img src=\"/images/old/photo.jpg\" alt=\"raw\" />\n\n```md\n![Example](/images/old/photo.jpg)\n```\n~~~\n![Tilde](/images/old/photo.jpg)\n~~~\n![After](</images/old/deeper/gull.jpg>)\n",
       "src/content/posts/nested/deep/post.mdx": "---\ntitle: Deep\n---\nimport Figure from \"../../../components/Figure.astro\";\n\n![Gull](/images/old/deeper/gull.jpg)\n<Figure src=\"/images/old/photo.jpg\" />\n",
       "src/content/posts/notes.markdown": "![Old alt](/images/old/photo.jpg)\n",
-      "src/content/posts/untouched.md": "---\ntitle: 'Spaced   out'\ntags: [ a, b ]\n---\n![Other](/other.jpg)\n",
-      "src/data/links.json": "{\n  \"harbor\": {\n    \"image\": \"/images/old/photo.jpg\"\n  },\n  \"other\": {\n    \"image\": \"/images/x.jpg\"\n  }\n}\n",
+      "src/content/posts/untouched.md": "---\ntitle:    'Spaced   out'\ntags: [a,   b]\n---\n![Other](/other.jpg)\n",
+      "src/data/links.json": "{\n  \"harbor\": {\n    \"image\": \"/images/old/photo.jpg\"\n  },\n  \"other\": {\n    \"image\": \"/images/x.jpg\"\n  }\n}",
       "src/data/places.toml": "[harbor]\nhero = \"/images/old/photo.jpg\"\n\n[dock]\nhero = \"/images/x.jpg\"\n",
       "src/data/team.yml": "# Team members\n- id: ana\n  photo: /images/old/photo.jpg # portrait\n  related: old/photo\n- id: ben\n  photo: /images/archive/keep.jpg\n"
     }
@@ -3405,7 +3119,7 @@
         "src/content/posts/untouched.md": "---\ntitle:    'Spaced   out'\ntags: [a,   b]\n---\n![Other](/other.jpg)\n",
         "src/data/team.yml": "# Team members\n- id: ana\n  photo: /images/old/photo.jpg # portrait\n  related: old/photo\n- id: ben\n  photo: /images/archive/keep.jpg\n",
         "src/data/links.json": "{\n  \"harbor\": {\n    \"image\": \"/images/old/photo.jpg\"\n  },\n  \"other\": {\n    \"image\": \"/images/x.jpg\"\n  }\n}",
-        "src/data/places.toml": "# Places\n[harbor]\nhero = \"/images/old/photo.jpg\" # main\n\n[dock]\nhero = \"/images/x.jpg\"\n"
+        "src/data/places.toml": "[harbor]\nhero = \"/images/old/photo.jpg\"\n\n[dock]\nhero = \"/images/x.jpg\"\n"
       }
     },
     "config": {
@@ -3537,7 +3251,20 @@
             }
           ]
         }
-      ]
+      ],
+      "layout": {
+        "staticFolders": [
+          {
+            "path": "public",
+            "url": ""
+          }
+        ],
+        "sourceFolders": [
+          {
+            "path": "src"
+          }
+        ]
+      }
     },
     "groups": [
       {
@@ -3646,32 +3373,12 @@
         {
           "path": "/site/src/content/posts/hello.md",
           "previous": "---\n# Leading comment\ntitle: Hello   # trailing comment\nhero: /images/old/photo.jpg\nrelated: old/photo\ngallery:\n  - src: /images/old/boat.png\n    caption: Boat\n  - src: images/old/deeper/gull.jpg\n---\nIntro with ![Photo](/images/old/photo.jpg) inline.\n\n![Boat](images/old/boat.png?w=480#top)\n[Link to photo](/images/old/photo.jpg)\n<img src=\"/images/old/photo.jpg\" alt=\"raw\" />\n\n```md\n![Example](/images/old/photo.jpg)\n```\n~~~\n![Tilde](/images/old/photo.jpg)\n~~~\n![After](</images/old/deeper/gull.jpg>)\n",
-          "content": "---\n# Leading comment\ntitle: Hello # trailing comment\nhero: /images/old/photo.jpg\nrelated: old/photo\ngallery:\n  - src: \"/images/old/dinghy.png\"\n    caption: Boat\n  - src: images/old/deeper/gull.jpg\n---\nIntro with ![Photo](/images/old/photo.jpg) inline.\n\n![A \\[small\\] boat](images/old/dinghy.png?w=480#top)\n[Link to photo](/images/old/photo.jpg)\n<img src=\"/images/old/photo.jpg\" alt=\"raw\" />\n\n```md\n![Example](/images/old/photo.jpg)\n```\n~~~\n![Tilde](/images/old/photo.jpg)\n~~~\n![After](</images/old/deeper/gull.jpg>)\n"
-        },
-        {
-          "path": "/site/src/content/posts/crlf.md",
-          "previous": "---\r\ntitle: Windows\r\nhero: /images/old/photo.jpg\r\n---\r\n![P](/images/old/photo.jpg)\r\nLine two\r\n",
-          "content": "---\ntitle: Windows\nhero: /images/old/photo.jpg\n---\n![P](/images/old/photo.jpg)\r\nLine two\r\n"
+          "content": "---\n# Leading comment\ntitle: Hello   # trailing comment\nhero: /images/old/photo.jpg\nrelated: old/photo\ngallery:\n  - src: \"/images/old/dinghy.png\"\n    caption: Boat\n  - src: images/old/deeper/gull.jpg\n---\nIntro with ![Photo](/images/old/photo.jpg) inline.\n\n![A \\[small\\] boat](images/old/dinghy.png?w=480#top)\n[Link to photo](/images/old/photo.jpg)\n<img src=\"/images/old/photo.jpg\" alt=\"raw\" />\n\n```md\n![Example](/images/old/photo.jpg)\n```\n~~~\n![Tilde](/images/old/photo.jpg)\n~~~\n![After](</images/old/deeper/gull.jpg>)\n"
         },
         {
           "path": "/site/src/content/posts/crlf-body.md",
           "previous": "---\ntitle: Mixed\n---\r\n![P](/images/old/boat.png)\r\n![Q](/images/archive/keep.jpg)\r\n",
-          "content": "---\ntitle: Mixed\n---\n![A \\[small\\] boat](/images/old/dinghy.png)\r\n![Q](/images/archive/keep.jpg)\r\n"
-        },
-        {
-          "path": "/site/src/content/posts/untouched.md",
-          "previous": "---\ntitle:    'Spaced   out'\ntags: [a,   b]\n---\n![Other](/other.jpg)\n",
-          "content": "---\ntitle: 'Spaced   out'\ntags: [ a, b ]\n---\n![Other](/other.jpg)\n"
-        },
-        {
-          "path": "/site/src/data/links.json",
-          "previous": "{\n  \"harbor\": {\n    \"image\": \"/images/old/photo.jpg\"\n  },\n  \"other\": {\n    \"image\": \"/images/x.jpg\"\n  }\n}",
-          "content": "{\n  \"harbor\": {\n    \"image\": \"/images/old/photo.jpg\"\n  },\n  \"other\": {\n    \"image\": \"/images/x.jpg\"\n  }\n}\n"
-        },
-        {
-          "path": "/site/src/data/places.toml",
-          "previous": "# Places\n[harbor]\nhero = \"/images/old/photo.jpg\" # main\n\n[dock]\nhero = \"/images/x.jpg\"\n",
-          "content": "[harbor]\nhero = \"/images/old/photo.jpg\"\n\n[dock]\nhero = \"/images/x.jpg\"\n"
+          "content": "---\ntitle: Mixed\n---\r\n![A \\[small\\] boat](/images/old/dinghy.png)\r\n![Q](/images/archive/keep.jpg)\r\n"
         }
       ],
       "replacements": 3
@@ -3686,13 +3393,13 @@
       "public/images/old/dinghy.png": "IMAGE boat",
       "public/images/old/photo.jpg": "IMAGE photo",
       "public/images/old/photo.yml": "# The harbor\nimage: ./photo.jpg\nalt: Harbor at dawn # on cards\n",
-      "src/content/posts/crlf-body.md": "---\ntitle: Mixed\n---\n![A \\[small\\] boat](/images/old/dinghy.png)\r\n![Q](/images/archive/keep.jpg)\r\n",
-      "src/content/posts/crlf.md": "---\ntitle: Windows\nhero: /images/old/photo.jpg\n---\n![P](/images/old/photo.jpg)\r\nLine two\r\n",
-      "src/content/posts/hello.md": "---\n# Leading comment\ntitle: Hello # trailing comment\nhero: /images/old/photo.jpg\nrelated: old/photo\ngallery:\n  - src: \"/images/old/dinghy.png\"\n    caption: Boat\n  - src: images/old/deeper/gull.jpg\n---\nIntro with ![Photo](/images/old/photo.jpg) inline.\n\n![A \\[small\\] boat](images/old/dinghy.png?w=480#top)\n[Link to photo](/images/old/photo.jpg)\n<img src=\"/images/old/photo.jpg\" alt=\"raw\" />\n\n```md\n![Example](/images/old/photo.jpg)\n```\n~~~\n![Tilde](/images/old/photo.jpg)\n~~~\n![After](</images/old/deeper/gull.jpg>)\n",
+      "src/content/posts/crlf-body.md": "---\ntitle: Mixed\n---\r\n![A \\[small\\] boat](/images/old/dinghy.png)\r\n![Q](/images/archive/keep.jpg)\r\n",
+      "src/content/posts/crlf.md": "---\r\ntitle: Windows\r\nhero: /images/old/photo.jpg\r\n---\r\n![P](/images/old/photo.jpg)\r\nLine two\r\n",
+      "src/content/posts/hello.md": "---\n# Leading comment\ntitle: Hello   # trailing comment\nhero: /images/old/photo.jpg\nrelated: old/photo\ngallery:\n  - src: \"/images/old/dinghy.png\"\n    caption: Boat\n  - src: images/old/deeper/gull.jpg\n---\nIntro with ![Photo](/images/old/photo.jpg) inline.\n\n![A \\[small\\] boat](images/old/dinghy.png?w=480#top)\n[Link to photo](/images/old/photo.jpg)\n<img src=\"/images/old/photo.jpg\" alt=\"raw\" />\n\n```md\n![Example](/images/old/photo.jpg)\n```\n~~~\n![Tilde](/images/old/photo.jpg)\n~~~\n![After](</images/old/deeper/gull.jpg>)\n",
       "src/content/posts/nested/deep/post.mdx": "---\ntitle: Deep\n---\nimport Figure from \"../../../components/Figure.astro\";\n\n![Gull](/images/old/deeper/gull.jpg)\n<Figure src=\"/images/old/photo.jpg\" />\n",
       "src/content/posts/notes.markdown": "![Old alt](/images/old/photo.jpg)\n",
-      "src/content/posts/untouched.md": "---\ntitle: 'Spaced   out'\ntags: [ a, b ]\n---\n![Other](/other.jpg)\n",
-      "src/data/links.json": "{\n  \"harbor\": {\n    \"image\": \"/images/old/photo.jpg\"\n  },\n  \"other\": {\n    \"image\": \"/images/x.jpg\"\n  }\n}\n",
+      "src/content/posts/untouched.md": "---\ntitle:    'Spaced   out'\ntags: [a,   b]\n---\n![Other](/other.jpg)\n",
+      "src/data/links.json": "{\n  \"harbor\": {\n    \"image\": \"/images/old/photo.jpg\"\n  },\n  \"other\": {\n    \"image\": \"/images/x.jpg\"\n  }\n}",
       "src/data/places.toml": "[harbor]\nhero = \"/images/old/photo.jpg\"\n\n[dock]\nhero = \"/images/x.jpg\"\n",
       "src/data/team.yml": "# Team members\n- id: ana\n  photo: /images/old/photo.jpg # portrait\n  related: old/photo\n- id: ben\n  photo: /images/archive/keep.jpg\n"
     }
@@ -3775,7 +3482,20 @@
             }
           ]
         }
-      ]
+      ],
+      "layout": {
+        "staticFolders": [
+          {
+            "path": "public",
+            "url": ""
+          }
+        ],
+        "sourceFolders": [
+          {
+            "path": "src"
+          }
+        ]
+      }
     },
     "groups": [
       {
@@ -3853,15 +3573,20 @@
         {
           "path": "/site/src/content/posts/one.md",
           "previous": "---\ncover: ../photos/trips/harbor.jpg\nphoto: trips/harbor\n---\n![Harbor](../photos/trips/harbor.jpg)\n![Dock](../photos/trips/old/dock.jpg \"title\")\n",
-          "content": "---\ncover: ../photos/trips/harbor.jpg\nphoto: \"trips/port\"\n---\n![Renamed harbor](../photos/trips/port.jpg)\n![Dock](../photos/trips/old/dock.jpg \"title\")\n"
+          "content": "---\ncover: \"../photos/trips/port.jpg\"\nphoto: \"trips/port\"\n---\n![Renamed harbor](../photos/trips/port.jpg)\n![Dock](../photos/trips/old/dock.jpg \"title\")\n"
         },
         {
           "path": "/site/src/content/posts/three.md",
           "previous": "![Rooted](/src/content/photos/trips/harbor.jpg)\n",
           "content": "![Renamed harbor](/src/content/photos/trips/port.jpg)\n"
+        },
+        {
+          "path": "/site/src/content/posts/2026/nested/two.mdx",
+          "previous": "---\ncover: ../../../photos/trips/old/dock.jpg\n---\n![Dock](../../../photos/trips/old/dock.jpg)\r\n<img src=\"../../../photos/trips/harbor.jpg\" />\n",
+          "content": "---\ncover: ../../../photos/trips/old/dock.jpg\n---\n![Dock](../../../photos/trips/old/dock.jpg)\r\n<img src=\"../../../photos/trips/port.jpg\" />\n"
         }
       ],
-      "replacements": 3
+      "replacements": 5
     },
     "error": null,
     "files": {
@@ -3869,9 +3594,9 @@
       "src/content/photos/trips/old/dock.jpg": "IMAGE dock",
       "src/content/photos/trips/old/dock.yaml": "src: ./dock.jpg\nalt: Dock\n",
       "src/content/photos/trips/port.jpg": "IMAGE harbor",
-      "src/content/photos/trips/port.yaml": "src: ./port.jpg\nalt: Renamed harbor\n",
-      "src/content/posts/2026/nested/two.mdx": "---\ncover: ../../../photos/trips/old/dock.jpg\n---\n![Dock](../../../photos/trips/old/dock.jpg)\r\n<img src=\"../../../photos/trips/harbor.jpg\" />\n",
-      "src/content/posts/one.md": "---\ncover: ../photos/trips/harbor.jpg\nphoto: \"trips/port\"\n---\n![Renamed harbor](../photos/trips/port.jpg)\n![Dock](../photos/trips/old/dock.jpg \"title\")\n",
+      "src/content/photos/trips/port.yaml": "src: ./port.jpg\nalt: Renamed harbor # caption\n",
+      "src/content/posts/2026/nested/two.mdx": "---\ncover: ../../../photos/trips/old/dock.jpg\n---\n![Dock](../../../photos/trips/old/dock.jpg)\r\n<img src=\"../../../photos/trips/port.jpg\" />\n",
+      "src/content/posts/one.md": "---\ncover: \"../photos/trips/port.jpg\"\nphoto: \"trips/port\"\n---\n![Renamed harbor](../photos/trips/port.jpg)\n![Dock](../photos/trips/old/dock.jpg \"title\")\n",
       "src/content/posts/three.md": "![Renamed harbor](/src/content/photos/trips/port.jpg)\n"
     }
   },
@@ -3896,7 +3621,7 @@
         "src/content/posts/untouched.md": "---\ntitle:    'Spaced   out'\ntags: [a,   b]\n---\n![Other](/other.jpg)\n",
         "src/data/team.yml": "# Team members\n- id: ana\n  photo: /images/old/photo.jpg # portrait\n  related: old/photo\n- id: ben\n  photo: /images/archive/keep.jpg\n",
         "src/data/links.json": "{\n  \"harbor\": {\n    \"image\": \"/images/old/photo.jpg\"\n  },\n  \"other\": {\n    \"image\": \"/images/x.jpg\"\n  }\n}",
-        "src/data/places.toml": "# Places\n[harbor]\nhero = \"/images/old/photo.jpg\" # main\n\n[dock]\nhero = \"/images/x.jpg\"\n"
+        "src/data/places.toml": "[harbor]\nhero = \"/images/old/photo.jpg\"\n\n[dock]\nhero = \"/images/x.jpg\"\n"
       }
     },
     "config": {
@@ -4028,7 +3753,20 @@
             }
           ]
         }
-      ]
+      ],
+      "layout": {
+        "staticFolders": [
+          {
+            "path": "public",
+            "url": ""
+          }
+        ],
+        "sourceFolders": [
+          {
+            "path": "src"
+          }
+        ]
+      }
     },
     "groups": [
       {
@@ -4149,7 +3887,7 @@
       "src/content/posts/notes.markdown": "![Old alt](/images/old/photo.jpg)\n",
       "src/content/posts/untouched.md": "---\ntitle:    'Spaced   out'\ntags: [a,   b]\n---\n![Other](/other.jpg)\n",
       "src/data/links.json": "{\n  \"harbor\": {\n    \"image\": \"/images/old/photo.jpg\"\n  },\n  \"other\": {\n    \"image\": \"/images/x.jpg\"\n  }\n}",
-      "src/data/places.toml": "# Places\n[harbor]\nhero = \"/images/old/photo.jpg\" # main\n\n[dock]\nhero = \"/images/x.jpg\"\n",
+      "src/data/places.toml": "[harbor]\nhero = \"/images/old/photo.jpg\"\n\n[dock]\nhero = \"/images/x.jpg\"\n",
       "src/data/team.yml": "# Team members\n- id: ana\n  photo: /images/old/photo.jpg # portrait\n  related: old/photo\n- id: ben\n  photo: /images/archive/keep.jpg\n"
     }
   },
@@ -4381,7 +4119,20 @@
             "quality": 80
           }
         }
-      ]
+      ],
+      "layout": {
+        "staticFolders": [
+          {
+            "path": "public",
+            "url": ""
+          }
+        ],
+        "sourceFolders": [
+          {
+            "path": "src"
+          }
+        ]
+      }
     },
     "groups": [
       {
@@ -4531,12 +4282,12 @@
           {
             "path": "/site/src/content/posts/crlf.md",
             "previous": "---\r\nhero: ../../data/photos/dock.jpg\r\n---\r\n![Dock](../../data/photos/dock.jpg)\r\n",
-            "content": "---\nhero: \"https://media.example.com/images/dock-0f0f0f0f.jpg\"\n---\n![Dock](https://media.example.com/images/dock-0f0f0f0f.jpg)\r\n"
+            "content": "---\r\nhero: \"https://media.example.com/images/dock-0f0f0f0f.jpg\"\r\n---\r\n![Dock](https://media.example.com/images/dock-0f0f0f0f.jpg)\r\n"
           },
           {
             "path": "/site/src/data/team.json",
             "previous": "[\n  {\n    \"id\": \"ana\",\n    \"photo\": \"/src/data/photos/trips/harbor.jpg\"\n  },\n  {\n    \"id\": \"ben\",\n    \"photo\": \"/x.jpg\"\n  }\n]",
-            "content": "[\n  {\n    \"id\": \"ana\",\n    \"photo\": \"https://media.example.com/images/trips/harbor-a1b2c3d4.jpg\"\n  },\n  {\n    \"id\": \"ben\",\n    \"photo\": \"/x.jpg\"\n  }\n]\n"
+            "content": "[\n  {\n    \"id\": \"ana\",\n    \"photo\": \"https://media.example.com/images/trips/harbor-a1b2c3d4.jpg\"\n  },\n  {\n    \"id\": \"ben\",\n    \"photo\": \"/x.jpg\"\n  }\n]"
           }
         ],
         "removals": [],
@@ -4549,27 +4300,27 @@
         ],
         "warnings": [
           {
-            "path": "/site/src/data/photos/gone.jpg",
             "reason": "unreadable",
+            "path": "/site/src/data/photos/gone.jpg",
             "error": "Could not read the image"
           },
           {
-            "path": "/site/src/data/photos/dock.jpg",
             "reason": "referenced",
+            "path": "/site/src/data/photos/dock.jpg",
             "by": "src/content/posts/hello.md"
           },
           {
-            "path": "/site/src/data/photos/kept.jpg",
             "reason": "referenced",
+            "path": "/site/src/data/photos/kept.jpg",
             "by": "src/styles/site.css"
           },
           {
-            "path": "/site/src/assets/shared.jpg",
-            "reason": "outside-library"
+            "reason": "outside-library",
+            "path": "/site/src/assets/shared.jpg"
           },
           {
-            "path": "/site/src/data/photos/trips/harbor.jpg",
             "reason": "referenced",
+            "path": "/site/src/data/photos/trips/harbor.jpg",
             "by": "src/content/posts/hello.md"
           }
         ],
@@ -4819,7 +4570,20 @@
           "prefix": "images",
           "publicUrl": "https://media.example.com"
         }
-      ]
+      ],
+      "layout": {
+        "staticFolders": [
+          {
+            "path": "public",
+            "url": ""
+          }
+        ],
+        "sourceFolders": [
+          {
+            "path": "src"
+          }
+        ]
+      }
     },
     "groups": [
       {
@@ -4921,12 +4685,12 @@
           {
             "path": "/site/src/content/posts/crlf.md",
             "previous": "---\r\nhero: ../../data/photos/dock.jpg\r\n---\r\n![Dock](../../data/photos/dock.jpg)\r\n",
-            "content": "---\nhero: \"https://media.example.com/images/dock-0f0f0f0f.jpg\"\n---\n![Dock](https://media.example.com/images/dock-0f0f0f0f.jpg)\r\n"
+            "content": "---\r\nhero: \"https://media.example.com/images/dock-0f0f0f0f.jpg\"\r\n---\r\n![Dock](https://media.example.com/images/dock-0f0f0f0f.jpg)\r\n"
           },
           {
             "path": "/site/src/data/team.json",
             "previous": "[\n  {\n    \"id\": \"ana\",\n    \"photo\": \"/src/data/photos/trips/harbor.jpg\"\n  },\n  {\n    \"id\": \"ben\",\n    \"photo\": \"/x.jpg\"\n  }\n]",
-            "content": "[\n  {\n    \"id\": \"ana\",\n    \"photo\": \"https://media.example.com/images/trips/harbor-a1b2c3d4.jpg\"\n  },\n  {\n    \"id\": \"ben\",\n    \"photo\": \"/x.jpg\"\n  }\n]\n"
+            "content": "[\n  {\n    \"id\": \"ana\",\n    \"photo\": \"https://media.example.com/images/trips/harbor-a1b2c3d4.jpg\"\n  },\n  {\n    \"id\": \"ben\",\n    \"photo\": \"/x.jpg\"\n  }\n]"
           }
         ],
         "removals": [],
@@ -4939,27 +4703,27 @@
         ],
         "warnings": [
           {
-            "path": "/site/src/data/photos/gone.jpg",
             "reason": "unreadable",
+            "path": "/site/src/data/photos/gone.jpg",
             "error": "Could not read the image"
           },
           {
-            "path": "/site/src/data/photos/dock.jpg",
             "reason": "referenced",
+            "path": "/site/src/data/photos/dock.jpg",
             "by": "src/content/posts/hello.md"
           },
           {
-            "path": "/site/src/data/photos/kept.jpg",
             "reason": "referenced",
+            "path": "/site/src/data/photos/kept.jpg",
             "by": "src/styles/site.css"
           },
           {
-            "path": "/site/src/assets/shared.jpg",
-            "reason": "outside-library"
+            "reason": "outside-library",
+            "path": "/site/src/assets/shared.jpg"
           },
           {
-            "path": "/site/src/data/photos/trips/harbor.jpg",
             "reason": "referenced",
+            "path": "/site/src/data/photos/trips/harbor.jpg",
             "by": "src/content/posts/hello.md"
           }
         ],
@@ -5211,7 +4975,20 @@
           "prefix": "images",
           "publicUrl": "https://media.example.com"
         }
-      ]
+      ],
+      "layout": {
+        "staticFolders": [
+          {
+            "path": "public",
+            "url": ""
+          }
+        ],
+        "sourceFolders": [
+          {
+            "path": "src"
+          }
+        ]
+      }
     },
     "groups": [
       {
@@ -5322,12 +5099,12 @@
           {
             "path": "/site/src/content/posts/crlf.md",
             "previous": "---\r\nhero: ../../data/photos/dock.jpg\r\n---\r\n![Dock](../../data/photos/dock.jpg)\r\n",
-            "content": "---\nhero: \"https://media.example.com/images/dock-0f0f0f0f.jpg\"\n---\n![Dock](https://media.example.com/images/dock-0f0f0f0f.jpg)\r\n"
+            "content": "---\r\nhero: \"https://media.example.com/images/dock-0f0f0f0f.jpg\"\r\n---\r\n![Dock](https://media.example.com/images/dock-0f0f0f0f.jpg)\r\n"
           },
           {
             "path": "/site/src/data/team.json",
             "previous": "[\n  {\n    \"id\": \"ana\",\n    \"photo\": \"/src/data/photos/trips/harbor.jpg\"\n  },\n  {\n    \"id\": \"ben\",\n    \"photo\": \"/x.jpg\"\n  }\n]",
-            "content": "[\n  {\n    \"id\": \"ana\",\n    \"photo\": \"https://media.example.com/images/trips/harbor-a1b2c3d4.jpg\"\n  },\n  {\n    \"id\": \"ben\",\n    \"photo\": \"/x.jpg\"\n  }\n]\n"
+            "content": "[\n  {\n    \"id\": \"ana\",\n    \"photo\": \"https://media.example.com/images/trips/harbor-a1b2c3d4.jpg\"\n  },\n  {\n    \"id\": \"ben\",\n    \"photo\": \"/x.jpg\"\n  }\n]"
           }
         ],
         "removals": [],
@@ -5340,32 +5117,32 @@
         ],
         "warnings": [
           {
-            "path": "/site/src/data/photos/gone.jpg",
             "reason": "unreadable",
+            "path": "/site/src/data/photos/gone.jpg",
             "error": "Could not read the image"
           },
           {
-            "path": "/site/src/data/photos/dock.jpg",
             "reason": "referenced",
+            "path": "/site/src/data/photos/dock.jpg",
             "by": "src/content/posts/hello.md"
           },
           {
-            "path": "/site/src/data/photos/kept.jpg",
             "reason": "referenced",
+            "path": "/site/src/data/photos/kept.jpg",
             "by": "src/styles/site.css"
           },
           {
-            "path": "/site/src/assets/shared.jpg",
-            "reason": "outside-library"
+            "reason": "outside-library",
+            "path": "/site/src/assets/shared.jpg"
           },
           {
-            "path": "/site/src/data/photos/trips/harbor.jpg",
             "reason": "referenced",
+            "path": "/site/src/data/photos/trips/harbor.jpg",
             "by": "src/content/posts/hello.md"
           }
         ],
         "blockers": [
-          "Could not read /site/src/content/posts/broken.md: Flow sequence in block collection must be sufficiently indented and end with a ] at line 1, column 17:\n\ntitle: [unclosed\n                ^\n"
+          "Could not read /site/src/content/posts/broken.md: While parsing a flow sequence, expected ',' or ']' at line 2, column 1"
         ]
       },
       "pending": 6
@@ -5394,7 +5171,7 @@
     }
   },
   {
-    "name": "a Pages CMS media folder named after the source",
+    "name": "a media folder named after the source",
     "kind": "cdnPlan",
     "site": {
       "files": {
@@ -5465,7 +5242,20 @@
           "prefix": "images",
           "publicUrl": "https://media.example.com"
         }
-      ]
+      ],
+      "layout": {
+        "staticFolders": [
+          {
+            "path": "public",
+            "url": ""
+          }
+        ],
+        "sourceFolders": [
+          {
+            "path": "src"
+          }
+        ]
+      }
     },
     "groups": [
       {
@@ -5525,8 +5315,8 @@
         "deletes": [],
         "warnings": [
           {
-            "path": "/site/public/uploads/used one.jpg",
             "reason": "referenced",
+            "path": "/site/public/uploads/used one.jpg",
             "by": "content/posts/hello.md"
           }
         ],
@@ -5613,7 +5403,20 @@
           "prefix": "images",
           "publicUrl": "https://media.example.com"
         }
-      ]
+      ],
+      "layout": {
+        "staticFolders": [
+          {
+            "path": "public",
+            "url": ""
+          }
+        ],
+        "sourceFolders": [
+          {
+            "path": "src"
+          }
+        ]
+      }
     },
     "groups": [
       {
@@ -5652,8 +5455,8 @@
         "deletes": [],
         "warnings": [
           {
-            "path": "/site/src/content/posts/hero.jpg",
             "reason": "referenced",
+            "path": "/site/src/content/posts/hero.jpg",
             "by": "src/content/posts/data.yml"
           }
         ],
@@ -5690,7 +5493,20 @@
           "prefix": "images",
           "publicUrl": "https://media.example.com"
         }
-      ]
+      ],
+      "layout": {
+        "staticFolders": [
+          {
+            "path": "public",
+            "url": ""
+          }
+        ],
+        "sourceFolders": [
+          {
+            "path": "src"
+          }
+        ]
+      }
     },
     "groups": [],
     "input": {},
@@ -5974,7 +5790,7 @@
     "error": null,
     "files": {
       "src/media/shots/a.jpg": "IMAGE",
-      "src/media/shots/a.yml": "# A\nimage: ./a.jpg\nwidth: 1600\ntaken_at: 2026-10-07T13:26:04\nheight: 900\nplaceholder: \"data:image/webp;base64,QQ==\"\n",
+      "src/media/shots/a.yml": "# A\nimage: ./a.jpg\nwidth: 1600 # wrong\ntaken_at: 2026-10-07T13:26:04\nheight: 900\nplaceholder: \"data:image/webp;base64,QQ==\"\n",
       "src/media/shots/b.jpg": "IMAGE",
       "src/media/shots/b.yml": "image: ./b.jpg\ntaken_at: \"\"\nwidth: 1600\nheight: 900\nplaceholder: data:x\n",
       "src/media/shots/broken.jpg": "IMAGE",

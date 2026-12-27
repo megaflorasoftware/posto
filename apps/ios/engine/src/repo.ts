@@ -3,58 +3,39 @@
  * files, the open document, git state and branches. A headless port of the
  * mobile RepoHome's orchestration; Swift renders `view()` and calls methods.
  */
-import type { FileEntry, FileGroup } from "@posto/ipc";
+import type { FileEntry, SidebarFile, SidebarNode } from "@posto/ipc";
+import { layoutOf, sourceFolder } from "@posto/core/media/layout";
+import type { SiteConfig } from "@posto/core/site/config";
 import {
-  EMPTY_CONFIG,
-  matchCollectionForDir,
-  type ContentEntry,
-  type PagesConfig,
-} from "@posto/core/pagescms/config";
-import {
-  invalidationScopesForPaths,
-  routesEqual,
-  type FileRoute,
-  type ProjectAdapter,
-  type ProjectIO,
-} from "@posto/core/project/adapter";
-import { detectProject, type ProjectInfo } from "@posto/core/project/detect";
-import { projectAdapter } from "@posto/core/project/registry";
-import {
-  decideWorkspace,
-  scanWorkspace,
-  workspaceProjects,
+  EMPTY_PROJECT,
+  type EntryDeletion,
+  type LoadedProject,
   type ProjectCandidate,
-  type ProjectInventory,
-} from "@posto/core/project/workspace";
-import { genericAdapter } from "@posto/core/project/generic";
+  type RenamedEntry,
+  type RepositoryProjects,
+} from "@posto/core/project/project";
 import {
-  createDataDocumentEntry,
-  deleteDataDocumentEntry,
-} from "../../../../packages/editor/src/dataEntries";
-import {
-  canCreateFileInGroup,
-  sidebarFileLabel,
-} from "../../../../packages/editor/src/fileTreeModel";
-import { buildNewFile, renameTargetForContent } from "../../../../packages/editor/src/newFile";
-import {
-  orderableCollections,
-  sidebarDisplayTree,
-  type DisplayGroupNode,
-} from "../../../../packages/editor/src/sidebarTree";
+  affectedBy,
+  createFile,
+  deleteEntry,
+  entryDeletion,
+  fileOfPage,
+  followFilenameTemplate,
+  loadProject,
+  placeOf,
+  regenerateFilename,
+  renameEntry,
+  repositoryProjects,
+} from "../../../../packages/editor/src/project";
+import type { FileChanges } from "../../../../packages/editor/src/fileChanges";
 import { DocumentSession, type DocumentHost, type DocumentView } from "./document";
 import { FileGroups } from "./files";
 import { Branches, GitSync } from "./git";
 import { errorMessage, invoke, notify, onBackendEvent } from "./host";
-import { Schemas } from "./schemas";
 
 const TRANSIENT_NOTICE_MS = 5_000;
 
-export const ipcProjectIO: ProjectIO = {
-  pathExists: (path, kind) => invoke<boolean>("path_exists", { path, kind }),
-  readTextFileOptional: (path) => invoke<string | null>("read_text_file_optional", { path }),
-  listDirFilesOptional: (dir, extensions) =>
-    invoke<{ name: string; path: string }[] | null>("list_dir_files_optional", { dir, extensions }),
-};
+export type StatusSeverity = "progress" | "success" | "warning" | "error";
 
 export interface RepoIdentity {
   owner: string;
@@ -63,24 +44,18 @@ export interface RepoIdentity {
   defaultBranch: string;
 }
 
-export interface TreeFileView {
-  key: string;
-  path: string;
-  name: string;
-  label: string;
-  pinned: boolean;
-}
-
 export interface TreeNodeView {
   id: string;
   label: string;
   path: string;
   kind: string | null;
+  /** The collection whose entries are in the data file. */
+  dataCollection: string | null;
   canCreate: boolean;
   /** Developer mode: the collection whose settings this folder opens. */
   collection: { name: string; label: string } | null;
   defaultOpen: boolean;
-  files: TreeFileView[];
+  files: SidebarFile[];
   children: TreeNodeView[];
 }
 
@@ -101,19 +76,19 @@ export interface RepoView {
   /** The chooser can go back to the open project (it was opened over one,
    * rather than because none is selected yet). */
   canCancelWorkspaceChooser: boolean;
-  projectDiagnostic: string | null;
   projectType: string;
   error: string | null;
   repairError: string | null;
-  status: { id: number; message: string; severity: "progress" | "success" | "error" } | null;
-  looseFiles: TreeFileView[];
+  status: { id: number; message: string; severity: StatusSeverity } | null;
+  looseFiles: SidebarFile[];
   tree: TreeNodeView[];
   fileCount: number;
   mediaLibraryCount: number;
   hasMediaLibraries: boolean;
   showSourceMedia: boolean;
   orderableCollections: Array<{ name: string; label: string }>;
-  diagnostics: Array<{ feature: string; collection: string | null; code: string; message: string }>;
+  /** What to tell the user about the site. */
+  notices: Array<{ collection: string | null; message: string }>;
   git: {
     behindUpstream: boolean;
     pulling: boolean;
@@ -131,22 +106,11 @@ function relativeLabel(repoRoot: string, dir: string): string {
   return dir === repoRoot ? "Repository root" : dir.slice(repoRoot.length + 1);
 }
 
-function fileView(file: FileEntry, collection: ContentEntry | null): TreeFileView {
-  return {
-    key: file.key ?? file.path,
-    path: file.path,
-    name: file.name,
-    label: sidebarFileLabel(file, collection),
-    pinned: collection?.pinned?.includes(file.name) ?? false,
-  };
-}
-
 export class RepoSession {
   root: string;
-  projectInfo: ProjectInfo | null = null;
-  adapter: ProjectAdapter = genericAdapter;
+  /** Null until one is chosen and read. */
+  private loaded: LoadedProject | null = null;
   private projectCount = 0;
-  readonly schemas: Schemas;
   readonly files = new FileGroups();
   readonly git: GitSync;
   readonly branches: Branches;
@@ -174,11 +138,9 @@ export class RepoSession {
     readonly local = false,
   ) {
     this.root = repoRoot;
-    this.schemas = new Schemas(ipcProjectIO, this.adapter);
     this.git = new GitSync({
       root: () => this.root,
-      config: () => this.schemas.config,
-      groups: () => this.files.groups,
+      config: () => this.config,
       beforeSync: () => this.document?.flushPendingSave() ?? Promise.resolve(),
       afterPull: (dir) => this.refreshAfterPull(dir),
       refreshMediaLibraries: () => notify("media-changed", {}),
@@ -204,12 +166,12 @@ export class RepoSession {
     if (!this.closed && this.document) notify("document", this.document.view());
   }
 
-  /** Progress and success notices clear themselves; errors stay until
-   * dismissed or replaced, as the Tauri app's error toasts do. */
-  setStatus(message: string, severity: "progress" | "success" | "error" = "success"): void {
+  /** Progress and success notices clear themselves; warnings and errors stay
+   * until dismissed or replaced, as the Tauri app's toasts do. */
+  setStatus(message: string, severity: StatusSeverity = "success"): void {
     clearTimeout(this.statusTimer);
     this.status = { id: this.nextStatusId++, message, severity };
-    if (severity !== "error") {
+    if (severity === "progress" || severity === "success") {
       this.statusTimer = setTimeout(() => {
         this.status = null;
         this.changed();
@@ -226,17 +188,20 @@ export class RepoSession {
     this.changed();
   }
 
-  get config(): PagesConfig {
-    return this.schemas.config;
+  get project(): LoadedProject {
+    return this.loaded ?? EMPTY_PROJECT;
+  }
+
+  get config(): SiteConfig {
+    return this.project.config;
   }
 
   // --- Opening -----------------------------------------------------------
 
-  private async scanRepository() {
-    const inventory = await invoke<ProjectInventory[]>("scan_projects", { root: this.repoRoot });
-    const scan = await scanWorkspace(this.repoRoot, inventory);
-    this.projectCount = workspaceProjects(this.repoRoot, scan).length;
-    return scan;
+  private async scanRepository(): Promise<RepositoryProjects> {
+    const found = await repositoryProjects(this.repoRoot);
+    this.projectCount = found.projects.length;
+    return found;
   }
 
   /** Whether the open (or workspace switch) numbered `generation` is still
@@ -265,9 +230,8 @@ export class RepoSession {
         }
         if (!this.isCurrent(generation)) return;
       }
-      const scan = await this.scanRepository();
+      const { decision } = await this.scanRepository();
       if (!this.isCurrent(generation)) return;
-      const decision = decideWorkspace(this.repoRoot, scan);
       if (decision.kind === "choose") {
         this.workspaceCandidates = decision.candidates;
         return;
@@ -288,12 +252,11 @@ export class RepoSession {
   /** Resolves true when `dir` became the open project, false when a later
    * open, switch or close overtook it first. */
   private async activate(dir: string, generation: number): Promise<boolean> {
-    const info = await detectProject(dir, ipcProjectIO);
+    const loaded = await loadProject(dir);
     if (!this.isCurrent(generation)) return false;
-    this.projectInfo = info;
-    this.adapter = projectAdapter(info.type);
+    this.loaded = loaded;
     this.root = dir;
-    await this.refreshContent(dir);
+    await this.listFiles();
     if (!this.isCurrent(generation)) return false;
     void this.git.refreshLocalChanges(dir);
     void this.branches.loadCurrent();
@@ -303,7 +266,7 @@ export class RepoSession {
   }
 
   /** Local folders: watches the project as the desktop app does (its
-   * adapter's ignore rules, and the workspace files above a subproject), so
+   * framework's ignore rules, and the workspace files above a subproject), so
    * edits from other apps, git and the dev server reach the sidebar and the
    * open document. */
   private watch(dir: string): void {
@@ -320,12 +283,10 @@ export class RepoSession {
     const extraPaths =
       dir === this.repoRoot
         ? []
-        : ["package.json", "pnpm-workspace.yaml", "lerna.json", "turbo.json"].map(
-            (path) => `${this.repoRoot}/${path}`,
-          );
+        : this.project.watch.workspace.map((path) => `${this.repoRoot}/${path}`);
     void invoke("watch_root", {
       root: dir,
-      ignoreRules: this.adapter.watchIgnores(),
+      ignoreRules: this.project.watch.ignore,
       extraPaths,
       workspaceRoot: this.repoRoot,
     }).catch(() => {});
@@ -336,7 +297,7 @@ export class RepoSession {
    * which then saves over it, as on desktop). Our own saves echo here too
    * and resolve to no-ops. */
   async externalChanges(paths: string[]): Promise<void> {
-    if (this.closed || !this.projectInfo) return;
+    if (this.closed || !this.loaded) return;
     await this.refreshContent(this.root);
     void this.git.refreshLocalChanges(this.root);
     const document = this.document;
@@ -366,16 +327,15 @@ export class RepoSession {
   }
 
   async showWorkspaceChooser(): Promise<void> {
-    const scan = await this.scanRepository();
-    this.workspaceCandidates = workspaceProjects(this.repoRoot, scan);
+    this.workspaceCandidates = (await this.scanRepository()).projects;
     this.changed();
   }
 
   /** The repository's projects, for a chooser that leaves the open project
    * in place until one is picked (iOS opens it from Settings). */
   async listWorkspaceCandidates(): Promise<WorkspaceCandidateView[]> {
-    const scan = await this.scanRepository();
-    return workspaceProjects(this.repoRoot, scan).map((candidate) => this.candidateView(candidate));
+    const { projects } = await this.scanRepository();
+    return projects.map((candidate) => this.candidateView(candidate));
   }
 
   private candidateView(candidate: ProjectCandidate): WorkspaceCandidateView {
@@ -387,26 +347,59 @@ export class RepoSession {
   }
 
   cancelWorkspaceChooser(): void {
-    if (!this.projectInfo) return;
+    if (!this.loaded) return;
     this.workspaceCandidates = null;
     this.changed();
   }
 
   // --- Content -----------------------------------------------------------
 
-  async refreshContent(dir: string = this.root): Promise<void> {
+  /** Lists the files again with the schemas as they are. */
+  private async listFiles(): Promise<void> {
     this.error = null;
-    const [groups, config] = await Promise.allSettled([
-      this.files.refresh(dir),
-      this.schemas.load(dir, this.adapter),
-    ]);
-    if (groups.status === "rejected") this.error = errorMessage(groups.reason);
-    await this.files.refreshData(
-      dir,
-      config.status === "fulfilled" ? config.value : this.config,
-      this.adapter.capabilities.dataDocuments,
-    );
+    try {
+      await this.files.refresh(this.root, this.config);
+    } catch (error) {
+      this.error = errorMessage(error);
+    }
+    await this.matchDocument();
     this.changed();
+  }
+
+  /** Reads the schemas and the files again. */
+  async refreshContent(dir: string = this.root): Promise<void> {
+    const generation = this.generation;
+    let failure: string | null = null;
+    try {
+      const loaded = await loadProject(dir, this.loaded ?? undefined);
+      if (generation !== this.generation || dir !== this.root) return;
+      this.loaded = loaded;
+    } catch (error) {
+      failure = errorMessage(error);
+    }
+    await this.listFiles();
+    if (failure) {
+      this.error = failure;
+      this.changed();
+    }
+  }
+
+  /** The open file may belong to another collection now. */
+  private async matchDocument(): Promise<void> {
+    const { document } = this;
+    if (!document) return;
+    if (!document.dataEntry) await this.placeDocument(document);
+    if (await document.followSchema()) this.documentChanged();
+  }
+
+  private async placeDocument(document: DocumentSession): Promise<void> {
+    const { path } = document;
+    const place =
+      this.files.find(document.key)?.file ??
+      (await placeOf(this.root, this.config, path).catch(() => document));
+    if (document.path !== path) return;
+    document.collection = place.collection ?? null;
+    document.folder = place.folder ?? null;
   }
 
   /** Pull-to-refresh: upstream, local changes and content together. */
@@ -421,22 +414,17 @@ export class RepoSession {
   private async refreshAfterPull(dir: string): Promise<void> {
     const generation = this.generation;
     try {
-      const scan = await this.scanRepository();
+      const { projects: candidates } = await this.scanRepository();
       if (generation !== this.generation) return;
-      const candidates = workspaceProjects(this.repoRoot, scan);
-      if (!(await ipcProjectIO.pathExists(dir, "directory"))) {
+      if (!(await invoke<boolean>("path_exists", { path: dir, kind: "directory" }))) {
         this.document?.clearPendingSave();
         this.document = null;
-        this.projectInfo = null;
+        this.loaded = null;
         this.workspaceCandidates = candidates;
         this.changed();
         return;
       }
       if (this.workspaceCandidates) this.workspaceCandidates = candidates;
-      const info = await detectProject(dir, ipcProjectIO);
-      if (generation !== this.generation) return;
-      this.projectInfo = info;
-      this.adapter = projectAdapter(info.type);
       await this.refreshContent(dir);
       if (await this.document?.reloadFromDisk()) this.documentChanged();
       notify("site-url-changed", {});
@@ -448,33 +436,8 @@ export class RepoSession {
 
   /** After each save: sidebar titles, invalidated schemas, template renames. */
   private afterSave(path: string, content: string): void {
-    this.files.updateTitle(path, content);
-    const config = this.config;
-    if (
-      config.content.some(
-        (entry) => entry.dataFile && `${this.root}/${entry.dataFile.path}` === path,
-      )
-    ) {
-      void this.files
-        .refreshData(this.root, config, this.adapter.capabilities.dataDocuments)
-        .then(() => this.changed());
-    }
-    if (path === `${this.root}/.pages.yml`)
-      void this.schemas.reloadPages(this.root).then(() => this.changed());
-    const scopes = invalidationScopesForPaths(this.adapter, this.root, [path], config);
-    if (scopes.has("siteUrl")) notify("site-url-changed", {});
-    if (scopes.has("projectType")) {
-      void this.refreshAfterPull(this.root);
-    } else {
-      if (scopes.has("derivedConfig"))
-        void this.schemas.reloadDerived(this.root).then(() => this.changed());
-      if (scopes.has("componentSchemas")) notify("component-schemas-changed", {});
-      if (scopes.has("dataDocuments")) {
-        void this.files
-          .refreshData(this.root, this.config, this.adapter.capabilities.dataDocuments)
-          .then(() => this.changed());
-      }
-    }
+    // What the sidebar shows of it can have changed.
+    void this.refreshAffected([path], true);
     void this.renameForTemplate(path, content);
     // No filesystem watcher here (the desktop app has one): keep Publish's
     // state current as saves land, since iPad shows it beside the editor.
@@ -482,15 +445,39 @@ export class RepoSession {
     this.changed();
   }
 
+  /** Reads again what these files have a part in. */
+  private async refreshAffected(paths: string[], filesChanged = false): Promise<void> {
+    const scopes = await affectedBy(this.root, this.project, paths).catch(() => new Set<string>());
+    if (scopes.has("siteUrl")) notify("site-url-changed", {});
+    if (scopes.has("componentSchemas")) notify("component-schemas-changed", {});
+    if (scopes.has("projectType") || scopes.has("derivedConfig")) await this.refreshContent();
+    else if (filesChanged || scopes.has("dataDocuments")) await this.listFiles();
+  }
+
+  /** The same once files were made, renamed or deleted. */
+  private async refreshMoved(...paths: string[]): Promise<void> {
+    void this.git.refreshLocalChanges(this.root);
+    await this.refreshAffected(paths, true);
+  }
+
+  /** Runs a change to media between the open document's saves. */
+  async changeMedia<T extends FileChanges>(work: () => Promise<T>): Promise<T> {
+    const { document } = this;
+    const changes = await (document ? document.changeFiles(work) : work());
+    if (document?.removed && this.document === document) this.document = null;
+    const paths = [...changes.moved.flat(), ...changes.removed];
+    if (paths.length > 0) void this.refreshMoved(...paths);
+    this.documentChanged();
+    this.changed();
+    return changes;
+  }
+
   // --- Documents ---------------------------------------------------------
 
   private documentHost(): DocumentHost {
     return {
       root: this.root,
-      config: () => this.config,
-      configError: () => this.schemas.configError,
-      hasDerivedFallback: () => this.schemas.derivedConfig !== null,
-      adapter: () => this.adapter,
+      project: () => this.project,
       groups: () => this.files.groups,
       developerMode: () => this.developerMode,
       afterSave: (path, content) => this.afterSave(path, content),
@@ -498,23 +485,9 @@ export class RepoSession {
     };
   }
 
-  /** The site route the open document renders at: the desktop preview's
-   * forward guess, `certain` for file-based pages. */
-  previewRoute(): FileRoute | null {
-    const document = this.document;
-    return document ? this.adapter.routeForFile(this.root, document.path, document.content) : null;
-  }
-
-  /** The sidebar key of the file a route in the preview belongs to (the
-   * desktop preview's reverse sync). */
-  fileForRoute(route: string): string | null {
-    for (const group of this.files.groups) {
-      for (const file of group.files) {
-        const fileRoute = this.adapter.routeForFile(this.root, file.path, "")?.route;
-        if (fileRoute && routesEqual(fileRoute, route)) return file.key ?? file.path;
-      }
-    }
-    return null;
+  /** The sidebar key of the file a route in the preview belongs to. */
+  fileForRoute(route: string): Promise<string | null> {
+    return fileOfPage(this.root, this.project, route);
   }
 
   /** Opens and closes run one at a time (calls aren't serialized), so the
@@ -532,11 +505,18 @@ export class RepoSession {
   }
 
   private async openFileNow(key: string): Promise<DocumentView> {
-    if (this.document?.key === key) return this.document.view();
+    const listed = this.files.find(key)?.file;
+    const { document } = this;
+    if (document && (listed ? document.isOf(listed) : document.key === key)) return document.view();
     await this.closeDocument();
-    const found = this.files.find(key);
-    const file: FileEntry = found?.file ?? { name: key.slice(key.lastIndexOf("/") + 1), path: key };
-    this.document = await DocumentSession.open(this.documentHost(), file);
+    const file: FileEntry = listed ?? { name: key.slice(key.lastIndexOf("/") + 1), path: key };
+    try {
+      this.document = await DocumentSession.open(this.documentHost(), file);
+    } catch (error) {
+      // An entry can have been changed or removed since it was listed.
+      if (file.dataEntry) void this.listFiles();
+      throw error;
+    }
     this.changed();
     return this.document.view();
   }
@@ -561,55 +541,62 @@ export class RepoSession {
     return this.document;
   }
 
-  private schemaSources() {
-    return { config: this.config ?? EMPTY_CONFIG };
-  }
-
   /** "New file" creates an Untitled entry with the collection's defaults and
    * opens it; the filename follows its template as the user edits. */
   async createFile(groupPath: string, dataCollection: string | null): Promise<DocumentView> {
-    const group = this.files.groups.find((candidate) =>
-      dataCollection ? candidate.dataCollection === dataCollection : candidate.path === groupPath,
-    ) ?? { label: groupPath.slice(this.root.length + 1), path: groupPath, files: [] };
-    if (dataCollection) {
-      const collection = this.config.content.find((entry) => entry.name === dataCollection);
-      if (!collection) throw new Error(`Unknown collection ${dataCollection}`);
-      const id = await createDataDocumentEntry(group, collection);
-      await this.files.refreshData(this.root, this.config, this.adapter.capabilities.dataDocuments);
-      const created = this.files.groups
-        .find((candidate) => candidate.dataCollection === dataCollection)
-        ?.files.find((file) => file.dataEntry?.id === id);
-      if (!created) throw new Error("The new entry could not be found");
-      return this.openFile(created.key ?? created.path);
+    const label = groupPath.slice(this.root.length + 1);
+    const folder = { label, path: groupPath, dataCollection };
+    const created = await createFile(this.root, this.project, folder);
+    this.warn(created.notices);
+    await this.refreshMoved(created.path);
+    const listed = this.files.findEntry(created);
+    if (created.dataEntry && !listed) {
+      throw new Error("The new entry changed right away. Open it from the list.");
     }
-    const { path, content } = buildNewFile(this.root, group as FileGroup, this.schemaSources());
-    await invoke("create_text_file", { path, content });
-    await this.files.refresh(this.root);
-    void this.git.refreshLocalChanges(this.root);
-    return this.openFile(path);
+    return this.openFile(listed?.key ?? created.path);
   }
 
-  deleteOpenFile(): Promise<void> {
-    return this.deleteFile(this.requireDocument().key);
+  /** What came up while making an entry, such as what its template asks for. */
+  warn(notices: string[]): void {
+    if (notices.length > 0) this.setStatus(notices.join("\n"), "warning");
+  }
+
+  /** What deleting a sidebar file takes with it. */
+  async deletion(key: string): Promise<EntryDeletion> {
+    const file = this.fileOf(key);
+    if (file.dataEntry) return { folder: null, question: null };
+    return entryDeletion(this.root, this.config, file);
+  }
+
+  /** A listed file, or the open one. */
+  private fileOf(key: string): FileEntry {
+    const { document } = this;
+    const listed = this.files.find(key)?.file;
+    const { name, path, dataEntry } = document ?? {};
+    // The open one knows best where it is by now.
+    if (document && listed?.dataEntry && document.isOf(listed)) return { ...listed, dataEntry };
+    if (listed) return listed;
+    if (!name || !path || document?.key !== key) throw new Error("That file no longer exists.");
+    return { name, path, key, dataEntry };
   }
 
   /** Deletes a sidebar file or data-document entry: closes it when it's the
    * open one, and reloads the open entry when it shares the deleted entry's
-   * data file (as the desktop app's deleteFile does). */
-  deleteFile(key: string): Promise<void> {
-    return this.inDocumentQueue(() => this.deleteFileNow(key));
+   * data file (as the desktop app's deleteFile does). `folder` is what
+   * `deletion` said goes with it. */
+  deleteFile(key: string, folder: string | null): Promise<void> {
+    return this.inDocumentQueue(() => this.deleteFileNow(key, folder));
   }
 
-  private async deleteFileNow(key: string): Promise<void> {
+  private async deleteFileNow(key: string, folder: string | null): Promise<void> {
     const document = this.document;
-    const isOpen = document?.key === key;
-    const file: FileEntry | undefined =
-      this.files.find(key)?.file ??
-      (document && isOpen
-        ? { name: document.name, path: document.path, key, dataEntry: document.dataEntry }
-        : undefined);
-    if (!file) throw new Error("That file no longer exists.");
-    const sharesOpenDocument = !isOpen && Boolean(file.dataEntry) && document?.path === file.path;
+    const listed = this.fileOf(key);
+    const isNamed =
+      document?.key === key ? !listed.dataEntry || document.isOf(listed) : document?.isOf(listed);
+    // Another file of the folder goes as well.
+    const isOpen = isNamed || (folder !== null && document?.path.startsWith(`${folder}/`));
+    const sharesOpenDocument =
+      !isOpen && Boolean(listed.dataEntry) && document?.path === listed.path;
     if (document && isOpen) {
       // A pending autosave would write the file back; one already running
       // finishes first.
@@ -619,18 +606,28 @@ export class RepoSession {
       // The open entry saves its whole data file, deleted entry included.
       await document.flushPendingSave();
     }
-    if (file.dataEntry) await deleteDataDocumentEntry(file);
-    else await invoke("delete_file", { path: file.path });
+    // It can have been renamed just now, after its template, or saved.
+    const file =
+      document && isNamed
+        ? { ...listed, path: document.path, dataEntry: document.dataEntry }
+        : listed;
+    try {
+      await deleteEntry(file, folder);
+    } catch (error) {
+      if (file.dataEntry) {
+        if (isOpen) document?.keepEdits();
+        else if (await document?.reloadFromDisk()) this.documentChanged();
+        void this.listFiles();
+      }
+      throw error;
+    }
     if (document && isOpen) {
       document.closed = true;
       if (this.document === document) this.document = null;
     } else if (document && sharesOpenDocument && (await document.reloadFromDisk())) {
       this.documentChanged();
     }
-    if (file.path === `${this.root}/.pages.yml`) await this.schemas.reloadPages(this.root);
-    await this.files.refresh(this.root).catch(() => {});
-    await this.files.refreshData(this.root, this.config, this.adapter.capabilities.dataDocuments);
-    void this.git.refreshLocalChanges(this.root);
+    await this.refreshMoved(file.path);
     this.changed();
   }
 
@@ -638,74 +635,64 @@ export class RepoSession {
   private async renameForTemplate(path: string, content: string): Promise<void> {
     const document = this.document;
     if (!document || document.path !== path) return;
-    const target = renameTargetForContent(this.root, path, content, this.schemaSources());
-    if (!target) return;
-    if (this.files.hasPath(target)) {
-      this.setStatus(
-        `A file named ${target.slice(target.lastIndexOf("/") + 1)} already exists.`,
-        "error",
-      );
-      return;
+    const problem = await this.rename(document, (from) =>
+      // Another file is open by now, or this one has another name.
+      from === path && this.document === document
+        ? followFilenameTemplate(this.root, this.config, path, content)
+        : Promise.resolve({ collection: null, folder: null, path: from, problem: null }),
+    );
+    if (problem) this.setStatus(problem, "error");
+  }
+
+  /** Resolves to what went wrong, or null. */
+  private async rename(
+    document: DocumentSession,
+    rename: (path: string) => Promise<RenamedEntry>,
+  ): Promise<string | null> {
+    const from = document.path;
+    const { path, problem } = await document.renameOpenFile(rename);
+    if (path !== from) {
+      await this.refreshMoved(from, path);
+      this.changed();
+      this.documentChanged();
     }
-    if (!(await document.renameOpenFile(path, target))) return;
-    await this.files.refresh(this.root).catch(() => {});
-    void this.git.refreshLocalChanges(this.root);
-    this.changed();
-    this.documentChanged();
+    return problem;
   }
 
   /** Renames the open file; resolves to an error message or null. */
-  async renameOpenFile(filename: string): Promise<string | null> {
-    const document = this.requireDocument();
-    const from = document.path;
-    if (filename.includes("/")) return "A filename can't contain “/”.";
-    const target = from.slice(0, from.lastIndexOf("/") + 1) + filename;
-    if (target === from) return null;
-    if (this.files.hasPath(target)) return `A file named ${filename} already exists.`;
-    if (!(await document.renameOpenFile(from, target)))
-      return `Could not rename the file to ${filename}.`;
-    await this.files.refresh(this.root).catch(() => {});
-    void this.git.refreshLocalChanges(this.root);
-    this.changed();
-    this.documentChanged();
-    return null;
+  renameOpenFile(filename: string): Promise<string | null> {
+    return this.rename(this.requireDocument(), (path) =>
+      renameEntry(this.root, this.project, path, filename),
+    );
   }
 
   async refreshFilename(): Promise<string | null> {
     const document = this.requireDocument();
     const template = document.view().filename.refreshTemplate;
     if (!template) return null;
-    const next = document.templatedFilename(template);
-    return next ? this.renameOpenFile(next) : null;
+    const { content } = document;
+    return this.rename(document, (path) =>
+      regenerateFilename(this.root, this.project, { path, content, template }),
+    );
   }
 
   // --- View --------------------------------------------------------------
 
-  private treeView(nodes: DisplayGroupNode[]): TreeNodeView[] {
+  private treeView(nodes: SidebarNode[]): TreeNodeView[] {
     return nodes
-      .filter((node) => node.group.label)
-      .map((node) => ({
-        id: `directory:${node.group.kind ?? ""}:${node.group.path}${node.group.dataCollection ? `#${node.group.dataCollection}` : ""}`,
-        label: node.group.label,
-        path: node.group.path,
-        kind: node.group.kind ?? null,
-        canCreate: canCreateFileInGroup(this.root, node.group),
-        collection:
-          this.developerMode && node.collection && node.exact
-            ? { name: node.collection.name, label: node.collection.label ?? node.collection.name }
-            : null,
-        defaultOpen: node.defaultOpen,
-        files: node.group.files.map((file) => fileView(file, node.collection)),
+      .filter(({ label }) => label)
+      .map(({ key, open, ...node }) => ({
+        ...node,
+        id: key,
+        collection: this.developerMode ? node.collection : null,
+        defaultOpen: open,
         children: this.treeView(node.children),
       }));
   }
 
   view(): RepoView {
     const config = this.config;
-    const nodes = sidebarDisplayTree(this.files.groups, config, this.root);
-    const loose = nodes
-      .filter((node) => !node.group.label)
-      .flatMap((node) => node.group.files.map((file) => fileView(file, node.collection)));
+    const { nodes, collections } = this.files.sidebar;
     return {
       repoRoot: this.repoRoot,
       root: this.root,
@@ -715,28 +702,21 @@ export class RepoSession {
       canSwitchProject: this.projectCount > 1,
       workspaceCandidates:
         this.workspaceCandidates?.map((candidate) => this.candidateView(candidate)) ?? null,
-      canCancelWorkspaceChooser: this.workspaceCandidates !== null && this.projectInfo !== null,
-      projectDiagnostic: this.projectInfo?.diagnostic ?? null,
-      projectType: this.projectInfo?.type ?? "generic",
+      canCancelWorkspaceChooser: this.workspaceCandidates !== null && this.loaded !== null,
+      projectType: this.project.project.type,
       error: this.error,
       repairError: this.repairError,
       status: this.status,
-      looseFiles: loose,
+      looseFiles: nodes.filter(({ label }) => !label).flatMap(({ files }) => files),
       tree: this.treeView(nodes),
       fileCount: this.files.fileCount,
       mediaLibraryCount: config.mediaLibraries?.length ?? 0,
-      hasMediaLibraries: this.adapter.capabilities.mediaLibraries,
-      showSourceMedia: config.media.some((media) => media.relative && media.input === "src"),
-      orderableCollections: orderableCollections(config).map((entry) => ({
-        name: entry.name,
-        label: entry.label ?? entry.name,
-      })),
-      diagnostics: (config.diagnostics ?? []).map((diagnostic) => ({
-        feature: diagnostic.feature,
-        collection: diagnostic.collection ?? null,
-        code: diagnostic.code,
-        message: diagnostic.message,
-      })),
+      hasMediaLibraries: (config.mediaLibraries?.length ?? 0) > 0,
+      showSourceMedia: sourceFolder(layoutOf(this.project.config)) !== null,
+      orderableCollections: collections,
+      notices: this.project.notices
+        .filter((notice) => this.developerMode || !notice.technical)
+        .map((notice) => ({ collection: notice.collection ?? null, message: notice.message })),
       git: {
         behindUpstream: this.git.behindUpstream,
         pulling: this.git.pulling,
@@ -749,10 +729,6 @@ export class RepoSession {
       branchConflict: this.branches.conflict,
       documentKey: this.document?.key ?? null,
     };
-  }
-
-  collectionForGroup(path: string): ContentEntry | null {
-    return matchCollectionForDir(this.config, this.root, path);
   }
 
   /** Stops everything at once, including an open still in flight (it

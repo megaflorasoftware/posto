@@ -92,6 +92,23 @@ extension View {
         modifier(ErrorAlert(message: message))
     }
 
+    /// Asks before a change to media, which goes on for the files it was about.
+    func mediaQuestion(
+        _ question: Binding<MediaQuestion?>, answer: String = "Continue Anyway", role: ButtonRole? = nil,
+        goOn: @escaping ([String]) async -> Void
+    ) -> some View {
+        alert(
+            question.wrappedValue?.title ?? "",
+            isPresented: Binding(get: { question.wrappedValue != nil }, set: { if !$0 { question.wrappedValue = nil } }),
+            presenting: question.wrappedValue
+        ) { question in
+            Button("Cancel", role: .cancel) {}
+            Button(answer, role: role) { Task { await goOn(question.files) } }
+        } message: { question in
+            Text(question.message)
+        }
+    }
+
     /// `.task`, run once while the view is shown. In a NavigationStack a
     /// page disappears under each page pushed over it (a long select's
     /// options, Edit Source) and appears again as that one pops, which runs

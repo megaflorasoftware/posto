@@ -283,18 +283,24 @@ final class RepoModel {
 
     func createRootFile() async {
         guard let view else { return }
-        let root = TreeNode(id: "root", label: "", path: view.root, kind: nil, canCreate: true, collection: nil, defaultOpen: true, files: [], children: [])
+        let root = TreeNode(id: "root", label: "", path: view.root, kind: nil, dataCollection: nil, canCreate: true, collection: nil, defaultOpen: true, files: [], children: [])
         await createFile(in: root)
     }
 
-    func deleteOpenFile() async {
-        guard let key = document?.key else { return }
-        await deleteFile(key)
+    /// What deleting a file takes with it, to ask about first. Nil when it
+    /// can't be told, and an alert says why.
+    func deletion(of key: String) async -> EntryDeletion? {
+        do {
+            return try await engine.call("repo.deletion", ["key": .string(key)])
+        } catch {
+            openError = "Could not delete the file: \(error.localizedDescription)"
+            return nil
+        }
     }
 
     /// Deletes a file (or data entry) from the sidebar. The open file
     /// closes with it; an open entry of the same data file is reloaded.
-    func deleteFile(_ key: String) async {
+    func deleteFile(_ key: String, _ deletion: EntryDeletion) async {
         if document?.key == key {
             // Its unsent typing is dropped with it, and an open in flight
             // loses to the delete.
@@ -306,7 +312,10 @@ final class RepoModel {
             await document?.flush()
         }
         do {
-            let next: RepoView = try await engine.call("repo.deleteFile", ["key": .string(key)])
+            let next: RepoView = try await engine.call("repo.deleteFile", [
+                "key": .string(key),
+                "folder": JSONValue(deletion.folder),
+            ])
             view = next
             if next.documentKey != document?.key {
                 document = nil
@@ -605,20 +614,22 @@ final class MetadataFormModel: FormSink {
     var values: JSONValue
     var errors: [String: String]
     var dates: [String: DateControl]
+    var inherited: [String: String]?
 
-    init(engine: Engine, target: String, fields: [FieldView], values: JSONValue, errors: [String: String], dates: [String: DateControl]) {
+    init(engine: Engine, target: String, fields: [FieldView], values: JSONValue, errors: [String: String], dates: [String: DateControl], inherited: [String: String]? = nil) {
         self.engine = engine
         formTarget = target
         self.fields = fields
         self.values = values
         self.errors = errors
         self.dates = dates
+        self.inherited = inherited
     }
 
     var valid: Bool { errors.isEmpty }
 
     func formState() -> FormState? {
-        FormState(parseError: nil, missing: false, fields: fields, values: values, errors: errors, dates: dates)
+        FormState(parseError: nil, missing: false, fields: fields, values: values, errors: errors, dates: dates, inherited: inherited)
     }
 
     func applyFormResult(_ result: JSONValue) {
@@ -626,5 +637,6 @@ final class MetadataFormModel: FormSink {
         values = next.values
         errors = next.errors
         dates = next.dates
+        inherited = next.inherited
     }
 }

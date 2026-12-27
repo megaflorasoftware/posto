@@ -49,17 +49,3 @@ export function selectAllItems(
     selectedDirectories: new Set([...folders].filter((folder) => !inside(folder))),
   };
 }
-
-/** Entries chosen directly or inside a chosen folder. */
-export function selectedLibraryAssets(
-  assets: ImageLibraryAsset[],
-  selected: Set<string>,
-  selectedDirectories: Set<string>,
-): ImageLibraryAsset[] {
-  const folders = [...selectedDirectories];
-  return assets.filter(
-    (asset) =>
-      selected.has(asset.metadataPath) ||
-      folders.some((folder) => asset.metadataPath.startsWith(`${folder}/`)),
-  );
-}

@@ -169,10 +169,10 @@ fn beyond(position: &ResolvedPos, direction: isize, text_only: bool) -> Option<S
 #[cfg(test)]
 mod tests {
     use super::*;
-    use posto_richtext::markdown::{parse, MarkdownOptions};
+    use posto_richtext::markdown::{parse, BodySyntax};
 
     fn moves(markdown: &str, at: usize, motions: &[Motion]) -> Selection {
-        let doc = parse(markdown, MarkdownOptions { mdx: false });
+        let doc = parse(markdown, &BodySyntax::MARKDOWN);
         let boxes = TextBoxes::default();
         let mut column = None;
         motions
@@ -214,7 +214,7 @@ mod tests {
 
     #[test]
     fn shift_keeps_the_other_end() {
-        let doc = parse("ab\n\ncd", MarkdownOptions { mdx: false });
+        let doc = parse("ab\n\ncd", &BodySyntax::MARKDOWN);
         let boxes = TextBoxes::default();
         let extended = moved(
             &doc,

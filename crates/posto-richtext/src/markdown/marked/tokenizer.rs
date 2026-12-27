@@ -9,6 +9,9 @@ use super::jsregex::Caps;
 use super::lexer::{Lexer, PrevChar};
 use super::rules::{indent_sources, list_item_source, RULES};
 use super::token::{TableCell, Token};
+use crate::markdown::extensions::is_tag_line;
+use crate::markdown::sources::Sources;
+use crate::markdown::templates;
 
 fn text_token(kind: &str, raw: &str, text: &str) -> Token {
     Token {
@@ -111,6 +114,14 @@ impl Lexer {
             .split('\n')
             .map(str::to_string)
             .collect();
+        // A template tag isn't text that goes on in the quote.
+        let mut at = 0;
+        let tag = lines.iter().position(|line| {
+            let start = at;
+            at += line.len() + 1;
+            start > 0 && is_tag_line(&src[start..], self.templates)
+        });
+        lines.truncate(tag.unwrap_or(lines.len()));
         let mut raw = String::new();
         let mut text = String::new();
         let mut tokens: Vec<Token> = Vec::new();
@@ -306,7 +317,8 @@ impl Lexer {
                     next_line = raw_line.clone();
                     let next_line_without_tabs = next_line.replace('\t', "    ");
 
-                    if fences_begin.test(&next_line)
+                    if is_tag_line(src, self.templates)
+                        || fences_begin.test(&next_line)
                         || heading_begin.test(&next_line)
                         || html_begin.test(&next_line)
                         || blockquote_begin.test(&next_line)
@@ -492,7 +504,30 @@ impl Lexer {
         })
     }
 
+    /// A definition, whose address can have templates in it.
     pub(super) fn tok_def(&mut self, src: &str) -> Option<Token> {
+        if let Some(token) = self.plain_def(src) {
+            return Some(token);
+        }
+        if !src.trim_start_matches(' ').starts_with('[') {
+            return None;
+        }
+        let text = &src[..src.find("\n\n").unwrap_or(src.len())];
+        let mut sources = Sources::default();
+        let masked = templates::mask(text, self.templates, &mut sources)?;
+        let mut token = self.plain_def(&masked)?;
+        for text in [&mut token.tag, &mut token.href, &mut token.title] {
+            *text = text.take().map(|text| sources.unmask(text));
+        }
+        let raw = sources.unmask(std::mem::take(&mut token.raw));
+        // The empty lines below it are part of it.
+        let below = &src[raw.len()..];
+        let end = below.len() - below.trim_start_matches('\n').len();
+        token.raw = src[..raw.len() + end].to_string();
+        Some(token)
+    }
+
+    fn plain_def(&mut self, src: &str) -> Option<Token> {
         let other = &RULES.other;
         let cap = RULES.block.def.exec(src)?;
         let tag = other
@@ -662,7 +697,7 @@ impl Lexer {
     ) -> Token {
         let text = RULES.other.output_link_replace.replace_all(label, "$1");
         self.state.in_link = true;
-        let tokens = self.inline_tokens(&text);
+        let tokens = self.nested_inline_tokens(&text);
         self.state.in_link = false;
         let kind = if raw.starts_with('!') {
             "image"
@@ -745,7 +780,7 @@ impl Lexer {
             .multiple_space_global
             .replace_all(link_string, " ")
             .to_lowercase();
-        let Some(link) = self.links.get(&key).cloned() else {
+        let Some(link) = self.link(&key).cloned() else {
             let first = cap
                 .whole()
                 .chars()
@@ -835,7 +870,7 @@ impl Lexer {
                 ("strong", 2)
             };
             let text = js_slice(raw, cut, Some(-cut)).to_string();
-            let tokens = self.inline_tokens(&text);
+            let tokens = self.nested_inline_tokens(&text);
             return Some(Token {
                 tokens: Some(tokens),
                 ..text_token(kind, raw, &text)
@@ -902,7 +937,7 @@ impl Lexer {
             let index = len16(&masked[..m.start()]) as i64;
             let raw = js_slice(src, 0, Some(l_length + index + last_char_length + r_length));
             let text = js_slice(raw, l_length, Some(-l_length)).to_string();
-            let tokens = self.inline_tokens(&text);
+            let tokens = self.nested_inline_tokens(&text);
             return Some(Token {
                 tokens: Some(tokens),
                 ..text_token("del", raw, &text)

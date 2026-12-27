@@ -28,7 +28,8 @@ const MAX_ROWS: f64 = 50.;
 pub struct FieldTarget {
     pub root: String,
     pub collection: String,
-    pub field_name: String,
+    /// The names of the objects the field is in, and its own.
+    pub names: Vec<String>,
     pub label: String,
 }
 
@@ -54,7 +55,7 @@ trait Writer: Sized + 'static {
             write_field_template(
                 &target.root,
                 &target.collection,
-                &target.field_name,
+                &target.names,
                 schema.as_ref(),
             )
         });
@@ -101,8 +102,7 @@ impl Writer for TemplateDialog {
 }
 
 impl TemplateDialog {
-    /// `schema` is the field's template as the editor uses it, which for the
-    /// filename can come from `.pages.yml`.
+    /// `schema` is the field's template as the editor uses it.
     pub fn open(
         target: FieldTarget,
         schema: Option<&FieldTemplateSchema>,
@@ -111,7 +111,7 @@ impl TemplateDialog {
         window: &mut Window,
         cx: &mut App,
     ) {
-        let draft = TemplateDraft::new(&target.field_name, schema);
+        let draft = TemplateDraft::new(&target.names, schema);
         let title = TemplateDraft::title(&target.label);
         let input = cx.new(|cx| {
             TextareaState::new(window, cx)

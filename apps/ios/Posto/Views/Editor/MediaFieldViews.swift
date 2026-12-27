@@ -498,7 +498,8 @@ struct ReferenceDraftSheet: View {
                         fields: fields,
                         values: draft["values"] ?? .object([:]),
                         errors: (try? draft["errors"]?.decode(as: [String: String].self)) ?? [:],
-                        dates: (try? draft["dates"]?.decode(as: [String: DateControl].self)) ?? [:]
+                        dates: (try? draft["dates"]?.decode(as: [String: DateControl].self)) ?? [:],
+                        inherited: try? draft["inherited"]?.decode(as: [String: String].self)
                     )
                     title = "New \(draft["collection"]?["label"]?.stringValue ?? "Entry")"
                 } catch {

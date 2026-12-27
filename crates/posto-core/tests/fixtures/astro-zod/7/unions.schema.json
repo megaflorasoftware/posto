@@ -1,0 +1,319 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "type": "object",
+  "properties": {
+    "textOrNumber": {
+      "type": [
+        "string",
+        "number"
+      ]
+    },
+    "numberOrFlag": {
+      "type": [
+        "number",
+        "boolean"
+      ]
+    },
+    "flagOrWord": {
+      "anyOf": [
+        {
+          "type": "boolean"
+        },
+        {
+          "type": "string",
+          "const": "auto"
+        }
+      ]
+    },
+    "numberOrWord": {
+      "anyOf": [
+        {
+          "type": "number"
+        },
+        {
+          "type": "string",
+          "const": "auto"
+        }
+      ]
+    },
+    "limitedNumberOrWord": {
+      "anyOf": [
+        {
+          "type": "integer",
+          "minimum": 1,
+          "maximum": 9007199254740991
+        },
+        {
+          "type": "string",
+          "enum": [
+            "auto",
+            "full"
+          ]
+        }
+      ]
+    },
+    "mailOrNumber": {
+      "anyOf": [
+        {
+          "type": "string",
+          "format": "email",
+          "pattern": "^(?:[A-Za-z0-9_'+\\-]+\\.)*[A-Za-z0-9_'+\\-]*[A-Za-z0-9_+-]@(?:[A-Za-z0-9][A-Za-z0-9\\-]*\\.)+[A-Za-z]{2,}$"
+        },
+        {
+          "type": "number"
+        }
+      ]
+    },
+    "shortOrNumber": {
+      "anyOf": [
+        {
+          "type": "string",
+          "maxLength": 3
+        },
+        {
+          "type": "number"
+        }
+      ]
+    },
+    "three": {
+      "type": [
+        "string",
+        "number",
+        "boolean"
+      ]
+    },
+    "maybeThree": {
+      "type": [
+        "string",
+        "number",
+        "boolean",
+        "null"
+      ]
+    },
+    "dateOrText": {
+      "anyOf": [
+        {
+          "type": "string",
+          "format": "date-time"
+        },
+        {
+          "type": "string"
+        }
+      ]
+    },
+    "dateOrNumber": {
+      "anyOf": [
+        {
+          "type": "string",
+          "format": "date-time"
+        },
+        {
+          "type": "number"
+        }
+      ]
+    },
+    "textOrObject": {
+      "anyOf": [
+        {
+          "type": "string"
+        },
+        {
+          "type": "object",
+          "properties": {
+            "src": {
+              "type": "string"
+            },
+            "alt": {
+              "type": "string"
+            }
+          },
+          "required": [
+            "src",
+            "alt"
+          ]
+        }
+      ]
+    },
+    "textOrList": {
+      "anyOf": [
+        {
+          "type": "string"
+        },
+        {
+          "type": "array",
+          "items": {
+            "type": "string"
+          }
+        }
+      ]
+    },
+    "objects": {
+      "anyOf": [
+        {
+          "type": "object",
+          "properties": {
+            "a": {
+              "type": "string"
+            }
+          },
+          "required": [
+            "a"
+          ]
+        },
+        {
+          "type": "object",
+          "properties": {
+            "a": {
+              "type": "string"
+            },
+            "b": {
+              "type": "number"
+            }
+          },
+          "required": [
+            "a",
+            "b"
+          ]
+        }
+      ]
+    },
+    "kinds": {
+      "oneOf": [
+        {
+          "type": "object",
+          "properties": {
+            "kind": {
+              "type": "string",
+              "const": "image"
+            },
+            "src": {
+              "type": "string"
+            }
+          },
+          "required": [
+            "kind",
+            "src"
+          ]
+        },
+        {
+          "type": "object",
+          "properties": {
+            "kind": {
+              "type": "string",
+              "const": "quote"
+            },
+            "text": {
+              "type": "string"
+            },
+            "by": {
+              "type": "string"
+            }
+          },
+          "required": [
+            "kind",
+            "text"
+          ]
+        }
+      ]
+    },
+    "blocks": {
+      "type": "array",
+      "items": {
+        "oneOf": [
+          {
+            "type": "object",
+            "properties": {
+              "type": {
+                "type": "string",
+                "const": "a"
+              },
+              "size": {
+                "type": "string",
+                "enum": [
+                  "s",
+                  "m",
+                  "l"
+                ]
+              }
+            },
+            "required": [
+              "type",
+              "size"
+            ]
+          },
+          {
+            "type": "object",
+            "properties": {
+              "type": {
+                "type": "string",
+                "enum": [
+                  "b",
+                  "c"
+                ]
+              },
+              "size": {
+                "type": "number"
+              }
+            },
+            "required": [
+              "type",
+              "size"
+            ]
+          }
+        ]
+      }
+    },
+    "both": {
+      "type": "object",
+      "properties": {
+        "a": {
+          "type": "string"
+        },
+        "b": {
+          "type": "string"
+        }
+      },
+      "required": [
+        "a"
+      ]
+    },
+    "mapped": {
+      "anyOf": [
+        {
+          "type": "string",
+          "const": "s"
+        },
+        {
+          "type": "string",
+          "const": "m"
+        },
+        {
+          "type": "string",
+          "const": "l"
+        }
+      ]
+    },
+    "$schema": {
+      "type": "string"
+    }
+  },
+  "required": [
+    "textOrNumber",
+    "numberOrFlag",
+    "flagOrWord",
+    "numberOrWord",
+    "limitedNumberOrWord",
+    "mailOrNumber",
+    "shortOrNumber",
+    "three",
+    "dateOrText",
+    "dateOrNumber",
+    "textOrObject",
+    "textOrList",
+    "objects",
+    "kinds",
+    "blocks",
+    "both",
+    "mapped"
+  ]
+}

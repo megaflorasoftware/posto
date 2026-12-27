@@ -5,9 +5,10 @@ use crate::ui::Palette;
 use gpui_kit::assets::IconName;
 use gpui_kit::*;
 use posto_backend::NativeIo;
-use posto_core::mdx::{import_info, resolve_import_path};
+use posto_core::mdx::import_bindings;
 use posto_core::project::adapter::{ComponentFields, ComponentRef, ComponentSchemaSource};
-use posto_core::PagesConfig;
+use posto_core::shortcodes::{inline_tags, TagForm};
+use posto_core::SiteConfig;
 use posto_engine::spotlight::SpotlightItem;
 use posto_richtext::commands::{Command, Content, InsertOptions};
 use serde_json::{json, Value};
@@ -18,29 +19,37 @@ pub fn load_components(
     source: &dyn ComponentSchemaSource,
     document_path: &str,
     imports: &[String],
-    config: &PagesConfig,
+    config: &SiteConfig,
 ) -> HashMap<String, ComponentFields> {
     let mut components = HashMap::new();
-    for statement in imports {
-        let import = import_info(statement);
-        let (Some(name), Some(spec)) = (import.names.first(), &import.spec) else {
+    for import in imports
+        .iter()
+        .flat_map(|statement| import_bindings(statement))
+    {
+        let component = source.imported_component(document_path, &import, &NativeIo);
+        let Some(component) = component else {
             continue;
-        };
-        let Some(path) = resolve_import_path(document_path, spec) else {
-            continue;
-        };
-        let component = ComponentRef {
-            name: name.clone(),
-            path,
         };
         // One broken import doesn't hide the schemas of the rest.
         if let Ok(Some(fields)) = source.component_fields(&component, &NativeIo, Some(config)) {
-            for name in import.names {
-                components.insert(name, fields.clone());
-            }
+            components.insert(import.local, fields);
         }
     }
     components
+}
+
+/// What to say when a component's props aren't all known.
+pub fn unknown_fields(schema: Option<&ComponentFields>) -> Option<SharedString> {
+    let Some(schema) = schema else {
+        return Some(
+            "We're not sure what the fields for this component should be. \
+             If you're a developer, add a type definition to this component."
+                .into(),
+        );
+    };
+    let reasons = schema.diagnostics.iter().map(|reason| &*reason.message);
+    let reasons = reasons.collect::<Vec<_>>().join("\n\n");
+    (!reasons.is_empty()).then(|| reasons.into())
 }
 
 impl BodyEditor {
@@ -85,11 +94,20 @@ impl BodyEditor {
         let Some(source) = self.component_source(cx) else {
             return;
         };
-        let name = component.name.as_str();
-        self.imports
-            .add(source.import_for(component, &self.path), name);
+        let doc = self.rich.read(cx).state().doc.clone();
+        let name = self
+            .imports
+            .add_component(component, source, &self.path, &doc, &NativeIo);
+        let form = source.form();
+        let schema = self.host.components().get(&name).cloned();
+        let verbatim = schema
+            .as_ref()
+            .is_some_and(|schema| schema.verbatim_content);
         let content = if self.inserts_inline(cx) {
-            json!({"type": "mdxRawInline", "attrs": {"source": format!("<{name} />")}})
+            let markdown = schema.is_some_and(|schema| schema.has_default_slot == Some(true));
+            let tags = inline_tags(&name, form, verbatim || markdown);
+            let tag = |source: String| json!({"type": "mdxRawInline", "attrs": {"source": source}});
+            tags.into_iter().map(tag).collect()
         } else {
             let empty = |slot: Option<&str>| {
                 json!({
@@ -100,7 +118,7 @@ impl BodyEditor {
             };
             // Until its source has been read, assume it takes children. The
             // editor matches the sections to the component once it has.
-            let slots = match self.host.components().get(name) {
+            let slots = match &schema {
                 Some(schema) => {
                     let default = schema
                         .has_default_slot
@@ -111,11 +129,14 @@ impl BodyEditor {
                 }
                 None => vec![empty(None)],
             };
-            json!({
-                "type": "mdxComponent",
-                "attrs": {"name": name, "props": [], "propsSource": "", "raw": null},
-                "content": slots
-            })
+            let mut attrs = json!({"name": name, "props": [], "propsSource": "", "raw": null});
+            if form != TagForm::Jsx {
+                attrs["form"] = json!(form);
+            }
+            if verbatim {
+                attrs["content"] = json!("");
+            }
+            json!({"type": "mdxComponent", "attrs": attrs, "content": slots})
         };
         self.insert(content, window, cx);
     }
@@ -129,19 +150,20 @@ impl BodyEditor {
             let root = root.clone();
             async move { source.list_components(&root, &NativeIo).unwrap_or_default() }
         });
-        let nothing = format!(
-            "No components found in {}",
-            source.component_dirs(&root).join(", ")
-        );
+        let nothing = match source.form() {
+            TagForm::Jsx => "No components found in the site's components folder",
+            _ => "No shortcodes found in the site",
+        };
         let html = || SpotlightItem {
             id: "html".to_string(),
             label: "HTML".to_string(),
             description: "Custom HTML element".to_string(),
             target: None,
         };
+        let framework = self.site.read(cx).data.info.kind.framework();
         let this = cx.weak_entity();
         // It opens at once, with a spinner until the components are listed.
-        let palette = Palette::build("Search components…", nothing, vec![html()], {
+        let palette = Palette::build("Search components…", nothing.to_string(), vec![html()], {
             move |component: &Option<ComponentRef>, window, cx| {
                 this.update(cx, |this, cx| match component {
                     Some(component) => this.insert_component(component, window, cx),
@@ -160,14 +182,16 @@ impl BodyEditor {
         cx.spawn(async move |_, cx| {
             let components = listed.await;
             let items = components.into_iter().map(|component| {
-                let path = component
-                    .path
-                    .strip_prefix(&root)
-                    .unwrap_or(&component.path);
+                let path = component.path.strip_prefix(&root);
+                let path = path.unwrap_or(&component.path).trim_start_matches('/');
+                let description = match (path, framework) {
+                    ("", Some(framework)) => format!("Comes with {framework}"),
+                    (path, _) => path.to_string(),
+                };
                 SpotlightItem {
-                    id: component.path.clone(),
+                    id: format!("{}#{}", component.path, component.name),
                     label: component.name.clone(),
-                    description: path.trim_start_matches('/').to_string(),
+                    description,
                     target: Some(component),
                 }
             });
@@ -177,5 +201,43 @@ impl BodyEditor {
                 .ok();
         })
         .detach();
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{load_components, unknown_fields, SiteConfig};
+    use posto_backend::paths::PathExt as _;
+    use posto_core::project::astro::ASTRO_COMPONENT_BLOCKS;
+
+    #[test]
+    fn a_components_unread_props_are_explained() {
+        let dir = tempfile::tempdir().unwrap();
+        let write = |name: &str, script: &str| {
+            let source = format!("---\n{script}\n---\n<slot />");
+            std::fs::write(dir.path().join(name), source).unwrap();
+        };
+        write("Known.astro", "type Props = { title: string };");
+        write("Plain.astro", "");
+        write(
+            "Card.astro",
+            "import type { Size } from 'ui';\ntype Props = { size: Size };",
+        );
+        let imports = ["Known", "Plain", "Card", "Gone"]
+            .map(|name| format!("import {name} from './{name}.astro';"));
+        let components = load_components(
+            &ASTRO_COMPONENT_BLOCKS,
+            &dir.path().join("post.mdx").to_text(),
+            &imports,
+            &SiteConfig::default(),
+        );
+        let said = |name| unknown_fields(components.get(name));
+        assert_eq!([said("Known"), said("Plain")], [None, None]);
+        let card = said("Card").unwrap();
+        assert!(
+            card.contains("props of Card weren't found: Size."),
+            "{card}"
+        );
+        assert!(said("Gone").unwrap().starts_with("We're not sure"));
     }
 }

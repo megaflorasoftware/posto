@@ -1,10 +1,7 @@
 import { slug as githubSlug } from "github-slugger";
 
-export interface EntryIdSource {
-  derive(relPath: string, slug?: string | null): string;
-}
-
-/** Path-based IDs used by Astro's default glob loader. */
+/** The IDs image library entries have, from their paths as Astro's glob loader
+ * makes them. For other entries, ask Rust. */
 export function pathEntryId(relPath: string, slug?: string | null): string {
   if (slug) return slug;
   const withoutExt = relPath.replace(/\.[^./]+$/, "");
@@ -14,5 +11,3 @@ export function pathEntryId(relPath: string, slug?: string | null): string {
     .join("/")
     .replace(/\/index$/, "");
 }
-
-export const pathEntryIds: EntryIdSource = { derive: pathEntryId };

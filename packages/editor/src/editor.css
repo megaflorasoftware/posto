@@ -129,6 +129,11 @@
   gap: 0.75rem;
 }
 
+/* Only there to disable the fields together. */
+.form-fieldset {
+  display: contents;
+}
+
 /* Fields and body share one scroll surface. The body starts after the fields
    and is at least as tall as the pane below its header. */
 .form-body-section {
@@ -1239,7 +1244,7 @@ button.picker-card:focus-visible .picker-card-preview,
   color: inherit;
 }
 
-.schema-diagnostics-action {
+.site-notices-action {
   color: var(--mantine-color-yellow-7);
 }
 .image-library-import-dropzone {

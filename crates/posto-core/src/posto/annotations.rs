@@ -150,8 +150,7 @@ pub fn media_source_from_description(description: &str) -> Option<String> {
 }
 
 pub fn default_source_of(field: &Field) -> Option<FieldDefaultSource> {
-    let source = field.options.as_ref()?.get("defaultFrom")?;
-    serde_json::from_value(source.clone()).ok()
+    field.options.default_from.clone()
 }
 
 /// Whether Posto controls the field's value, so editors can't change it.

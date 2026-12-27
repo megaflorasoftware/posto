@@ -20,6 +20,14 @@ pub fn init(cx: &mut App) {
     cx.set_global(AppBackend(backend));
 }
 
+/// Keeps everything in a folder of a test's own.
+#[cfg(test)]
+pub fn init_in(root: &std::path::Path, cx: &mut App) {
+    cx.set_global(AppBackend(Backend::new(posto_backend::AppDirs::in_root(
+        root,
+    ))));
+}
+
 pub fn backend(cx: &App) -> Backend {
     cx.global::<AppBackend>().0.clone()
 }

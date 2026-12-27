@@ -1,9 +1,9 @@
 // @vitest-environment jsdom
 
 import { beforeAll, expect, test } from "vitest";
-import { importPublicMediaFile, invoke } from "../src/index";
+import { invoke } from "../src/index";
 import { installMockBackend } from "../src/mock";
-import { detectProject } from "@posto/core/project/detect";
+import type { LoadedProject } from "@posto/core/project/project";
 
 beforeAll(() => installMockBackend());
 
@@ -75,12 +75,13 @@ test("recursive listings skip hidden entries and generated directories", async (
 
 test("public media imports copy a file without a metadata sidecar", async () => {
   await expect(
-    importPublicMediaFile({
-      repositoryRoot: "/mock/site",
-      sourceFilePath: "/mock/uploads/brochure.pdf",
+    invoke("import_media", {
+      root: "/mock/site",
+      folder: "public",
       directory: "downloads",
+      sources: ["/mock/uploads/brochure.pdf"],
     }),
-  ).resolves.toBe("/mock/site/public/downloads/brochure.pdf");
+  ).resolves.toEqual(["/mock/site/public/downloads/brochure.pdf"]);
   await expect(
     invoke("list_dir_files", { dir: "/mock/site/public", extensions: ["pdf"] }),
   ).resolves.toContainEqual({
@@ -94,10 +95,10 @@ test("public media imports copy a file without a metadata sidecar", async () => 
 
 test("path existence matches native file and directory semantics", async () => {
   await expect(
-    invoke("path_exists", { path: "/mock/site/.pages.yml", kind: "file" }),
+    invoke("path_exists", { path: "/mock/site/.posto/index.json", kind: "file" }),
   ).resolves.toBe(true);
   await expect(
-    invoke("path_exists", { path: "/mock/site/.pages.yml", kind: "directory" }),
+    invoke("path_exists", { path: "/mock/site/.posto/index.json", kind: "directory" }),
   ).resolves.toBe(false);
   await expect(
     invoke("path_exists", { path: "/mock/site/.astro/collections", kind: "directory" }),
@@ -110,24 +111,20 @@ test("path existence matches native file and directory semantics", async () => {
   );
 
   const temporary = "/mock/site/empty-after-delete/temporary.md";
-  await invoke("create_text_file", { path: temporary, content: "temporary" });
-  await invoke("delete_file", { path: temporary });
+  await invoke("write_text_file", { path: temporary, content: "temporary" });
+  await invoke("delete_entry", { file: { path: temporary }, folder: null });
   await expect(invoke("path_exists", { path: temporary, kind: "file" })).resolves.toBe(false);
   await expect(
     invoke("path_exists", { path: "/mock/site/empty-after-delete", kind: "directory" }),
   ).resolves.toBe(true);
 });
 
-test("project detection runs through the installed browser backend", async () => {
-  const project = await detectProject("/mock/site", {
-    pathExists(path, kind) {
-      return invoke<boolean>("path_exists", { path, kind });
-    },
-    readTextFileOptional(path) {
-      return invoke<string | null>("read_text_file_optional", { path });
-    },
-  });
-  expect(project).toMatchObject({ type: "astro", hasPagesYml: true, hasPostoDir: true });
+test("the demo site has the schemas Rust recorded for it", async () => {
+  const loaded = await invoke<LoadedProject>("load_project", { root: "/mock/site" });
+  expect(loaded.project).toMatchObject({ type: "astro", hasPostoDir: true });
+  expect(loaded.error).toBeNull();
+  const blog = loaded.config.content.find((entry) => entry.name === "blog");
+  expect(blog).toMatchObject({ label: "Writing", order: 1, path: "src/blog" });
 });
 
 test("a stale remembered work directory never falls back to the repository root", async () => {

@@ -2,7 +2,7 @@
 
 use super::browser::{BrowserEvent, MediaBrowser, Place};
 use super::import::{import_images, ImportRequest};
-use super::index::{MediaFolder, MediaIndex};
+use super::index::MediaIndex;
 use super::manage::{
     choose_destination, confirm_delete, edit_item, move_media, new_folder, validate_items, Moving,
 };
@@ -14,14 +14,13 @@ use gpui_kit::component::button::{Button, ButtonVariants as _};
 use gpui_kit::component::{h_flex, v_flex, ActiveTheme as _, Disableable as _, Sizable as _};
 use gpui_kit::{prelude::*, *};
 use posto_backend::devserver::DevServerSession;
+use posto_core::project::layout::StaticFolder;
 use posto_core::MediaLibrary;
 use posto_engine::media::dropped_images::dropped_image_paths;
 use posto_engine::media::image_library_selection::selected_library_assets;
-use posto_engine::media::media_browser::{
-    asset_name, media_library_tabs, CardModes, MediaTab, PUBLIC_MEDIA_TAB, SOURCE_MEDIA_TAB,
-};
+use posto_engine::media::media_browser::{asset_name, media_tabs, CardModes, MediaTab};
 use posto_engine::media::media_manage::original_library_filename;
-use posto_engine::media::public_media_files::import_public_media;
+use posto_engine::media::public_media_files::{import_media_files, MediaFolder};
 use posto_engine::spotlight::SpotlightItem;
 use std::collections::{HashMap, HashSet};
 use std::rc::Rc;
@@ -76,24 +75,19 @@ impl MediaSidebar {
     }
 
     fn place(&self, tab: &str, cx: &App) -> Place {
-        match self.library(tab, cx) {
-            Some(library) => Place::library(library),
-            None if tab == SOURCE_MEDIA_TAB => Place::Folder(MediaFolder::Source),
-            None => Place::Folder(MediaFolder::Public),
+        if let Some(library) = self.library(tab, cx) {
+            return Place::library(library);
         }
+        let mut tabs = self.tabs(cx).into_iter();
+        let folder = tabs
+            .find(|known| known.value == tab)
+            .and_then(|tab| tab.folder);
+        Place::Folder(folder.unwrap_or(MediaFolder::Static(StaticFolder::default())))
     }
 
     /// The libraries and folders to choose between.
     pub fn tabs(&self, cx: &App) -> Vec<MediaTab> {
-        let config = self.context.config(cx);
-        let source = config
-            .media
-            .iter()
-            .any(|media| media.relative == Some(true) && media.input == "src");
-        media_library_tabs(
-            config.media_libraries.as_deref().unwrap_or_default(),
-            source,
-        )
+        media_tabs(&self.context.config(cx), None)
     }
 
     /// Every file of them all by its name, to search, and whether some are still
@@ -103,7 +97,7 @@ impl MediaSidebar {
         let index = self.context.index(cx);
         let mut items = Vec::new();
         let mut loading = false;
-        // Those of a library are in `src` as well.
+        // Those of a library are in a folder as well, and folders can overlap.
         let mut listed = HashSet::new();
         for tab in self.tabs(cx) {
             let mut add = |id: &str, name: String, path: &str, preview: Option<String>| {
@@ -136,10 +130,10 @@ impl MediaSidebar {
                     }
                 }
                 Place::Folder(folder) => {
-                    let folder = MediaIndex::folder(&index, folder, cx);
+                    let folder = MediaIndex::folder(&index, &folder, cx);
                     loading |= !folder.loaded;
                     for file in &folder.files {
-                        if !listed.contains(&file.path) {
+                        if listed.insert(file.path.clone()) {
                             let preview = Some(file.path.clone());
                             add(&file.path, file.name.clone(), &file.path, preview);
                         }
@@ -150,17 +144,17 @@ impl MediaSidebar {
         (items, loading)
     }
 
-    /// The tab shown: the first until one is chosen, and `public` when the
-    /// chosen one is gone.
+    /// The tab shown: the first until one is chosen, and the static files when
+    /// the chosen one is gone.
     fn selected(&self, tabs: &[MediaTab]) -> String {
-        match &self.tab {
-            None => tabs
-                .first()
-                .map_or(PUBLIC_MEDIA_TAB, |tab| tab.value.as_str())
-                .to_string(),
-            Some(tab) if tabs.iter().any(|known| known.value == *tab) => tab.clone(),
-            Some(_) => PUBLIC_MEDIA_TAB.to_string(),
-        }
+        let tab = match &self.tab {
+            None => tabs.first(),
+            Some(tab) => tabs
+                .iter()
+                .find(|known| known.value == *tab)
+                .or(tabs.last()),
+        };
+        tab.map(|tab| tab.value.clone()).unwrap_or_default()
     }
 
     fn browser(
@@ -177,7 +171,7 @@ impl MediaSidebar {
             return browser;
         }
         let place = self.place(tab, cx);
-        let editable = tab != SOURCE_MEDIA_TAB;
+        let editable = place.is_editable();
         let modes = CardModes {
             inline_selection: editable,
             can_edit: editable,
@@ -216,20 +210,16 @@ impl MediaSidebar {
                 confirm_delete(&self.context, place, deleting, |_, _| {}, window, cx);
             }
             BrowserEvent::Move(drag, destination) => {
-                let (folders, items): (Vec<_>, Vec<_>) = drag
-                    .selection
-                    .items
-                    .iter()
-                    .partition(|item| item.kind.is_none());
-                let ids = |items: Vec<&posto_engine::media::media_browser::MediaDragItem>| {
-                    items.into_iter().map(|item| item.id.clone()).collect()
-                };
-                let moving = Moving {
-                    items: ids(items),
-                    folders: ids(folders),
-                };
+                let moving = Moving::dragged(drag);
                 browser.update(cx, |browser, cx| browser.set_move_error(None, cx));
-                let moved = move_media(&self.context, &place, moving, destination.clone(), cx);
+                let moved = move_media(
+                    &self.context,
+                    &place,
+                    moving,
+                    destination.clone(),
+                    window,
+                    cx,
+                );
                 let browser = browser.downgrade();
                 window
                     .spawn(cx, async move |cx| {
@@ -237,7 +227,8 @@ impl MediaSidebar {
                         cx.update(|window, cx| {
                             browser
                                 .update(cx, |browser, cx| match moved {
-                                    Ok(()) => {
+                                    Ok(false) => {}
+                                    Ok(true) => {
                                         browser.clear_selection(cx);
                                         media_changed(window, cx);
                                     }
@@ -288,14 +279,15 @@ impl MediaSidebar {
                 window,
                 cx,
             ),
-            Place::Folder(_) => self.import_files(browser, images, folder, window, cx),
+            Place::Folder(into) => self.import_files(browser, into, images, folder, window, cx),
         }
     }
 
-    /// Copies files into a folder of `public`.
+    /// Copies files into a folder of `into`.
     fn import_files(
         &mut self,
         browser: &Entity<MediaBrowser>,
+        into: MediaFolder,
         paths: Vec<String>,
         folder: String,
         window: &mut Window,
@@ -310,7 +302,8 @@ impl MediaSidebar {
         let root = self.context.root(cx);
         let imported = run(cx, move |backend| {
             let mut count = 0;
-            let result = import_public_media(&backend, &root, &folder, &paths, &mut |_| count += 1);
+            let result =
+                import_media_files(&backend, &root, &into, &folder, &paths, &mut |_| count += 1);
             (count, result.err())
         });
         cx.spawn_in(window, async move |this, cx| {
@@ -342,11 +335,14 @@ impl MediaSidebar {
         cx: &mut Context<Self>,
     ) {
         let folder = browser.read(cx).directory().to_string();
+        let Place::Folder(into) = browser.read(cx).place.clone() else {
+            return;
+        };
         let browser = browser.clone();
         cx.spawn_in(window, async move |this, cx| {
             let paths = choose_files(true, cx).await;
             this.update_in(cx, |this, window, cx| {
-                this.import_files(&browser, paths, folder, window, cx)
+                this.import_files(&browser, into, paths, folder, window, cx)
             })
             .ok();
         })
@@ -381,11 +377,10 @@ impl MediaSidebar {
         cx: &mut Context<Self>,
     ) -> Option<impl IntoElement> {
         let place = browser.read(cx).place.clone();
-        let in_library = match place {
-            Place::Library { .. } => true,
-            Place::Folder(MediaFolder::Public) => false,
-            Place::Folder(MediaFolder::Source) => return None,
-        };
+        if !place.is_editable() {
+            return None;
+        }
+        let in_library = matches!(place, Place::Library { .. });
         let selecting = !browser.read(cx).selection().is_empty();
         let select_all = in_library.then(|| {
             let (any, all) = browser.update(cx, |browser, cx| browser.selectable(cx));

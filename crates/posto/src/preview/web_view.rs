@@ -99,6 +99,18 @@ impl WebPreview {
         cx.notify();
     }
 
+    /// Loads the page it's on again.
+    pub fn reload(&mut self, cx: &mut Context<Self>) {
+        #[cfg(target_os = "macos")]
+        let reloaded = self.page.reload();
+        #[cfg(not(target_os = "macos"))]
+        let reloaded = self.view.read(cx).raw().reload();
+        if let Err(error) = reloaded {
+            log::error!("could not reload the preview: {error}");
+        }
+        cx.notify();
+    }
+
     /// Hides the page while something else takes its place. On macOS a page
     /// that isn't drawn is hidden already.
     pub fn set_shown(&mut self, shown: bool, cx: &mut Context<Self>) {

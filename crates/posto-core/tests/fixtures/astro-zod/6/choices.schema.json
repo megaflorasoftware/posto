@@ -1,0 +1,171 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "type": "object",
+  "properties": {
+    "listed": {
+      "type": "string",
+      "enum": [
+        "a",
+        "b"
+      ]
+    },
+    "shared": {
+      "type": "string",
+      "enum": [
+        "s",
+        "m",
+        "l"
+      ]
+    },
+    "keys": {
+      "type": "string",
+      "enum": [
+        "news",
+        "notes"
+      ]
+    },
+    "mapped": {
+      "type": "string",
+      "enum": [
+        "red",
+        "blue"
+      ]
+    },
+    "spread": {
+      "type": "string",
+      "enum": [
+        "s",
+        "m",
+        "l",
+        "xl"
+      ]
+    },
+    "level": {
+      "type": "string",
+      "enum": [
+        "low",
+        "high"
+      ]
+    },
+    "rank": {
+      "type": "number",
+      "enum": [
+        1,
+        2,
+        3
+      ]
+    },
+    "record": {
+      "type": "string",
+      "enum": [
+        "up",
+        "down"
+      ]
+    },
+    "only": {
+      "type": "string",
+      "const": "x"
+    },
+    "yes": {
+      "type": "boolean",
+      "const": true
+    },
+    "one": {
+      "type": "number",
+      "const": 1
+    },
+    "literals": {
+      "anyOf": [
+        {
+          "type": "string",
+          "const": "a"
+        },
+        {
+          "type": "number",
+          "const": 2
+        },
+        {
+          "type": "boolean",
+          "const": false
+        }
+      ]
+    },
+    "enums": {
+      "anyOf": [
+        {
+          "type": "string",
+          "enum": [
+            "a",
+            "b"
+          ]
+        },
+        {
+          "type": "string",
+          "enum": [
+            "b",
+            "c"
+          ]
+        }
+      ]
+    },
+    "fewer": {
+      "type": "string",
+      "enum": [
+        "a",
+        "c"
+      ]
+    },
+    "some": {
+      "type": "string",
+      "enum": [
+        "a",
+        "c"
+      ]
+    },
+    "names": {
+      "type": "string",
+      "enum": [
+        "first",
+        "last"
+      ]
+    },
+    "initial": {
+      "default": "m",
+      "type": "string",
+      "enum": [
+        "s",
+        "m",
+        "l"
+      ]
+    },
+    "fromEnum": {
+      "default": "high",
+      "type": "string",
+      "enum": [
+        "low",
+        "high"
+      ]
+    },
+    "$schema": {
+      "type": "string"
+    }
+  },
+  "required": [
+    "listed",
+    "shared",
+    "keys",
+    "mapped",
+    "spread",
+    "level",
+    "rank",
+    "record",
+    "only",
+    "yes",
+    "one",
+    "literals",
+    "enums",
+    "fewer",
+    "some",
+    "names"
+  ]
+}

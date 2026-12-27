@@ -14,7 +14,7 @@ import {
   Title,
   UnstyledButton,
 } from "@mantine/core";
-import { assetUrl } from "@posto/ipc";
+import { assetUrl, invoke } from "@posto/ipc";
 import type { CloneProgress, DeviceAuthorization, GitHubRepo, GitHubUser } from "@posto/ipc";
 import {
   Check,
@@ -29,13 +29,8 @@ import {
   Search,
   Smartphone,
 } from "lucide-react";
-import { useMemo, useState } from "react";
+import { useEffect, useMemo, useState } from "react";
 import RepoHome from "./RepoHome";
-
-// A downloaded site's favicon usually lives at one of these `public/` paths;
-// the first that loads wins, otherwise the row falls back to the lock/folder
-// icon. SVG comes first because it is the Astro default.
-const FAVICON_CANDIDATES = ["favicon.svg", "favicon.ico", "favicon.png"];
 
 type Stage =
   | "loading"
@@ -166,29 +161,33 @@ function Authorizing({ device, onOpenVerification }: Pick<Props, "device" | "onO
   );
 }
 
-// Shows the downloaded site's favicon when one is present, cascading through
-// the candidate paths on load errors. Repos without a local checkout (or with
-// no favicon) render the original private/public icon instead.
+// Shows the downloaded site's favicon when one is present. Repos without a local
+// checkout (or with no favicon) render the original private/public icon instead.
 function RepoRowIcon({ root, isPrivate }: { root: string | undefined; isPrivate: boolean }) {
-  const [candidate, setCandidate] = useState(0);
+  const [src, setSrc] = useState<string | null>(null);
 
-  const fallbackIcon = (
-    <ThemeIcon variant="light" color={isPrivate ? undefined : "gray"} radius="sm">
-      {isPrivate ? <LockKeyhole size={17} /> : <FolderGit2 size={17} />}
-    </ThemeIcon>
-  );
+  useEffect(() => {
+    let active = true;
+    setSrc(null);
+    if (!root) return;
+    void invoke<string | null>("favicon", { root })
+      .catch(() => null)
+      .then((path) => {
+        if (active && path) setSrc(assetUrl(path));
+      });
+    return () => {
+      active = false;
+    };
+  }, [root]);
 
-  if (!root || candidate >= FAVICON_CANDIDATES.length) return fallbackIcon;
-  const src = assetUrl(`${root}/public/${FAVICON_CANDIDATES[candidate]}`);
-  if (!src) return fallbackIcon;
-  return (
-    <img
-      className="repo-favicon"
-      src={src}
-      alt=""
-      onError={() => setCandidate((index) => index + 1)}
-    />
-  );
+  if (!src) {
+    return (
+      <ThemeIcon variant="light" color={isPrivate ? undefined : "gray"} radius="sm">
+        {isPrivate ? <LockKeyhole size={17} /> : <FolderGit2 size={17} />}
+      </ThemeIcon>
+    );
+  }
+  return <img className="repo-favicon" src={src} alt="" onError={() => setSrc(null)} />;
 }
 
 function RepoPicker({ repos, downloaded, roots, error, onChooseRepo, onRetryRepos }: Props) {

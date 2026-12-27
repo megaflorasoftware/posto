@@ -10,10 +10,9 @@ Posto edits static, Markdown-based websites directly in their Git repositories. 
 Posto can open any Git repository that contains editable content files. The site's schema determines how much structure Posto can add to the editing experience:
 
 - **Astro sites** get the deepest support. Posto generates typed editing forms from the site's [content collections](https://docs.astro.build/en/guides/content-collections/), inserts the site's own components into MDX, and manages image collections as [media libraries](/frameworks/astro/media-libraries/). See [Getting started with Astro](/frameworks/astro/getting-started/).
-- **Other static-site frameworks** — including Hugo, Jekyll, and Eleventy — can get typed forms from a [Pages CMS](https://pagescms.org) `.pages.yml` file. See [Getting started with Pages CMS](/frameworks/pages-cms/getting-started/).
-- **Repositories without a supported schema** still open. Markdown files get a rich-text body editor and controls inferred from their frontmatter; other file types open as raw text.
-
-Astro and Pages CMS configuration can work together. An Astro site can use `.pages.yml` for editor details that Zod schemas do not express, such as field labels, media directories, and labels for dropdown options. Where both describe the same content, `.pages.yml` takes precedence and Astro fills the gaps.
+- **[Hugo](/frameworks/hugo/), [Eleventy](/frameworks/eleventy/), [Jekyll](/frameworks/jekyll/), and [Zola](/frameworks/zola/) sites** have collections worked out from their folders, data files, and config, with fields from what their entries use.
+- **[Next.js, Nuxt, SvelteKit, and other apps](/frameworks/app-frameworks/)** are recognized, so their preview and static files work. Their content needs a description in `.posto/` for typed forms.
+- **Other sites** still open. Markdown files get a rich-text body editor and controls inferred from their frontmatter; other file types open as raw text.
 
 If a repository contains several sites, Posto asks which project directory to open. Editing, preview setup, and publishing then stay scoped to that project.
 
@@ -26,5 +25,5 @@ If a repository contains several sites, Posto asks which project directory to op
 
 - Follow the [installation guide](/install/) to get Posto for macOS, Windows, or Linux.
 - New to Posto? Start with [Opening your first site](/getting-started/).
-- Setting up a site to edit with Posto? See [Getting started with Astro](/frameworks/astro/getting-started/) or [Getting started with Pages CMS](/frameworks/pages-cms/getting-started/).
+- Setting up a site to edit with Posto? See [Getting started with Astro](/frameworks/astro/getting-started/).
 - The source is on [GitHub](https://github.com/megaflorasoftware/posto).

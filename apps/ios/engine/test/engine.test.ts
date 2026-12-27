@@ -1,6 +1,8 @@
 // End-to-end engine flows against the in-memory demo backend: the same
 // methods Swift calls, with the same JSON envelopes.
 import { beforeAll, describe, expect, it, vi } from "vitest";
+import type { Collection, Field, MediaEntry } from "@posto/core/site/config";
+import { changeDemoProject, defineDemoComponent } from "../../../../packages/ipc/src/mockProject";
 import { scanBodyEmbeds } from "../src/bodyEmbeds";
 
 const scope = globalThis as unknown as Record<string, unknown>;
@@ -16,6 +18,43 @@ async function settledPath(): Promise<string> {
   await new Promise((resolve) => setTimeout(resolve, 0));
   await call("doc.flush");
   return (await call<{ path: string }>("doc.view")).path;
+}
+
+/** Adds to what Rust would say of the demo site: collections (or more fields
+ * for one that's there), and media folders. */
+function defineInDemo(content: Collection[], media: MediaEntry[] = []) {
+  changeDemoProject((project) => {
+    const { config } = project;
+    for (const entry of content) {
+      const known = config.content.find((candidate) => candidate.name === entry.name);
+      if (known) known.fields.push(...entry.fields);
+      else config.content.push(entry);
+    }
+    config.media.push(...media);
+    return project;
+  });
+}
+
+function forgetInDemo(collection: string) {
+  changeDemoProject((project) => ({
+    ...project,
+    config: {
+      ...project.config,
+      content: project.config.content.filter((entry) => entry.name !== collection),
+    },
+  }));
+}
+
+function teamCollection(fields: Field[]): Collection {
+  const path = "src/data/team.json";
+  return {
+    name: "team",
+    label: "Team",
+    type: "collection",
+    path: "src/data",
+    dataFile: { format: "json", path },
+    fields,
+  };
 }
 
 async function call<T>(method: string, args: Record<string, unknown> = {}): Promise<T> {
@@ -325,6 +364,30 @@ describe("repository session", () => {
     expect(preview.path).toMatch(/public\/images\/photo\.jpg$/);
   });
 
+  it("previews an image that is named as it is beside the page", async () => {
+    const view = await call<{ tree: TreeNode[] }>("repo.view");
+    const file = allFiles(view.tree).find((candidate) => candidate.name.endsWith(".md"))!;
+    await call("doc.open", { key: file.key });
+    const folder = file.key.slice(0, file.key.lastIndexOf("/"));
+    const image = `${folder}/beside.png`;
+    await call("backend.invoke", {
+      command: "write_text_file",
+      args: { path: image, content: "" },
+    });
+    for (const value of ["beside.png", "./beside.png"]) {
+      const preview = await call<{ path: string | null }>("doc.imagePreview", {
+        path: ["cover"],
+        value,
+      });
+      expect(preview.path).toBe(image);
+    }
+    const outside = await call<{ path: string | null }>("doc.imagePreview", {
+      path: ["cover"],
+      value: "../../../../../beside.png",
+    });
+    expect(outside.path ?? "/mock/site/").toMatch(/^\/mock\/site\//);
+  });
+
   it("gives a component's image-library props the library picker", async () => {
     const view = await call<{ tree: TreeNode[] }>("repo.view");
     const file = allFiles(view.tree).find((candidate) =>
@@ -335,18 +398,18 @@ describe("repository session", () => {
       command: "write_text_file",
       args: {
         path: "/mock/site/src/components/Pictured.astro",
-        content: [
-          "---",
-          "import type { CollectionEntry } from 'astro:content';",
-          "export interface Props {",
-          "  media: CollectionEntry<'media'>['id'];",
-          "  caption?: string;",
-          "}",
-          "---",
-          "<figure />",
-        ].join("\n"),
+        content: "<slot />",
       },
     });
+    defineDemoComponent("/mock/site/src/components/Pictured.astro", [
+      {
+        name: "media",
+        type: "reference",
+        required: true,
+        options: { collection: "media", idScheme: "framework" },
+      },
+      { name: "caption", type: "string" },
+    ]);
     const form = await call<{
       fields: Array<{ name: string; type: string; imageLibrary: string | null }>;
     }>("components.open", { name: "Pictured", path: "/mock/site/src/components/Pictured.astro" });
@@ -369,31 +432,29 @@ describe("repository session", () => {
       /^mdx[ -]demo\.mdx$/i.test(candidate.name),
     )!;
     await call("doc.open", { key: file.key });
-    // A src whose type has no control (the site's ResponsiveVideo src).
-    await call("backend.invoke", {
-      command: "write_text_file",
-      args: {
-        path: "/mock/site/src/components/Video.astro",
-        content: "---\nexport type VideoPath = `/src/media/videos/${string}.mp4`;\n---\n<video />",
-      },
-    });
     await call("backend.invoke", {
       command: "write_text_file",
       args: {
         path: "/mock/site/src/components/Timeline.astro",
-        content: [
-          "---",
-          "interface VideoPath { url: string; poster: Poster }",
-          "export type Props = {",
-          "  name: string;",
-          "  roles: { title: string }[];",
-          "  src?: VideoPath;",
-          "};",
-          "---",
-          "<li />",
-        ].join("\n"),
+        content: "<slot />",
       },
     });
+    defineDemoComponent("/mock/site/src/components/Timeline.astro", [
+      { name: "name", type: "string", required: true },
+      {
+        name: "roles",
+        type: "object",
+        list: true,
+        required: true,
+        fields: [{ name: "title", type: "string", required: true }],
+      },
+      // A src whose type has no control (the site's ResponsiveVideo src).
+      {
+        name: "src",
+        type: "text",
+        options: { mdxRawType: "VideoPath", mdxDeclaredType: "VideoPath" },
+      },
+    ]);
     // Inserting it once adds the import the props schema is found through.
     await call("components.open", {
       name: "Timeline",
@@ -552,9 +613,10 @@ describe("repository session", () => {
       command: "write_text_file",
       args: {
         path,
-        content: "---\nexport interface Props {\n  tone?: string;\n}\n---\n<span><slot /></span>\n",
+        content: "<slot />",
       },
     });
+    defineDemoComponent(path, [{ name: "tone", type: "string" }]);
     type Done = { snippet: string; range: null };
     await call("components.open", { name: "Badge", path });
     expect(await call<Done>("components.finish", { inline: true })).toEqual({
@@ -601,6 +663,55 @@ describe("repository session", () => {
     expect(result.view.form.fields.find((field) => field.name === "slug")?.template).toMatchObject({
       controlled: true,
     });
+  });
+
+  it("tells everyone about mistakes in the settings, and developers the rest", async () => {
+    const notice = { feature: "posto-config", collection: "blog", code: "bad-path" };
+    changeDemoProject((project) => ({
+      ...project,
+      notices: [
+        { ...notice, message: "path is wrong", technical: false },
+        { ...notice, message: "not an image library", technical: true },
+      ],
+    }));
+    const shown = async (enabled: boolean) => {
+      await call("repo.setDeveloperMode", { enabled });
+      await call("repo.refresh");
+      const view = await call<{ notices: Array<{ message: string }> }>("repo.view");
+      return view.notices.map(({ message }) => message);
+    };
+    expect(await shown(false)).toEqual(["path is wrong"]);
+    expect(await shown(true)).toEqual(["path is wrong", "not an image library"]);
+  });
+
+  it("shows why settings with a mistake in them aren't saved, and leaves them", async () => {
+    const index = "/mock/site/.posto/index.json";
+    const settings = "/mock/site/.posto/collections/blog.json";
+    const write = (path: string, content: string) =>
+      call("backend.invoke", { command: "write_text_file", args: { path, content } });
+    const read = (path: string) =>
+      call<string | null>("backend.invoke", { command: "read_text_file_optional", args: { path } });
+    const before: Record<string, string> = {
+      [index]: (await read(index)) ?? "{}",
+      [settings]: (await read(settings)) ?? "{}",
+    };
+    const broken = '{ "project": "astro", }';
+    for (const path of [index, settings]) await write(path, broken);
+    await expect(call("collections.saveOrder", { order: ["blog"] })).rejects.toThrow(/a mistake/);
+    await expect(
+      call("collections.save", {
+        name: "blog",
+        displayName: "Blog",
+        entryName: "",
+        sortBy: null,
+        sortDirection: "desc",
+        pinned: [],
+      }),
+    ).rejects.toThrow(/a mistake/);
+    for (const path of [index, settings]) {
+      expect(await read(path)).toBe(broken);
+      await write(path, before[path]);
+    }
   });
 
   it("creates a new entry in a collection and opens it", async () => {
@@ -693,6 +804,22 @@ describe("repository home", () => {
     await expect(call("repo.deleteFile", { key: doomed.key })).rejects.toThrow(/no longer exists/);
   });
 
+  it("closes a file that goes with the folder of a deleted entry", async () => {
+    // The demo lists no files of nested folders, so one beside it stands for
+    // the entry.
+    const folder = "/mock/site/src/blog/trip";
+    const entry = "/mock/site/src/blog/trip.md";
+    const open = `${folder}/index.fr.md`;
+    await writeFile(entry, "---\ntitle: Trip\n---\n");
+    await writeFile(open, "---\ntitle: Voyage\n---\n");
+    await call("repo.refresh");
+    await call("doc.open", { key: open });
+    const after = await call<HomeView>("repo.deleteFile", { key: entry, folder });
+    expect(after.documentKey).toBeNull();
+    expect(allFiles(after.tree).map((file) => file.key)).not.toContain(entry);
+    await call("backend.invoke", { command: "delete_entry", args: { file: { path: open } } });
+  });
+
   it("deletes the open file, closing it without its pending save", async () => {
     await writeFile("/mock/site/src/blog/open-doomed.md", "---\ntitle: Open doomed\n---\n\nBye.\n");
     const view = await call<HomeView>("repo.refresh");
@@ -710,13 +837,7 @@ describe("repository home", () => {
   });
 
   it("deletes data-document entries, reloading an open sibling", async () => {
-    const configPath = "/mock/site/src/content.config.ts";
-    const schemaPath = "/mock/site/.astro/collections/team.schema.json";
     const dataPath = "/mock/site/src/data/team.json";
-    const originalConfig = await call<string>("backend.invoke", {
-      command: "read_text_file",
-      args: { path: configPath },
-    });
     const readData = async () =>
       JSON.parse(
         await call<string>("backend.invoke", {
@@ -725,33 +846,7 @@ describe("repository home", () => {
         }),
       ) as Record<string, { name: string }>;
     try {
-      await writeFile(
-        configPath,
-        originalConfig.replace(
-          "export const collections = { posts, media };",
-          [
-            "const team = defineCollection({",
-            '  loader: file("src/data/team.json"),',
-            "  schema: z.object({ name: z.string() }),",
-            "});",
-            "",
-            "export const collections = { posts, media, team };",
-          ].join("\n"),
-        ),
-      );
-      await writeFile(
-        schemaPath,
-        JSON.stringify({
-          $ref: "#/definitions/team",
-          definitions: {
-            team: {
-              type: "object",
-              properties: { name: { type: "string" } },
-              required: ["name"],
-            },
-          },
-        }),
-      );
+      defineInDemo([teamCollection([{ name: "name", type: "string", required: true }])]);
       await writeFile(dataPath, JSON.stringify({ ada: { name: "Ada" }, bob: { name: "Bob" } }));
       const view = await call<HomeView>("repo.refresh");
       const team = view.tree.find((node) => node.label === "Team")!;
@@ -776,9 +871,129 @@ describe("repository home", () => {
       expect(afterAda.documentKey).toBeNull();
       expect(await readData()).toEqual({});
     } finally {
-      await writeFile(configPath, originalConfig);
-      await call("backend.invoke", { command: "delete_file", args: { path: schemaPath } });
-      await call("backend.invoke", { command: "delete_file", args: { path: dataPath } });
+      forgetInDemo("team");
+      await call("backend.invoke", { command: "delete_entry", args: { file: { path: dataPath } } });
+      await call("repo.refresh");
+    }
+  });
+
+  it("keeps to the open entry when another goes, and says when it's gone itself", async () => {
+    const dataPath = "/mock/site/src/data/team.json";
+    const person = (id: string) => ({ id, name: id.toUpperCase() });
+    type View = {
+      key: string;
+      session: number;
+      form: { readOnly: string | null; values: Record<string, unknown> };
+    };
+    const list = async () => {
+      const view = await call<HomeView>("repo.refresh");
+      return allFiles(view.tree).filter(({ key }) => key.startsWith(`${dataPath}#`));
+    };
+    const read = async () =>
+      JSON.parse(
+        await call<string>("backend.invoke", {
+          command: "read_text_file",
+          args: { path: dataPath },
+        }),
+      ) as unknown;
+    try {
+      defineInDemo([teamCollection([{ name: "name", type: "string" }])]);
+      await writeFile(dataPath, JSON.stringify(["ada", "bob", "cy"].map(person)));
+      const rows = await list();
+      const bob = await call<View>("doc.open", { key: rows[1].key });
+      await call("repo.deleteFile", { key: rows[0].key, folder: null });
+      const moved = await call<View>("doc.view");
+      expect(moved.form.values.name).toBe("BOB");
+      expect(moved.key).toBe(rows[0].key);
+      await call("form.edit", { session: bob.session, path: ["name"], value: "Bobby" });
+      await call("doc.flush");
+      expect(await read()).toEqual([{ id: "bob", name: "Bobby" }, person("cy")]);
+
+      // Listed before it went, it can't be deleted twice.
+      await writeFile(dataPath, JSON.stringify([person("cy")]));
+      await expect(call("repo.deleteFile", { key: rows[0].key, folder: null })).rejects.toThrow(
+        /no longer/,
+      );
+      expect(await read()).toEqual([person("cy")]);
+    } finally {
+      await call("doc.close");
+      forgetInDemo("team");
+      await call("backend.invoke", { command: "delete_entry", args: { file: { path: dataPath } } });
+      await call("repo.refresh");
+    }
+  });
+
+  it("adds an entry to a data file and opens it", async () => {
+    const dataPath = "/mock/site/src/data/team.json";
+    try {
+      defineInDemo([teamCollection([{ name: "name", type: "string", required: true }])]);
+      await writeFile(dataPath, JSON.stringify({ ada: { id: "ada", name: "Ada" } }));
+      await call("repo.refresh");
+      const made = await call<{ isData: boolean; name: string }>("repo.createFile", {
+        groupPath: dataPath,
+        dataCollection: "team",
+      });
+      expect(made).toMatchObject({ isData: true, name: "untitled" });
+    } finally {
+      await call("doc.close");
+      forgetInDemo("team");
+      await call("backend.invoke", {
+        command: "delete_entry",
+        args: { file: { path: dataPath } },
+      });
+      await call("repo.refresh");
+    }
+  });
+
+  it("shows what a file inherits without writing it", async () => {
+    const path = "/mock/site/src/inherits/a.md";
+    const given = (value: unknown) => ({
+      ...(typeof value === "object" ? {} : { buildDefault: value }),
+      inherited: { value, source: "src/inherits/inherits.json" },
+    });
+    defineInDemo([
+      {
+        name: "inherits",
+        type: "collection",
+        path: "src/inherits",
+        fields: [
+          { name: "title", type: "string" },
+          { name: "layout", type: "string", options: given("post") },
+          { name: "kind", type: "select", options: { values: ["a", "b"], ...given("b") } },
+          { name: "tags", type: "string", list: true, options: given(["x", "y"]) },
+          { name: "odd", type: "unsupported" },
+        ],
+      },
+    ]);
+    const content = "---\ntitle: A\nodd: [[1], [2]]\n---\n\nText\n";
+    await writeFile(path, content);
+    try {
+      await call("repo.refresh");
+      const view = await call<{
+        form: {
+          fields: Array<{ name: string; placeholder: string | null; locked: boolean }>;
+          values: Record<string, unknown>;
+          inherited: Record<string, string>;
+        };
+      }>("doc.open", { key: path });
+      const { fields, values, inherited } = view.form;
+      expect(inherited).toEqual({
+        layout: "From src/inherits/inherits.json",
+        kind: "From src/inherits/inherits.json",
+        tags: "From src/inherits/inherits.json: x, y",
+      });
+      expect(fields.find(({ name }) => name === "layout")?.placeholder).toBe("post");
+      expect(fields.find(({ name }) => name === "odd")?.locked).toBe(true);
+      expect(values).toEqual({ title: "A", kind: "b", odd: "- - 1\n- - 2" });
+      await call("form.edit", { path: ["title"], value: "B" });
+      await call("doc.flush");
+      expect(await call("backend.invoke", { command: "read_text_file", args: { path } })).toBe(
+        content.replace("title: A", 'title: "B"'),
+      );
+    } finally {
+      await call("doc.close");
+      forgetInDemo("inherits");
+      await call("backend.invoke", { command: "delete_entry", args: { file: { path } } });
       await call("repo.refresh");
     }
   });
@@ -862,6 +1077,7 @@ describe("body embeds", () => {
   });
 
   it("treats capitalized tags as HTML outside MDX", () => {
+    expect(scanBodyEmbeds("{{<note>}}a{{</note>}}", false)).toEqual([]);
     const embeds = scanBodyEmbeds("A <Kbd>x</Kbd> chip and an\nimport line.", false);
     expect(embeds.map((embed) => [embed.kind, embed.label])).toEqual([["html", "Kbd"]]);
   });
@@ -952,6 +1168,135 @@ describe("media", () => {
       directory: "portraits",
     });
     expect(listing.items.map((item) => item.entryId)).toContain("portraits/person");
+  });
+
+  it("has a tab for every static folder", async () => {
+    const add = (staticFolders: Array<{ path: string; label: string }>) =>
+      changeDemoProject((project) => ({ ...project, staticFolders }));
+    const repo = {
+      owner: "example-org",
+      name: "posto",
+      cloneUrl: "https://github.com/example-org/posto.git",
+      defaultBranch: "main",
+    };
+    const reopen = () => call("repo.open", { repoRoot: "/mock/site", repo, developerMode: true });
+    const first = { path: "public", label: "public" };
+    add([first, { path: "media", label: "media" }]);
+    await reopen();
+    const tabs = await call<Array<{ id: string; label: string; kind: string }>>("media.tabs");
+    const served = tabs.filter((tab) => tab.kind === "public");
+    expect(served.map((tab) => tab.label)).toEqual(["public", "media"]);
+    const [, { id: tab }] = served;
+    const portraits = { tab, directory: "portraits" };
+    const imported = await call<string[]>("media.importPublic", {
+      ...portraits,
+      sources: ["/tmp/new.png"],
+    });
+    expect(imported).toEqual(["/mock/site/media/portraits/new.png"]);
+    await call("media.deleteItems", { tab, ids: imported, folders: [] });
+    add([first]);
+    await reopen();
+  });
+
+  it("has the open document follow a media folder that moves", async () => {
+    const backend = <T>(command: string, args: Record<string, unknown>) =>
+      call<T>("backend.invoke", { command, args });
+    const read = (path: string) => backend<string | null>("read_text_file_optional", { path });
+    const page = "/mock/site/public/trips/page.md";
+    await backend("write_text_file", { path: page, content: "---\ntitle: A\n---\nOne.\n" });
+    await backend("write_text_file", { path: "/mock/site/public/trips/a.png", content: "x" });
+    await call("doc.open", { key: page });
+    await call("media.moveItems", {
+      tab: "__posto_public__",
+      ids: [],
+      folders: ["/mock/site/public/trips"],
+      destination: "images",
+    });
+    await call("doc.setBody", { text: "Two.\n" });
+    await call("doc.flush");
+    expect(await read(page)).toBeNull();
+    const moved = "/mock/site/public/images/trips";
+    expect(await read(`${moved}/page.md`)).toContain("Two.");
+
+    // Deleting the folder says that the page goes too, and closes it.
+    const tab = "__posto_public__";
+    const remove = (agreed: string[]) =>
+      call<{ files: string[]; message: string } | null>("media.deleteItems", {
+        tab,
+        ids: [],
+        folders: [moved],
+        agreed,
+      });
+    const question = await remove([]);
+    expect(question?.message).toContain("page.md");
+    expect(await read(`${moved}/page.md`)).toContain("Two.");
+    expect(await remove(question!.files)).toBeNull();
+    expect(await read(`${moved}/page.md`)).toBeNull();
+    expect((await call<{ documentKey: string | null }>("repo.view")).documentKey).toBeNull();
+  });
+
+  it("shows new addresses in the open document, so an edit keeps them", async () => {
+    const backend = <T>(command: string, args: Record<string, unknown>) =>
+      call<T>("backend.invoke", { command, args });
+    // In no collection, whose template would name it after its title.
+    const page = "/mock/site/drafts/page.md";
+    const content = "---\ntitle: A\n---\n![](/images/photo.jpg)\n\nOne.\n";
+    await backend("write_text_file", { path: page, content });
+    await call("doc.open", { key: page });
+    // An edit that isn't saved yet.
+    await call("doc.setBody", { text: "![](/images/photo.jpg)\n\nTwo.\n" });
+    const [tab, folder] = ["__posto_public__", "/mock/site/public/images"];
+    const rename = (from: string, filename: string) =>
+      call("media.renamePublic", { tab, path: `${folder}/${from}`, filename });
+    await rename("photo.jpg", "other.jpg");
+    const { body } = await call<{ body: { text: string } }>("doc.view");
+    expect(body.text).toBe("![](/images/other.jpg)\n\nTwo.\n");
+    await call("doc.setBody", { text: body.text.replace("Two.", "Three.") });
+    await call("doc.flush");
+    const saved = await backend<string>("read_text_file", { path: page });
+    expect(saved).toBe(content.replace("photo", "other").replace("One.", "Three."));
+    await call("doc.close");
+    await rename("other.jpg", "photo.jpg");
+  });
+
+  it("renames and moves media with what mentions it", async () => {
+    const read = (path: string) =>
+      call<string>("backend.invoke", { command: "read_text_file", args: { path } });
+    const post = "/mock/site/src/pages/about.mdx";
+    const original = await read(post);
+    const before = `${original}\n![A photo](/images/photo.jpg)\n`;
+    const write = (content: string) =>
+      call("backend.invoke", { command: "write_text_file", args: { path: post, content } });
+    await write(before);
+    const tab = "__posto_public__";
+    const folder = "/mock/site/public/images";
+    const rename = (from: string, filename: string) =>
+      call("media.renamePublic", { tab, path: `${folder}/${from}`, filename });
+    const move = (from: string, ids: string[], destination: string) =>
+      call("media.moveItems", { tab: from, ids, folders: [], destination });
+
+    expect(await rename("photo.jpg", "renamed.jpg")).toBeNull();
+    expect(await read(post)).toBe(before.replaceAll("images/photo.jpg", "images/renamed.jpg"));
+    expect(await move(tab, [`${folder}/renamed.jpg`], "images/nested")).toBeNull();
+    expect(await read(post)).toContain("/images/nested/renamed.jpg");
+    await move(tab, [`${folder}/nested/renamed.jpg`], "images");
+    await rename("renamed.jpg", "photo.jpg");
+    expect(await read(post)).toBe(before);
+    await write(original);
+
+    const library = "/mock/site/media";
+    await call("media.list", { tab: "media", directory: "portraits" });
+    await call("media.openAsset", { tab: "media", id: `${library}/portraits/person.yaml` });
+    expect(await call("media.saveAsset", { filename: "someone.jpg" })).toBeNull();
+    expect(await read(`${library}/portraits/someone.yaml`)).toContain("./someone.jpg");
+    expect(await read("/mock/site/posts/first.md")).toContain("hero: portraits/someone\n");
+    expect(await move("media", [`${library}/portraits/someone.yaml`], "")).toBeNull();
+    expect(await read("/mock/site/posts/first.md")).toContain("hero: someone\n");
+    await move("media", [`${library}/someone.yaml`], "portraits");
+    await call("media.list", { tab: "media", directory: "portraits" });
+    await call("media.openAsset", { tab: "media", id: `${library}/portraits/someone.yaml` });
+    await call("media.saveAsset", { filename: "person.jpg" });
+    expect(await read("/mock/site/posts/first.md")).toContain("hero: portraits/person\n");
   });
 });
 
@@ -1103,79 +1448,56 @@ describe("form fields", () => {
     call<string>("backend.invoke", { command: "read_text_file", args: { path } });
 
   beforeAll(async () => {
-    const pages = await read("/mock/site/.pages.yml");
-    await write(
-      "/mock/site/.pages.yml",
-      pages
-        .replace(
-          "media: public/images",
-          [
-            "media:",
-            "  - { name: images, input: public/images, output: /images }",
-            "  - { name: people, input: 'public/people/{fields.slug}', output: '/people/{fields.slug}' }",
-          ].join("\n"),
-        )
-        .replace(
-          "      - { name: body, label: Body, type: rich-text }",
-          [
-            "      - { name: author, label: Author, type: reference, options: { collection: authors } }",
-            "      - { name: body, label: Body, type: rich-text }",
-          ].join("\n"),
-        ) +
-        [
-          "  - name: authors",
-          "    label: Authors",
-          "    type: collection",
-          "    path: src/authors",
-          "    fields:",
-          "      - { name: name, label: Name, type: string, required: true }",
-          "      - { name: slug, label: Slug, type: string }",
-          "      - { name: photo, label: Photo, type: image, options: { media: people } }",
-          "      - { name: mentor, label: Mentor, type: reference, options: { collection: blog } }",
-          "",
-        ].join("\n"),
-    );
-    const astro = await read("/mock/site/src/content.config.ts");
-    await write(
-      "/mock/site/src/content.config.ts",
-      astro
-        .replace(
-          'import { glob } from "astro/loaders";',
-          'import { file, glob } from "astro/loaders";',
-        )
-        .replace(
-          "export const collections = { posts, media };",
-          [
-            "const team = defineCollection({",
-            '  loader: file("src/data/team.json"),',
-            "  schema: z.object({ name: z.string(), role: z.string() }),",
-            "});",
-            "",
-            "export const collections = { posts, media, team };",
-          ].join("\n"),
-        ),
-    );
-    await write(
-      "/mock/site/.astro/collections/team.schema.json",
-      JSON.stringify({
-        type: "object",
-        properties: { id: { type: "string" }, name: { type: "string" }, role: { type: "string" } },
-        required: ["id", "name", "role"],
-      }),
+    defineInDemo(
+      [
+        {
+          name: "blog",
+          type: "collection",
+          path: "src/blog",
+          fields: [{ name: "author", type: "reference", options: { collection: "authors" } }],
+        },
+        {
+          name: "authors",
+          label: "Authors",
+          type: "collection",
+          path: "src/authors",
+          fields: [
+            { name: "name", label: "Name", type: "string", required: true },
+            { name: "slug", label: "Slug", type: "string" },
+            { name: "photo", label: "Photo", type: "image", options: { media: "people" } },
+            { name: "mentor", type: "reference", options: { collection: "blog" } },
+          ],
+        },
+        teamCollection([
+          { name: "name", type: "string", required: true },
+          { name: "role", type: "string", required: true },
+        ]),
+        {
+          name: "posts",
+          type: "collection",
+          path: "posts",
+          // An enum as long as an icon set's names (the Lucide one has ~2,400).
+          fields: [
+            {
+              name: "icon",
+              type: "select",
+              options: { values: Array.from({ length: 3000 }, (_, n) => `icon-${n}`) },
+            },
+          ],
+        },
+      ],
+      [
+        {
+          name: "people",
+          input: "public/people/{fields.slug}",
+          output: "/people/{fields.slug}",
+        },
+      ],
     );
     await write(
       "/mock/site/src/data/team.json",
       JSON.stringify([{ id: "ada", name: "Ada", role: "Engineer" }], null, 2),
     );
-    // An enum as long as an icon set's names (the Lucide one has ~2,400).
-    const posts = JSON.parse(await read("/mock/site/.astro/collections/posts.schema.json")) as {
-      definitions: { posts: { properties: Record<string, unknown> } };
-    };
-    posts.definitions.posts.properties.icon = {
-      type: "string",
-      enum: Array.from({ length: 3000 }, (_, n) => `icon-${n}`),
-    };
-    await write("/mock/site/.astro/collections/posts.schema.json", JSON.stringify(posts));
     await call("repo.open", { repoRoot: "/mock/site", repo: null, developerMode: true });
   });
 
@@ -1214,19 +1536,14 @@ describe("form fields", () => {
     await call("doc.open", { key: blog.files[0].key });
   }
 
-  it("builds a new list item in its schema's key order", async () => {
+  it("adds a list item without values nobody gave it", async () => {
     await openBlogPost();
     type Values = { form: { values: { images?: Array<Record<string, unknown>> } } };
     const before = (await call<Values>("doc.view")).form.values.images?.length ?? 0;
     // Swift sends no item: its dictionaries would reorder the keys.
     const appended = await call<Values>("form.listAppend", { path: ["images"] });
-    const images = appended.form.values.images!;
-    expect(images).toHaveLength(before + 1);
-    expect(Object.keys(images[before])).toEqual(["src", "alt"]);
-    const raw = await read(await settledPath());
-    expect(raw.indexOf("src:", raw.lastIndexOf("images:"))).toBeLessThan(
-      raw.indexOf("alt:", raw.lastIndexOf("images:")),
-    );
+    expect(appended.form.values.images).toHaveLength(before + 1);
+    expect(appended.form.values.images![before]).toEqual({});
     // A given item is used as it is.
     const given = await call<Values>("form.listAppend", {
       path: ["images"],
@@ -1236,6 +1553,7 @@ describe("form fields", () => {
       alt: "Given",
       src: "/images/given.jpg",
     });
+    expect(await read(await settledPath())).not.toContain('""');
   });
 
   it("resolves a new referenced entry's fields against its own collection", async () => {

@@ -59,6 +59,8 @@ pub struct MenuState {
 pub fn init(cx: &mut App) {
     theme::init(cx);
     rich_text::init(cx);
+    crate::ui::dialog::init(cx);
+    crate::form::init(cx);
 
     cx.bind_keys([
         KeyBinding::new(shortcut!(","), OpenSettings, None),
@@ -95,7 +97,8 @@ pub fn init(cx: &mut App) {
     ]);
 
     cx.on_action(|_: &About, cx| crate::about::show(cx));
-    cx.on_action(|_: &Quit, cx| cx.quit());
+    // Deferred like a new window, so that it can ask in the one in front.
+    cx.on_action(|_: &Quit, cx| cx.defer(crate::workspace::quit));
     cx.on_action(|_: &Hide, cx| cx.hide());
     cx.on_action(|_: &HideOthers, cx| cx.hide_other_apps());
     cx.on_action(|_: &ShowAll, cx| cx.unhide_other_apps());

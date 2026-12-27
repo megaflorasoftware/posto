@@ -64,7 +64,7 @@ export function RepoSettings(props: {
             </Text>
             <Text c="dimmed" size="xs">
               {props.mediaLibraryCount > 0
-                ? `${props.mediaLibraryCount} media ${props.mediaLibraryCount === 1 ? "library" : "libraries"} + public`
+                ? `${props.mediaLibraryCount} media ${props.mediaLibraryCount === 1 ? "library" : "libraries"} + site files`
                 : "Public media"}
             </Text>
           </div>

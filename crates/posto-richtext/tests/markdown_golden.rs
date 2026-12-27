@@ -3,8 +3,8 @@
 
 use posto_richtext::document::{LoadedBody, ManagedImports};
 use posto_richtext::markdown::{
-    clear_component_raw, ensure_trailing_paragraph, round_trip, serialize, sync_slots,
-    ComponentSchemas, MarkdownOptions, SlotSchema,
+    clear_component_raw, ensure_trailing_paragraph, round_trip, serialize, sync_slots, BodySyntax,
+    ComponentSchemas, SlotSchema,
 };
 use posto_richtext::model::{check, Node};
 use serde_json::Value;
@@ -20,6 +20,12 @@ const VIEW_ARTIFACTS: &[(&str, &str)] = &[("mdx", "mdx-component-in-quote")];
 /// Records the TypeScript editor damages. This port saves them as they were,
 /// which is what's checked instead.
 const KEPT: &[&str] = &[
+    // Addresses in the text were written twice, as `[a](a)`.
+    "autolink-bare-url",
+    "autolink-bare-www",
+    "autolink-bare-email",
+    "autolink-bare-trailing-punct",
+    "autolink-bare-in-parens",
     // Two images with nothing between them became one.
     "image-two-adjacent",
     // A linked image lost its link.
@@ -67,6 +73,89 @@ const KEPT: &[&str] = &[
     "code-inline-with-html",
     "sub-sup-html",
     "raw-intraword-lbrace",
+    // Lists from 0 started at 1.
+    "ordered-start-0",
+    // Items that start with something other than text broke the schema.
+    "bullet-with-heading",
+    "bullet-with-image",
+    "image-in-list",
+    "html-in-list-item",
+    "mdx-component-in-list",
+    // Code with a fence in it ended at that one, and so did code with a
+    // backtick in it.
+    "code-inline-double-backticks",
+    "code-inline-padded",
+    "code-inline-only-spaces",
+    "fence-four-backticks",
+    // HTML that isn't a whole element lost its tags, or was escaped.
+    "html-unclosed-div",
+    "html-unclosed-open",
+    "html-close-only",
+    "html-cdata",
+    "html-inline-unclosed",
+    "html-inline-close-only",
+    "html-processing-instruction",
+    "html-declaration",
+    "html-indented",
+    "mdx-component-props-unparseable",
+    "mdx-component-unclosed",
+    "mdx-component-mismatched-close",
+    "mdx-component-close-only",
+    // Characters that mean nothing where they are were escaped.
+    "atx-trailing-hash-escaped",
+    "intraword-underscore",
+    "intraword-underscore-em-attempt",
+    "em-unclosed",
+    "strong-unclosed",
+    "em-trailing-space-inside",
+    "code-inline-unclosed",
+    "task-empty",
+    "task-no-space",
+    "link-title-with-quote",
+    "link-angle-destination",
+    "link-ref-undefined",
+    "link-nested-brackets",
+    "image-angle-destination",
+    "entity-invalid",
+    "entity-bare-amp",
+    "raw-mid-amp",
+    "raw-start-amp",
+    "raw-end-amp",
+    "raw-intraword-amp",
+    "raw-mid-star",
+    "raw-end-star",
+    "raw-intraword-star",
+    "raw-mid-gt",
+    "raw-end-gt",
+    "raw-intraword-gt",
+    "raw-mid-lbracket",
+    "raw-start-lbracket",
+    "raw-end-lbracket",
+    "raw-intraword-lbracket",
+    "raw-mid-backslash",
+    "raw-start-backslash",
+    "raw-intraword-backslash",
+    "raw-mid-rbracket",
+    "raw-start-rbracket",
+    "raw-end-rbracket",
+    "raw-intraword-rbracket",
+    "raw-mid-underscore",
+    "raw-start-underscore",
+    "raw-end-underscore",
+    "raw-intraword-underscore",
+    "raw-mid-backtick",
+    "raw-start-backtick",
+    "raw-end-backtick",
+    "raw-intraword-backtick",
+    "raw-mid-tilde",
+    "raw-start-tilde",
+    "raw-end-tilde",
+    "raw-intraword-tilde",
+    "special-star-pair",
+    "special-brackets",
+    "special-brackets-paren",
+    "special-backtick-single",
+    "special-emphasis-chars-in-word",
 ];
 
 /// Records that break in two in TypeScript for the same reason, but come out
@@ -79,6 +168,22 @@ const KEPT: &[&str] = &[
 /// `ordered-with-code` is indented properly here, without the blank line it
 /// had before the code.
 const INTENTIONAL: &[&str] = &[
+    // Lists beside each other became one.
+    "bullet-mixed-markers",
+    "bullet-changing-marker-splits",
+    // Space at the start of a paragraph isn't part of it.
+    "paragraph-leading-spaces",
+    "image-leading-spaces",
+    "mdx-component-inline-start",
+    // Components and HTML can be up to three spaces in.
+    "mdx-component-leading-indent",
+    // An image between blocks is a block itself.
+    "image-ref",
+    "image-ref-collapsed",
+    "image-ref-shortcut",
+    "image-alt-with-brackets",
+    // Only an underlined heading can have several lines.
+    "setext-multiline",
     "raw-intraword-lt",
     "fence-indented",
     "ordered-with-code",
@@ -97,8 +202,66 @@ const KEPT_IN_MDX: &[&str] = &[
     "mdx-braces-escaped",
 ];
 
+/// The same for what's special in MDX.
+const KEPT_IN_MARKDOWN: &[&str] = &[
+    "autolink-angle",
+    "autolink-angle-email",
+    "special-braces",
+    "html-lt-not-tag",
+    "html-lt-number",
+    "raw-mid-lt",
+    "raw-start-lt",
+    "raw-end-lt",
+    "mdx-import-default-and-named",
+    "mdx-import-multiline",
+    "mdx-import-namespace",
+    "mdx-export-multiline",
+    "mdx-export-function",
+    "mdx-expression-block-multiline",
+    "mdx-expression-comment",
+    "mdx-expression-jsx-map",
+    "mdx-doc-resume",
+];
+
+/// Records with other changes, or with escapes that weren't needed to begin
+/// with. This port leaves escapes out, and the result reads the same.
+const UNESCAPED: &[&str] = &[
+    "em-spaces-inside",
+    "link-ref-definition-only",
+    "entity-amp",
+    "entity-lt-gt",
+    "entity-in-link",
+    "escape-amp",
+    "escape-star",
+    "escape-lt",
+    "escape-gt",
+    "escape-lbracket",
+    "escape-backslash",
+    "escape-rbracket",
+    "escape-underscore",
+    "escape-backtick",
+    "escape-tilde",
+    "escape-backslash-non-punct",
+    "escape-double-backslash",
+    "special-underscore-words",
+    "special-tilde-pair",
+    "mdx-component-fragment",
+    "html-lt-not-tag",
+    "html-lt-number",
+    "escape-all-punctuation",
+];
+
 /// Has `\{` among escapes that aren't needed.
-const INTENTIONAL_IN_MDX: &[&str] = &["escape-all-punctuation"];
+const INTENTIONAL_IN_MDX: &[&str] = &[
+    // MDX has no `<https://example.com>`.
+    "autolink-angle",
+    "autolink-angle-email",
+    // Space at the start of a paragraph isn't part of it.
+    "mdx-export-multiline",
+    "escape-all-punctuation",
+    // TypeScript keeps one of the line breaks as it was.
+    "mdx-import-crlf",
+];
 
 fn read_records(path: &str) -> Vec<Value> {
     let text = std::fs::read_to_string(path).expect("golden file");
@@ -155,7 +318,7 @@ impl Checker {
         what: &str,
         doc: &Arc<Node>,
         imports: &mut ManagedImports,
-        options: MarkdownOptions,
+        options: &BodySyntax,
         expected: &Value,
     ) {
         let json = serde_json::to_value(doc.as_ref()).expect("doc JSON");
@@ -184,13 +347,29 @@ fn run(label: &str, records: &[Value]) {
     };
     for record in records {
         let mode = record["mode"].as_str().unwrap_or("md");
-        let options = MarkdownOptions { mdx: mode == "mdx" };
+        let options = &BodySyntax::for_path(&format!("a.{mode}"));
         let name = record["name"].as_str().unwrap_or("?");
-        if INTENTIONAL.contains(&name) || options.mdx && INTENTIONAL_IN_MDX.contains(&name) {
+        if INTENTIONAL.contains(&name) || options.is_mdx() && INTENTIONAL_IN_MDX.contains(&name) {
             continue;
         }
         let input = record["input"].as_str().unwrap_or("");
-        if KEPT.contains(&name) || options.mdx && KEPT_IN_MDX.contains(&name) {
+        let kept_here = match options.is_mdx() {
+            true => KEPT_IN_MDX,
+            false => KEPT_IN_MARKDOWN,
+        };
+        if UNESCAPED.contains(&name) {
+            let ours = round_trip(input, options).output;
+            let theirs = record["afterTransaction"]["markdown"].as_str();
+            let theirs = theirs.or(record["markdown"].as_str()).unwrap_or("");
+            let doc = |markdown| {
+                let doc = LoadedBody::load(markdown, options).doc;
+                serde_json::to_value(doc.as_ref()).expect("doc JSON")
+            };
+            checker.expect(name, "unescaped", &doc(&ours), &doc(theirs));
+            assert!(ours.len() <= theirs.len(), "{name}: {ours}");
+            continue;
+        }
+        if KEPT.contains(&name) || kept_here.contains(&name) {
             let report = round_trip(input, options);
             checker.expect(
                 name,
@@ -206,7 +385,7 @@ fn run(label: &str, records: &[Value]) {
             );
             continue;
         }
-        let mut loaded = LoadedBody::load(input, options);
+        let loaded = LoadedBody::load(input, options);
         checker.expect(
             name,
             "body",
@@ -256,7 +435,7 @@ fn run(label: &str, records: &[Value]) {
             // document; nothing after that is recorded.
             continue;
         }
-        let imports = &mut loaded.imports;
+        let imports = &mut ManagedImports::new(&statements, &loaded.body, options);
         let mut current = ensure_trailing_paragraph(&doc);
         if let Some(expected) = record.get("afterTransaction") {
             checker.snapshot(
@@ -334,6 +513,7 @@ fn mdx_mode() {
 /// holds a real site's content): `POSTO_SITE_GOLDEN=/path/site-golden.json`.
 /// Also prints how many bodies save unchanged and how many lose content.
 #[test]
+#[ignore = "needs a file in POSTO_SITE_GOLDEN"]
 fn site_copy() {
     let Ok(path) = std::env::var("POSTO_SITE_GOLDEN") else {
         return;
@@ -343,7 +523,7 @@ fn site_copy() {
     let mut lossy = Vec::new();
     for record in &records {
         let mode = record["mode"].as_str().unwrap_or("md");
-        let options = MarkdownOptions { mdx: mode == "mdx" };
+        let options = &BodySyntax::for_path(&format!("a.{mode}"));
         let body = record["body"].as_str().unwrap_or("");
         let report = round_trip(body, options);
         if report.unchanged {

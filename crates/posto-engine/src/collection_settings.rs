@@ -8,19 +8,19 @@
 //! settings.display_name = "Writing".into();
 //! settings.save(root, &collection.name)?; // blocks; then reload the schemas
 //!
-//! let mut order = CollectionOrder::load(root, &collections_in_display_order); // blocks
+//! let mut order = CollectionOrder::new(&collections_in_display_order);
 //! order.move_item(2, -1);
 //! order.save(root)?; // blocks
 //! ```
 
 use crate::date_values::js_trim;
-use crate::field_templates::collection_settings_path;
+use crate::field_templates::{collection_settings_path, update_settings_file};
 use crate::form_model::SelectValue;
 use posto_core::posto::config::{
     parse_posto_collection, update_posto_collection_source, update_posto_index_source,
-    PostoCollectionSettings, LABEL_SORT, POSTO_INDEX_PATH,
+    PostoCollectionSettings, PostoFile, LABEL_SORT,
 };
-use posto_core::{CollectionSort, ContentEntry, FileEntry, Label, SortDirection};
+use posto_core::{Collection, CollectionSort, FileEntry, Label, SortDirection};
 
 /// The select works with whole sort tokens: `fields.<name>` for a field
 /// (hand-written bare names get the prefix) or the entry label.
@@ -35,8 +35,6 @@ fn sort_token(token: &str) -> String {
 /// The settings dialog's state.
 #[derive(Clone, Debug, PartialEq)]
 pub struct CollectionSettings {
-    /// The file's text as read, so keys the dialog doesn't own survive.
-    source: Option<String>,
     pub display_name: String,
     pub entry_name: String,
     pub sort_by: Option<String>,
@@ -46,7 +44,7 @@ pub struct CollectionSettings {
 
 impl CollectionSettings {
     /// Reads the collection's settings file. Blocks. A missing or
-    /// unreadable file starts from defaults.
+    /// unreadable file starts from defaults, but the latter won't be saved to.
     pub fn load(root: &str, collection: &str) -> Self {
         let source =
             posto_backend::fs::read_text_file(collection_settings_path(root, collection)).ok();
@@ -70,12 +68,11 @@ impl CollectionSettings {
                 .and_then(|s| s.sort.as_ref())
                 .map_or(SortDirection::Desc, |sort| sort.direction),
             pinned: settings.and_then(|s| s.pinned.clone()).unwrap_or_default(),
-            source,
         }
     }
 
     /// The dialog title.
-    pub fn title(collection: &ContentEntry) -> String {
+    pub fn title(collection: &Collection) -> String {
         format!(
             "{} settings",
             collection.label.as_deref().unwrap_or(&collection.name)
@@ -84,7 +81,7 @@ impl CollectionSettings {
 
     /// What entries can sort by: their label, or any field that isn't an
     /// object or a list.
-    pub fn sort_fields(collection: &ContentEntry) -> Vec<SelectValue> {
+    pub fn sort_fields(collection: &Collection) -> Vec<SelectValue> {
         let mut fields = vec![SelectValue {
             value: LABEL_SORT.to_string(),
             label: "Entry label".to_string(),
@@ -129,25 +126,20 @@ impl CollectionSettings {
         }
     }
 
-    /// The file's new text.
-    pub fn content(&self) -> String {
-        update_posto_collection_source(self.source.as_deref(), &self.settings())
+    /// The file's new text, given its present one, whose other keys stay.
+    pub fn content(&self, file: &PostoFile) -> Result<String, String> {
+        update_posto_collection_source(file, &self.settings())
     }
 
     /// Writes the settings file. Blocks.
     pub fn save(&self, root: &str, collection: &str) -> Result<(), String> {
-        posto_backend::fs::write_text_file(
-            collection_settings_path(root, collection),
-            self.content(),
-        )
+        update_settings_file(root, Some(collection), |file| self.content(file))
     }
 }
 
 /// The collection order dialog's state.
 #[derive(Clone, Debug, PartialEq)]
 pub struct CollectionOrder {
-    /// The file's text as read, so other settings survive.
-    source: Option<String>,
     /// Collection names, starting in display order, so saving without
     /// changes pins the order the user already sees.
     pub order: Vec<String>,
@@ -155,16 +147,9 @@ pub struct CollectionOrder {
 }
 
 impl CollectionOrder {
-    /// Reads `.posto/index.json`. Blocks. `collections` are in display
-    /// order.
-    pub fn load(root: &str, collections: &[ContentEntry]) -> Self {
-        let source = posto_backend::fs::read_text_file(format!("{root}/{POSTO_INDEX_PATH}")).ok();
-        Self::from_source(source, collections)
-    }
-
-    pub fn from_source(source: Option<String>, collections: &[ContentEntry]) -> Self {
+    /// `collections` are in display order.
+    pub fn new(collections: &[Collection]) -> Self {
         Self {
-            source,
             order: collections.iter().map(|entry| entry.name.clone()).collect(),
             labels: collections
                 .iter()
@@ -197,13 +182,14 @@ impl CollectionOrder {
         }
     }
 
-    pub fn content(&self) -> String {
-        update_posto_index_source(self.source.as_deref(), &self.order)
+    /// The file's new text, given its present one, whose other keys stay.
+    pub fn content(&self, file: &PostoFile) -> Result<String, String> {
+        update_posto_index_source(file, &self.order)
     }
 
     /// Writes `.posto/index.json`. Blocks.
     pub fn save(&self, root: &str) -> Result<(), String> {
-        posto_backend::fs::write_text_file(format!("{root}/{POSTO_INDEX_PATH}"), self.content())
+        update_settings_file(root, None, |file| self.content(file))
     }
 }
 
@@ -212,7 +198,7 @@ mod tests {
     use super::*;
     use serde_json::json;
 
-    fn collection() -> ContentEntry {
+    fn collection() -> Collection {
         serde_json::from_value(json!({
             "name": "posts", "label": "Posts", "type": "collection", "path": "posts",
             "fields": [
@@ -244,7 +230,9 @@ mod tests {
         let mut settings = CollectionSettings::from_source(Some(source.into()));
         settings.display_name = "  ".into();
         settings.entry_name = " {fields.title} ".into();
-        let content: serde_json::Value = serde_json::from_str(&settings.content()).expect("json");
+        let file = PostoFile::collection("posts", Some(source), None);
+        let content = settings.content(&file).expect("written");
+        let content: serde_json::Value = serde_json::from_str(&content).expect("json");
         assert_eq!(content["custom"], 1);
         assert_eq!(content.get("displayName"), None);
         assert_eq!(content["entryName"], "{fields.title}");
@@ -269,21 +257,23 @@ mod tests {
 
     #[test]
     fn orders_collections() {
-        let entries: Vec<ContentEntry> = ["a", "b", "c"]
+        let entries: Vec<Collection> = ["a", "b", "c"]
             .iter()
-            .map(|name| ContentEntry {
+            .map(|name| Collection {
                 name: name.to_string(),
-                ..ContentEntry::default()
+                ..Collection::default()
             })
             .collect();
-        let mut order =
-            CollectionOrder::from_source(Some(r#"{"version":0,"other":true}"#.into()), &entries);
+        let mut order = CollectionOrder::new(&entries);
         order.move_item(0, -1);
         order.move_item(2, 1);
         assert_eq!(order.order, ["a", "b", "c"]);
         order.move_item(2, -1);
         assert_eq!(order.order, ["a", "c", "b"]);
-        let content: serde_json::Value = serde_json::from_str(&order.content()).expect("json");
+        let source = r#"{"version":0,"other":true}"#;
+        let content = order.content(&PostoFile::index(Some(source)));
+        let content: serde_json::Value =
+            serde_json::from_str(&content.expect("written")).expect("json");
         assert_eq!(content["other"], true);
         assert_eq!(content["collections"]["order"], json!(["a", "c", "b"]));
         assert_eq!(order.label("a"), "a");

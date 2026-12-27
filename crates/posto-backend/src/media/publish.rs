@@ -16,7 +16,7 @@ use super::derive::{self, DerivedSet, DerivedSize};
 use super::journal::{self, BackedUpFile, Journal, Phase, Roots};
 use super::probe::{bytes_digest, file_digest};
 use super::provider::{validate_object_key, MediaSource, ObjectInfo, Provider, Upload, UploadBody};
-use crate::git::{Client, IndexSnapshot, PushFailure, RemoteCommit, ScopedCommit};
+use crate::git::{Client, IndexSnapshot, PushFailure, RemoteCommit, ScopedCommit, Unfinished};
 use crate::paths::PathExt as _;
 
 const UPLOAD_CONCURRENCY: usize = 4;
@@ -115,6 +115,9 @@ pub enum RecoveryOutcome {
     Finalized,
     /// Origin can't be reached, so the outcome is still unknown.
     Blocked { message: String },
+    /// An update from the server was interrupted, and the user's changes are
+    /// back in their files.
+    Restored { message: String },
 }
 
 /// Test points for proving recovery from failures and crashes at each step.
@@ -430,18 +433,22 @@ fn begin(client: &Client, changes: &VerifiedChanges) -> Result<Journal, String> 
     if let Some(bytes) = &index.bytes {
         journal::write_backup(&directory, "index", bytes)?;
     }
-    let targets = changes
-        .writes
-        .iter()
-        .map(|(path, _)| path)
-        .chain(&changes.removals);
+    let writes = changes.writes.iter();
+    let writes = writes.map(|(path, content)| (path, Some(content)));
+    let removals = changes.removals.iter().map(|path| (path, None));
     let mut files = Vec::new();
-    for (position, path) in targets.enumerate() {
+    for (position, (path, content)) in writes.chain(removals).enumerate() {
         let backup = format!("file-{position}");
         journal::back_up(&directory, path, &backup)?;
+        let written = content.map(|content| {
+            let name = format!("{backup}-written");
+            journal::write_backup(&directory, &name, content.as_bytes()).map(|()| name)
+        });
         files.push(BackedUpFile {
             path: roots.relative_file(path),
             backup,
+            written: written.transpose()?,
+            removed: content.is_none(),
         });
     }
     let journal = Journal {
@@ -697,11 +704,38 @@ pub async fn execute(
     Ok(summary)
 }
 
-/// Resolves a transaction that stopped partway. A commit known to be on origin
-/// is finished; anything else returns the project to its state before publishing.
+/// Resolves a transaction that stopped partway, and an update from the server
+/// that did. A commit known to be on origin is finished; anything else returns
+/// the project to its state before publishing.
 pub fn recover(root: &str) -> Result<RecoveryOutcome, String> {
-    let client = Client::open(root)?;
+    let mut client = Client::open(root)?;
     let _lock = client.lock_for_recovery()?;
+    let outcome = recover_publish(&client)?;
+    if matches!(outcome, RecoveryOutcome::Blocked { .. }) {
+        return Ok(outcome);
+    }
+    let undone = match outcome {
+        RecoveryOutcome::RolledBack => "Your last publish didn't finish, so Posto undid it. ",
+        _ => "",
+    };
+    Ok(match client.recover_pull() {
+        Ok(Unfinished::Nothing) => outcome,
+        Ok(Unfinished::PutBack(message)) => RecoveryOutcome::Restored {
+            message: format!("{undone}{message}"),
+        },
+        Ok(Unfinished::Elsewhere(message) | Unfinished::Old(message)) => {
+            RecoveryOutcome::Blocked { message }
+        }
+        Err(error) => RecoveryOutcome::Blocked {
+            message: format!(
+                "The last update from the server didn't finish, and your unpublished changes \
+                 couldn't be put back: {error}. They're kept in git's stash."
+            ),
+        },
+    })
+}
+
+fn recover_publish(client: &Client) -> Result<RecoveryOutcome, String> {
     let git_dir = client.git_dir();
     let Some(journal) = Journal::load(git_dir)? else {
         return Ok(RecoveryOutcome::Clean);
@@ -710,8 +744,8 @@ pub fn recover(root: &str) -> Result<RecoveryOutcome, String> {
         journal::clear(git_dir)?;
         return Ok(RecoveryOutcome::Finalized);
     }
-    let Some((commit, parent)) = interrupted_commit(&client, &journal)? else {
-        roll_back(&client, &journal, None)?;
+    let Some((commit, parent)) = interrupted_commit(client, &journal)? else {
+        roll_back(client, &journal, None)?;
         return Ok(RecoveryOutcome::RolledBack);
     };
     match client.remote_commit_status(commit) {
@@ -721,7 +755,7 @@ pub fn recover(root: &str) -> Result<RecoveryOutcome, String> {
             Ok(RecoveryOutcome::Finalized)
         }
         RemoteCommit::Absent => {
-            roll_back(&client, &journal, Some((commit, parent)))?;
+            roll_back(client, &journal, Some((commit, parent)))?;
             Ok(RecoveryOutcome::RolledBack)
         }
         RemoteCommit::Unreachable => Ok(RecoveryOutcome::Blocked {

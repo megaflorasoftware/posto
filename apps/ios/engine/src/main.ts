@@ -5,7 +5,7 @@
  * `__postoNative.reply(callId, {"ok": …} | {"error": "…"})`.
  */
 import { fireTimer, installRuntime } from "./runtime";
-import type { ValuePath } from "@posto/core/pagescms/frontmatter";
+import type { ValuePath } from "@posto/core/site/frontmatter";
 import type { ChangedFile, MediaCredential } from "@posto/ipc";
 import type { EditorTab } from "../../../../packages/editor/src/editorTabs";
 import {
@@ -26,9 +26,9 @@ import {
   saveFieldTemplate,
   type SlotText,
 } from "./extras";
-import type { FieldTemplateSchema } from "@posto/core/pagescms/config";
+import type { FieldTemplateSchema } from "@posto/core/site/config";
 import type { CdnSource } from "@posto/core/media/sources";
-import type { FormStore } from "./forms";
+import type { FormStore } from "../../../../packages/editor/src/forms";
 import {
   dispatchBackendEvent,
   errorMessage,
@@ -38,7 +38,7 @@ import {
   setNotifier,
   setTransport,
 } from "./host";
-import { expandFieldTemplate } from "@posto/core/pagescms/config";
+import { expandFieldTemplate, fieldKey } from "@posto/core/site/config";
 import { dateControls, dateFromControl } from "./dates";
 import { rememberConvertedSource } from "./ipc";
 import {
@@ -48,12 +48,13 @@ import {
   referenceDraftScope,
   startReferenceDraft,
 } from "./references";
-import { fieldAt, newItemValue, selectValues } from "../../../../packages/editor/src/formModel";
-import type { Field } from "@posto/core/pagescms/config";
+import { fieldFor, newItemValue, selectValues } from "../../../../packages/editor/src/formModel";
+import type { Field } from "@posto/core/site/config";
 import type { DocumentSession, FieldScope } from "./document";
+import { inheritedNotes, shownValues } from "./fieldViews";
 import { MediaSession } from "./media";
 import { RepoSession, type RepoIdentity } from "./repo";
-import { pageOnSite, seoPreview, siteUrl } from "./site";
+import { pageOnSite, previewRoute, seoPreview, siteUrl } from "./site";
 
 installRuntime();
 
@@ -116,7 +117,7 @@ function fieldTarget(args: Args): {
   const { store } = formFor(target);
   return {
     document: requireRepo().requireDocument(),
-    field: store ? fieldAt(store.fields, path(args)) : undefined,
+    field: store ? fieldFor(store.fields, store.values(), path(args)) : undefined,
     scope: target === "reference" ? referenceDraftScope(requireRepo()) : undefined,
   };
 }
@@ -125,9 +126,10 @@ function formResult(target: string, store: FormStore | null) {
   if (!store) return requireRepo().requireDocument().view();
   void target;
   return {
-    values: store.values(),
+    values: shownValues(store.fields, store.values()),
     errors: Object.fromEntries(store.errors()),
-    dates: dateControls(store.fields, store.values()),
+    dates: dateControls(store.fields, shownValues(store.fields, store.values())),
+    inherited: inheritedNotes(store.fields, store.values()),
   };
 }
 
@@ -149,10 +151,10 @@ function formEdit(
 /** The item a list append adds: the one given, else the list field's new
  * item built here, so an object's keys keep the schema's order (Swift's
  * dictionaries don't keep any). */
-function newListItem(args: Args, fields: Field[]): unknown {
+function newListItem(args: Args, fields: Field[], values: Record<string, unknown>): unknown {
   if (args.value !== undefined) return args.value;
-  const field = fieldAt(fields, path(args));
-  return field ? newItemValue(field) : "";
+  const field = fieldFor(fields, values, path(args));
+  return (field && newItemValue(field)) ?? "";
 }
 
 const methods: Record<string, Method> = {
@@ -214,10 +216,10 @@ const methods: Record<string, Method> = {
   },
   "repo.listWorkspaceCandidates": () => requireRepo().listWorkspaceCandidates(),
   "repo.listChildDirectories": (args) => invoke("list_child_directories", { dir: args.dir }),
-  "repo.setDeveloperMode": (args) => {
+  "repo.setDeveloperMode": async (args) => {
     const current = requireRepo();
     current.developerMode = args.enabled === true;
-    if (!current.developerMode && current.document) current.document.setTab("content");
+    if (!current.developerMode && current.document) await current.document.setTab("content");
     current.changed();
     current.documentChanged();
     return current.view();
@@ -238,8 +240,9 @@ const methods: Record<string, Method> = {
     requireRepo().dismissStatus(args.id as number);
     return requireRepo().view();
   },
+  "repo.deletion": (args) => requireRepo().deletion(args.key as string),
   "repo.deleteFile": async (args) => {
-    await requireRepo().deleteFile(args.key as string);
+    await requireRepo().deleteFile(args.key as string, (args.folder as string | null) ?? null);
     return requireRepo().view();
   },
 
@@ -255,9 +258,9 @@ const methods: Record<string, Method> = {
     await requireRepo().document?.flushPendingSave();
     return null;
   },
-  "doc.setTab": (args) => {
+  "doc.setTab": async (args) => {
     const document = requireRepo().requireDocument();
-    document.setTab(args.tab as EditorTab);
+    await document.setTab(args.tab as EditorTab);
     return document.view();
   },
   "doc.setBody": (args) => {
@@ -278,10 +281,6 @@ const methods: Record<string, Method> = {
     error: await requireRepo().refreshFilename(),
     view: requireRepo().requireDocument().view(),
   }),
-  "doc.delete": async () => {
-    await requireRepo().deleteOpenFile();
-    return requireRepo().view();
-  },
   "doc.imagePreview": (args) =>
     requireRepo()
       .requireDocument()
@@ -312,8 +311,10 @@ const methods: Record<string, Method> = {
   // (see INLINE_SELECT_OPTIONS). Any form; no document needed.
   "form.selectOptions": (args) => {
     const { store } = formFor((args.form as string | undefined) ?? "document");
-    const fields = store ? store.fields : requireRepo().requireDocument().formFields;
-    const field = fieldAt(fields, path(args));
+    const document = store ? null : requireRepo().requireDocument();
+    const field = store
+      ? fieldFor(store.fields, store.values(), path(args))
+      : fieldFor(document!.formFields, document!.formValues, path(args));
     return field?.type === "select" ? selectValues(field) : [];
   },
   "doc.referenceOptions": (args) => requireRepo().requireDocument().referenceOptions(path(args)),
@@ -349,8 +350,12 @@ const methods: Record<string, Method> = {
   "form.listAppend": (args) =>
     formEdit(
       args,
-      (store) => store.listAppend(path(args), newListItem(args, store.fields)),
-      (document) => document.listAppend(path(args), newListItem(args, document.formFields)),
+      (store) => store.listAppend(path(args), newListItem(args, store.fields, store.values())),
+      (document) =>
+        document.listAppend(
+          path(args),
+          newListItem(args, document.formFields, document.formValues),
+        ),
     ),
   "form.listRemove": (args) =>
     formEdit(
@@ -368,7 +373,7 @@ const methods: Record<string, Method> = {
   "form.editDate": (args) => {
     const target = (args.form as string | undefined) ?? "document";
     const { store } = formFor(target);
-    const values = store ? store.values() : requireRepo().requireDocument().view().form?.values;
+    const values = store ? store.values() : requireRepo().requireDocument().formValues;
     let current: unknown = values;
     for (const key of path(args)) {
       current =
@@ -385,10 +390,9 @@ const methods: Record<string, Method> = {
   /** Manual field templates: writes the template's current expansion. */
   "form.regenerate": (args) => {
     const document = requireOpen(args.session);
-    const schemaPath = (args.path as ValuePath).filter((key) => typeof key === "string").join(".");
-    const template = document.entry?.fieldSchemas?.[schemaPath]?.template;
-    const values = document.view().form?.values ?? {};
-    const value = template ? expandFieldTemplate(template, values) : null;
+    const names = (args.path as ValuePath).filter((key): key is string => typeof key === "string");
+    const template = document.entry?.fieldSchemas?.[fieldKey(names)]?.template;
+    const value = template ? expandFieldTemplate(template, document.formValues) : null;
     if (value === null) return document.view();
     return methods["form.edit"]({ ...args, value });
   },
@@ -433,7 +437,9 @@ const methods: Record<string, Method> = {
     const current = requireRepo();
     if (await current.git.revert(args.file as ChangedFile)) {
       void current.refreshContent();
-      if (await current.document?.reloadFromDisk()) current.documentChanged();
+      const { document } = current;
+      const isOpen = document?.path.endsWith(`/${(args.file as ChangedFile).path}`);
+      if (await document?.reloadFromDisk(isOpen)) current.documentChanged();
     }
     return current.git.publishView(scopeLabel(current));
   },
@@ -488,24 +494,22 @@ const methods: Record<string, Method> = {
     );
     return null;
   },
-  "media.deleteItems": async (args) => {
-    await requireMedia().deleteItems(
+  "media.deleteItems": (args) =>
+    requireMedia().deleteItems(
       args.tab as string,
       args.ids as string[],
       args.folders as string[],
-    );
-    return null;
-  },
+      (args.agreed as string[] | undefined) ?? [],
+    ),
   "media.moveTargets": (args) => requireMedia().moveTargets(args.tab as string),
-  "media.moveItems": async (args) => {
-    await requireMedia().moveItems(
+  "media.moveItems": (args) =>
+    requireMedia().moveItems(
       args.tab as string,
       args.ids as string[],
       args.folders as string[],
       args.destination as string,
-    );
-    return null;
-  },
+      (args.agreed as string[] | undefined) ?? [],
+    ),
   "media.validate": (args) =>
     requireMedia().validate(args.tab as string, args.ids as string[], args.folders as string[]),
   "media.submitCredential": (args) => {
@@ -514,10 +518,11 @@ const methods: Record<string, Method> = {
   },
   "media.openAsset": (args) => requireMedia().openAsset(args.tab as string, args.id as string),
   "media.assetView": () => requireMedia().assetView(),
-  "media.saveAsset": async (args) => {
-    await requireMedia().saveAsset((args.filename as string | null) ?? null);
-    return null;
-  },
+  "media.saveAsset": (args) =>
+    requireMedia().saveAsset(
+      (args.filename as string | null) ?? null,
+      (args.agreed as string[] | undefined) ?? [],
+    ),
   "media.deleteAsset": async () => {
     await requireMedia().deleteEditedAsset();
     return null;
@@ -526,12 +531,19 @@ const methods: Record<string, Method> = {
     requireMedia().assetEditor = null;
     return null;
   },
-  "media.renamePublic": async (args) => {
-    await requireMedia().renamePublicFile(args.path as string, args.filename as string);
-    return null;
-  },
+  "media.renamePublic": (args) =>
+    requireMedia().renamePublicFile(
+      args.tab as string,
+      args.path as string,
+      args.filename as string,
+      (args.agreed as string[] | undefined) ?? [],
+    ),
   "media.importPublic": (args) =>
-    requireMedia().importPublic((args.directory as string) ?? "", args.sources as string[]),
+    requireMedia().importPublic(
+      args.tab as string,
+      (args.directory as string) ?? "",
+      args.sources as string[],
+    ),
   "media.startImport": (args) =>
     requireMedia().startImport(
       args.tab as string,
@@ -601,7 +613,7 @@ const methods: Record<string, Method> = {
 
   // The macOS preview pane: which page shows the open file, and which file
   // a page the user browsed to belongs to.
-  "preview.route": () => requireRepo().previewRoute(),
+  "preview.route": () => previewRoute(requireRepo()),
   "preview.fileForRoute": (args) => requireRepo().fileForRoute(args.route as string),
 
   // Cards and pills in the body editor.

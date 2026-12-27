@@ -2,7 +2,9 @@
 //! numbers: `cargo test --release -p posto-richtext --test performance -- --nocapture`.
 //! The release build must stay well under a millisecond per keystroke.
 
+use posto_richtext::document::LoadedBody;
 use posto_richtext::input_rules;
+use posto_richtext::markdown::{serialize, BodySyntax};
 use posto_richtext::model::{node_from_json, Node};
 use posto_richtext::state::{EditorConfig, EditorState, Selection};
 use serde_json::{json, Value};
@@ -64,14 +66,14 @@ fn caret_in_middle(doc: &Arc<Node>) -> Selection {
     Selection::near(&resolved, 1)
 }
 
-fn measure(mdx: bool) -> f64 {
+fn measure(syntax: &BodySyntax) -> f64 {
     let doc = long_document(5000);
     let selection = caret_in_middle(&doc);
     let mut state = EditorState::with_selection(
         doc,
         selection,
         EditorConfig {
-            mdx,
+            syntax: syntax.clone(),
             ..EditorConfig::default()
         },
     );
@@ -88,8 +90,8 @@ fn measure(mdx: bool) -> f64 {
 
 #[test]
 fn typing_in_a_5000_block_document() {
-    let markdown = measure(false);
-    let mdx = measure(true);
+    let markdown = measure(&BodySyntax::MARKDOWN);
+    let mdx = measure(&BodySyntax::MDX);
     eprintln!(
         "typing, 5,000 blocks: {markdown:.3} ms per key (Markdown), {mdx:.3} ms per key (MDX)"
     );
@@ -99,5 +101,32 @@ fn typing_in_a_5000_block_document() {
             "Markdown typing took {markdown:.3} ms per key"
         );
         assert!(mdx < 1.0, "MDX typing took {mdx:.3} ms per key");
+    }
+}
+
+/// Every key also saves the body, and opening one checks what it can keep.
+#[test]
+fn saving_and_checking_a_5000_block_document() {
+    let markdown = serialize(&long_document(5000), &BodySyntax::MARKDOWN);
+    let time = |run: &mut dyn FnMut()| {
+        let start = Instant::now();
+        run();
+        start.elapsed().as_secs_f64() * 1000.0
+    };
+    let mut loaded = None;
+    let load = time(&mut || loaded = Some(LoadedBody::load(&markdown, &BodySyntax::MARKDOWN)));
+    let mut loaded = loaded.expect("loaded");
+    let check = time(&mut || assert_eq!(loaded.loss(), None));
+    let selection = caret_in_middle(&loaded.doc);
+    let doc = loaded.doc.clone();
+    let mut state = EditorState::with_selection(doc, selection, EditorConfig::default());
+    type_text(&mut state, "ab");
+    loaded.compose(&state.doc);
+    type_text(&mut state, "c");
+    let save = time(&mut || assert_eq!(loaded.compose(&state.doc).len(), markdown.len() + 3));
+    eprintln!("5,000 blocks: {load:.1} ms to load, {check:.1} ms to check, {save:.2} ms to save");
+    if !cfg!(debug_assertions) {
+        assert!(check < load, "checking took {check:.1} ms");
+        assert!(save < 5.0, "saving took {save:.2} ms");
     }
 }

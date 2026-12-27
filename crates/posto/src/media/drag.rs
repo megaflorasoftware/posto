@@ -59,7 +59,6 @@ impl Render for MediaDrag {
         let items = &self.selection.items;
         let label = match (items.as_slice(), self.selection.media.as_slice()) {
             ([_], [media]) => media.label.clone(),
-            ([item], _) if item.kind.is_none() => "1 folder".to_string(),
             ([item], _) => item.id.rsplit('/').next().unwrap_or_default().to_string(),
             _ => format!("{} items", items.len()),
         };

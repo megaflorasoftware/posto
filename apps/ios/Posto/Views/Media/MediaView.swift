@@ -3,7 +3,7 @@ import SwiftUI
 import UniformTypeIdentifiers
 
 /// Media management, reached from Site Settings: image libraries, `src`
-/// images, and `public` files.
+/// images, and static files.
 struct MediaView: View {
     let repo: RepoModel
     @State private var media: MediaModel?
@@ -49,6 +49,7 @@ struct MediaBrowser: View {
     @State private var newFolderName = ""
     @State private var creatingFolder = false
     @State private var confirmingDelete = false
+    @State private var deleteQuestion: MediaQuestion?
     @State private var moving = false
     @State private var validation: ValidationResult?
     @State private var photoSelection: [PhotosPickerItem] = []
@@ -158,9 +159,12 @@ struct MediaBrowser: View {
                 Button("Create") { Task { await media.createFolder(named: newFolderName) } }
             }
             .confirmationDialog(deleteTitle, isPresented: $confirmingDelete, titleVisibility: .visible) {
-                Button("Delete", role: .destructive) { Task { await media.deleteSelection() } }
+                Button("Delete", role: .destructive) { Task { deleteQuestion = await media.deleteSelection(agreed: []) } }
             } message: {
                 Text("This deletes the selected items and everything inside selected folders from the project. This cannot be undone in Posto.")
+            }
+            .mediaQuestion($deleteQuestion, answer: "Delete Anyway", role: .destructive) {
+                deleteQuestion = await media.deleteSelection(agreed: $0)
             }
             .sheet(isPresented: $moving) {
                 Group {
@@ -245,12 +249,15 @@ struct MediaBrowser: View {
     @ViewBuilder
     private var tabPicker: some View {
         if media.tabs.count > 1 {
-            Picker("Source", selection: $media.tab) {
+            let picker = Picker("Source", selection: $media.tab) {
                 ForEach(media.tabs) { tab in
                     Text(tab.label).tag(tab.id)
                 }
             }
-            .pickerStyle(.segmented)
+            Group {
+                // A site can have more static folders than fit side by side.
+                if media.tabs.count > 4 { picker.pickerStyle(.menu) } else { picker.pickerStyle(.segmented) }
+            }
             // On macOS a segmented picker also shows its title beside it.
             .labelsHidden()
             .padding(.horizontal)
@@ -519,7 +526,7 @@ struct MediaBrowser: View {
         await importPublic(paths)
     }
 
-    /// Into `public`; when picking, the imported file is the pick.
+    /// Into the folder shown; when picking, the imported file is the pick.
     private func importPublic(_ paths: [String]) async {
         guard case .pick(let pick) = mode else {
             await media.importPublic(paths)
@@ -527,7 +534,7 @@ struct MediaBrowser: View {
         }
         do {
             let imported: [String] = try await media.engine.call("media.importPublic", [
-                "directory": .string(media.directory), "sources": .array(paths.map(JSONValue.string)),
+                "tab": .string(media.tab), "directory": .string(media.directory), "sources": .array(paths.map(JSONValue.string)),
             ])
             await media.load(reload: true)
             // The listing's own item carries the engine's kind (image, audio,

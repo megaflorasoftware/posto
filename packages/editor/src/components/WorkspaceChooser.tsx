@@ -1,5 +1,5 @@
 import { Badge, Button, Group, Stack, Text } from "@mantine/core";
-import type { ProjectCandidate } from "@posto/core/project/workspace";
+import type { ProjectCandidate } from "@posto/core/project/project";
 
 export function WorkspaceChooser(props: {
   repoRoot: string;

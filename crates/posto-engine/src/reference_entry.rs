@@ -12,85 +12,92 @@
 //! ```
 
 use crate::data_entries::create_data_document_entry;
+use crate::file_actions::{find_data_entry, folder_on_disk};
+use crate::file_groups::{data_group, named_scalars};
 use crate::form::FormContext;
-use crate::form_model::{js_slice_from, reference_template, root_relative, utf16_len};
-use crate::new_file::build_new_file_from_values;
-use posto_core::{ContentEntry, Field, FileEntry, FileGroup};
+use crate::form_model::{can_name_positional, reference_template, root_relative};
+use crate::new_file::{build_filled_file, collection_format, NewFileSite};
+use posto_backend::NativeIo;
+use posto_core::project::data_document::is_positional;
+use posto_core::schema::matching::new_entry_folder;
+use posto_core::{Collection, Field, FileEntry, IdScheme};
+use serde::{Deserialize, Serialize};
 use serde_json::{Map, Value};
-use std::collections::BTreeMap;
+
+/// An entry made for a reference field.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct CreatedReference {
+    /// What the field stores for it.
+    pub value: String,
+    /// What to tell the user about it.
+    pub notices: Vec<String>,
+}
+
+impl From<String> for CreatedReference {
+    fn from(value: String) -> Self {
+        Self {
+            value,
+            notices: Vec::new(),
+        }
+    }
+}
 
 /// Creates the drafted entry and returns the value the reference field
 /// stores for it. Blocks.
 pub fn create_reference_entry(
-    collection: &ContentEntry,
+    collection: &Collection,
     field: &Field,
     values: &Map<String, Value>,
     context: &FormContext,
-) -> Result<String, String> {
+) -> Result<CreatedReference, String> {
     if let Some(data_file) = &collection.data_file {
-        let group = context
-            .groups
-            .iter()
-            .find(|group| group.data_collection.as_deref() == Some(collection.name.as_str()))
-            .cloned()
-            .unwrap_or_else(|| FileGroup {
-                label: collection
-                    .label
-                    .clone()
-                    .unwrap_or_else(|| collection.name.clone()),
-                path: format!("{}/{}", context.root, data_file.path),
-                data_collection: Some(collection.name.clone()),
-                ..FileGroup::default()
-            });
-        return create_data_document_entry(&group, collection, Some(values));
+        let template = field.options.value.as_ref();
+        let template = template.filter(|_| field.options.id_scheme != Some(IdScheme::Framework));
+        if is_positional(collection) && !can_name_positional(template) {
+            let name = collection.label.as_ref().unwrap_or(&collection.name);
+            return Err(format!("Entries of {name} have no ID to refer to."));
+        }
+        let path = format!("{}/{}", context.root, data_file.path);
+        let created = create_data_document_entry(&path, collection, Some(values))?;
+        let Some(template) = template else {
+            return Ok(created.id.into());
+        };
+        // The same as the field offers for it.
+        let source = posto_backend::fs::read_text_file(path)?;
+        let group = data_group(context.root, collection, &source);
+        let file = find_data_entry(group.as_slice(), &created);
+        let file = file.ok_or("The new entry changed right away. Choose it from the list.")?;
+        return Ok(reference_template(template, context.root, &file).into());
     }
-    let dir = format!("{}/{}", context.root, collection.path);
-    let existing = posto_backend::fs::list_dir_files(dir.clone(), Vec::new())?;
-    let group = FileGroup {
-        label: collection
-            .label
-            .clone()
-            .unwrap_or_else(|| collection.name.clone()),
-        path: dir,
-        files: existing,
-        ..FileGroup::default()
+    let folder = new_entry_folder(collection)
+        .ok_or("Posto doesn't know where this collection's files are.")?;
+    let dir = format!("{}/{folder}", context.root);
+    let dir = dir.trim_end_matches('/').to_string();
+    let group = folder_on_disk(dir, &context.config.layout);
+    let format = collection_format(context.root, collection, context.config);
+    let site = NewFileSite {
+        root: context.root,
+        config: context.config,
+        project: context.project,
+        io: &NativeIo,
     };
-    let created = build_new_file_from_values(context.root, &group, context.config, values);
-    posto_backend::fs::create_text_file(created.path.clone(), created.content.clone())?;
-    Ok(reference_value(
-        collection,
-        field,
-        &created.path,
-        values,
-        context,
-    ))
+    let created = build_filled_file(site, collection, &group, values, format)?;
+    created.create()?;
+    Ok(CreatedReference {
+        value: reference_value(collection, field, &created.path, values, context),
+        notices: created.notices,
+    })
 }
 
 /// The value a reference field stores for a file just created at `path`
 /// from `values`.
 pub fn reference_value(
-    collection: &ContentEntry,
+    collection: &Collection,
     field: &Field,
     path: &str,
     values: &Map<String, Value>,
     context: &FormContext,
 ) -> String {
-    let option = |key: &str| {
-        field
-            .options
-            .as_ref()
-            .and_then(|options| options.get(key))
-            .and_then(Value::as_str)
-    };
-    let frontmatter: BTreeMap<String, String> = values
-        .iter()
-        .filter_map(|(key, value)| match value {
-            Value::String(_) | Value::Number(_) | Value::Bool(_) => {
-                Some((key.clone(), posto_core::js::scalar_string(value)))
-            }
-            _ => None,
-        })
-        .collect();
     let title = ["title", "name"]
         .iter()
         .find_map(|key| values.get(*key).and_then(Value::as_str).map(str::to_string));
@@ -98,22 +105,28 @@ pub fn reference_value(
         name: path.rsplit('/').next().unwrap_or(path).to_string(),
         path: path.to_string(),
         title,
-        frontmatter: Some(frontmatter),
+        frontmatter: Some(named_scalars(values)),
         ..FileEntry::default()
     };
-    match (option("idScheme"), context.entry_ids) {
-        (Some("framework"), Some(ids)) => {
-            let base = format!("{}/{}/", context.root, collection.path);
-            let slug = created
-                .frontmatter
-                .as_ref()
-                .and_then(|frontmatter| frontmatter.get("slug"))
-                .map(String::as_str);
-            ids.derive(&js_slice_from(path, utf16_len(&base)), slug)
-        }
-        _ => match option("value") {
-            Some(template) => reference_template(template, context.root, &created),
-            None => root_relative(context.root, path),
+    value_of_file(collection, field, &created, context)
+}
+
+/// The value a reference field stores for a file.
+pub(crate) fn value_of_file(
+    collection: &Collection,
+    field: &Field,
+    file: &FileEntry,
+    context: &FormContext,
+) -> String {
+    let ids = || {
+        let FormContext { root, config, .. } = *context;
+        context.project.entry_ids(root, config, collection)
+    };
+    match (field.options.id_scheme, ids()) {
+        (Some(IdScheme::Framework), Some(ids)) => ids.of(&file.path, file.frontmatter.as_ref()),
+        _ => match &field.options.value {
+            Some(template) => reference_template(template, context.root, file),
+            None => root_relative(context.root, &file.path),
         },
     }
 }
@@ -123,9 +136,8 @@ mod tests {
     use super::*;
     use crate::form::Form;
     use posto_backend::paths::PathExt as _;
-    use posto_core::pagescms::config::parse_pages_config;
-    use posto_core::PathSegment;
-    use std::collections::HashMap;
+    use posto_core::project::detect::ProjectType;
+    use posto_core::{PathSegment, SiteConfig};
 
     /// Ported from `reference-entry-creation.test.tsx`: the draft is named
     /// "Untitled", renamed, saved as a new file named from the collection's
@@ -135,9 +147,12 @@ mod tests {
         let dir = tempfile::tempdir().expect("temp dir");
         let root = dir.path().to_text();
         std::fs::create_dir_all(dir.path().join("src/content/authors")).expect("authors dir");
-        let config = parse_pages_config(
-            "content:\n  - name: authors\n    label: Authors\n    type: collection\n    path: src/content/authors\n    filename: \"{primary}.md\"\n    fields:\n      - { name: title, label: Name, type: string, required: true }\n",
-        )
+        let config: SiteConfig = serde_json::from_value(serde_json::json!({
+            "content": [{
+                "name": "authors", "label": "Authors", "path": "src/content/authors", "filename": "{primary}.md",
+                "fields": [{"name": "title", "label": "Name", "type": "string", "required": true}]
+            }]
+        }))
         .expect("config");
         let collection = config.content[0].clone();
         let field: Field = serde_json::from_value(serde_json::json!({
@@ -150,23 +165,67 @@ mod tests {
         assert_eq!(draft.value(&title), Some(Value::String("Untitled".into())));
         draft.set_text(&title, "Ada Lovelace").expect("editable");
 
-        let listed = HashMap::new();
         let context = FormContext {
             config: &config,
             root: &root,
             groups: &[],
-            entry_ids: None,
+            project: &ProjectType::Generic.into(),
             developer_mode: false,
-            reference_files: &listed,
+            choices: None,
         };
         let value = create_reference_entry(&collection, &field, &draft.draft_values(), &context)
             .expect("created");
-        assert_eq!(value, "src/content/authors/ada-lovelace.md");
-        let written = std::fs::read_to_string(dir.path().join(&value)).expect("new entry");
+        assert_eq!(value.value, "src/content/authors/ada-lovelace.md");
+        let written = std::fs::read_to_string(dir.path().join(&value.value)).expect("new entry");
         assert!(written.contains("title: \"Ada Lovelace\""), "{written}");
         // A second entry with the same name doesn't overwrite the first.
         let again = create_reference_entry(&collection, &field, &draft.draft_values(), &context)
             .expect("created");
-        assert_eq!(again, "src/content/authors/ada-lovelace-2.md");
+        assert_eq!(again.value, "src/content/authors/ada-lovelace-2.md");
+    }
+
+    /// A place in a list is another entry's once the list changes.
+    #[test]
+    fn refers_to_a_data_entry_by_what_names_it() {
+        let dir = tempfile::tempdir().expect("temp dir");
+        let root = dir.path().to_text();
+        std::fs::write(dir.path().join("nav.yml"), "- name: Home\n").expect("data");
+        let config: SiteConfig = serde_json::from_value(serde_json::json!({
+            "content": [{
+                "name": "nav", "path": "nav.yml", "fields": [{"name": "name", "type": "string"}],
+                "dataFile": {"path": "nav.yml", "format": "yaml", "positional": true}
+            }]
+        }))
+        .expect("config");
+        let collection = &config.content[0];
+        let field = |options: serde_json::Value| -> Field {
+            let field =
+                serde_json::json!({"name": "link", "type": "reference", "options": options});
+            serde_json::from_value(field).expect("field")
+        };
+        let by_place = field(serde_json::json!({"collection": "nav"}));
+        let by_name = field(serde_json::json!({"collection": "nav", "value": "{primary}"}));
+        let values = serde_json::json!({"name": "About"});
+        let values = values.as_object().expect("values");
+        let groups = [data_group(&root, collection, "- name: Home\n").expect("group")];
+        let context = FormContext {
+            config: &config,
+            root: &root,
+            groups: &groups,
+            project: &ProjectType::Generic.into(),
+            developer_mode: false,
+            choices: None,
+        };
+        let create = |field| create_reference_entry(collection, field, values, &context);
+        assert!(create(&by_place).is_err());
+        assert_eq!(create(&by_name), Ok("About".to_string().into()));
+        let read = std::fs::read_to_string(dir.path().join("nav.yml")).expect("data");
+        assert_eq!(read, "- name: Home\n- name: \"About\"\n");
+        let options = |field| {
+            let files = &groups[0].files;
+            crate::form_model::reference_options(files, field, &root, None)
+        };
+        assert_eq!(options(&by_place), []);
+        assert_eq!(options(&by_name)[0].value, "Home");
     }
 }

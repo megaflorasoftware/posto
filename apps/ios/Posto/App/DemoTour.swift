@@ -72,6 +72,26 @@ final class DemoTour {
         await waitFor(timeout: 90) { model.view?.loading == false }
         await snap("sidebar", wait: 2)
 
+        // `-PostoTourOpen first.md,about.md`: only these files.
+        if let wanted = LaunchOptions.tourFiles {
+            func files(in nodes: [TreeNode]) -> [TreeFile] {
+                nodes.flatMap { $0.files + files(in: $0.children) }
+            }
+            let known = (model.view?.looseFiles ?? []) + files(in: model.view?.tree ?? [])
+            for name in wanted {
+                guard let file = known.first(where: { $0.path.hasSuffix(name) || $0.key.hasSuffix(name) || $0.label == name }) else {
+                    print("No file for the tour: \(name). There are \(known.map(\.key))")
+                    continue
+                }
+                model.selectedKey = nil
+                try? await Task.sleep(for: .seconds(0.8))
+                model.selectedKey = file.key
+                await waitFor(timeout: 30) { model.document?.key == file.key }
+                await snap(name.replacingOccurrences(of: "/", with: "-"), wait: 2)
+            }
+            return finish()
+        }
+
         let preferred = ["writing", "blog", "posts"]
         let tree = model.view?.tree ?? []
         let isMarkdown = { (file: TreeFile) in file.name.hasSuffix(".md") || file.name.hasSuffix(".mdx") }

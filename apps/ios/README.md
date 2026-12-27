@@ -8,7 +8,7 @@ underneath is the same code the Tauri apps run:
 
 ```
 SwiftUI views ──► Swift models ──► engine.js in JavaScriptCore ──► Rust bridge
- (Posto/Views)     (Posto/Models)   (engine/, @posto/core+editor)   (native/, posto-backend)
+ (Posto/Views)     (Posto/Models)   (engine/, @posto/core+editor)   (native/, posto-engine)
 ```
 
 - **`engine/`** bundles `@posto/core` and the non-React parts of
@@ -17,7 +17,8 @@ SwiftUI views ──► Swift models ──► engine.js in JavaScriptCore ─�
   `@posto/ipc` resolves to `engine/src/ipc.ts`, which sends commands to the
   native transport. The browser mock (`@posto/ipc/mock`) doubles as the
   **demo backend**.
-- **`native/`** exposes `crates/posto-backend`'s commands, under the names the
+- **`native/`** exposes `crates/posto-backend`'s commands, and what
+  `crates/posto-engine` says about a site and its schemas, under the names the
   Tauri app uses, through one C function, `posto_invoke(command, argsJSON)`,
   packaged as `PostoNative.xcframework`.
 - **`Posto/`** is the app: `Engine/` hosts the script, `Models/` hold

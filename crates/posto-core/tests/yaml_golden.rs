@@ -42,7 +42,7 @@ fn path(value: &Value) -> Vec<PathSegment> {
 const TIMESTAMP: &str =
     r"^\d{4}-\d{2}-\d{2}(?:[Tt ]\d{2}:\d{2}:\d{2}(?:\.\d+)?(?:Z|[+-]\d{2}(?::?\d{2})?)?)?$";
 
-/// Runs one op the way `packages/core/src/pagescms/frontmatter.ts` does.
+/// Runs one op the way `packages/core/src/site/frontmatter.ts` does.
 fn apply(doc: &mut YamlDoc, op: &Value) {
     let p = path(&op["path"]);
     match op["op"].as_str().expect("op") {

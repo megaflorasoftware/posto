@@ -1,0 +1,183 @@
+{
+  "$ref": "#/definitions/text",
+  "definitions": {
+    "text": {
+      "type": "object",
+      "properties": {
+        "plain": {
+          "type": "string"
+        },
+        "short": {
+          "type": "string",
+          "minLength": 2,
+          "maxLength": 10
+        },
+        "exact": {
+          "type": "string",
+          "minLength": 4,
+          "maxLength": 4
+        },
+        "filled": {
+          "type": "string",
+          "minLength": 1
+        },
+        "twice": {
+          "type": "string",
+          "minLength": 5,
+          "maxLength": 7
+        },
+        "email": {
+          "type": "string",
+          "format": "email"
+        },
+        "url": {
+          "type": "string",
+          "format": "uri"
+        },
+        "uuid": {
+          "type": "string",
+          "format": "uuid"
+        },
+        "slug": {
+          "type": "string",
+          "pattern": "^[a-z0-9-]+$",
+          "errorMessage": {
+            "pattern": "Lowercase only"
+          }
+        },
+        "loose": {
+          "type": "string",
+          "pattern": "^a.c$"
+        },
+        "several": {
+          "type": "string",
+          "allOf": [
+            {
+              "pattern": "^a"
+            },
+            {
+              "pattern": "b$"
+            }
+          ]
+        },
+        "starts": {
+          "type": "string",
+          "pattern": "^https\\:\\/\\/x\\.y"
+        },
+        "ends": {
+          "type": "string",
+          "pattern": "\\.png$"
+        },
+        "holds": {
+          "type": "string",
+          "pattern": "a\\+b"
+        },
+        "neat": {
+          "type": "string"
+        },
+        "day": {
+          "type": "string",
+          "format": "date"
+        },
+        "moment": {
+          "type": "string",
+          "format": "date-time"
+        },
+        "zoned": {
+          "type": "string",
+          "format": "date-time"
+        },
+        "clock": {
+          "type": "string",
+          "format": "time"
+        },
+        "span": {
+          "type": "string",
+          "format": "duration"
+        },
+        "ids": {
+          "type": "object",
+          "properties": {
+            "a": {
+              "type": "string",
+              "pattern": "^[0-9a-z]+$"
+            },
+            "b": {
+              "type": "string",
+              "pattern": "^[a-zA-Z0-9_-]{21}$"
+            },
+            "c": {
+              "type": "string",
+              "pattern": "^[0-9A-HJKMNP-TV-Z]{26}$"
+            },
+            "d": {
+              "type": "string",
+              "pattern": "^(\\p{Extended_Pictographic}|\\p{Emoji_Component})+$"
+            }
+          },
+          "required": [
+            "a",
+            "b",
+            "c",
+            "d"
+          ],
+          "additionalProperties": false
+        },
+        "described": {
+          "type": "string",
+          "description": "What it is",
+          "markdownDescription": "What it is"
+        },
+        "describedLast": {
+          "type": "string",
+          "minLength": 2,
+          "description": "Two",
+          "markdownDescription": "Two"
+        },
+        "mailOr": {
+          "anyOf": [
+            {
+              "type": "string",
+              "format": "email"
+            },
+            {
+              "type": "string",
+              "const": ""
+            }
+          ]
+        },
+        "$schema": {
+          "type": "string"
+        }
+      },
+      "required": [
+        "plain",
+        "short",
+        "exact",
+        "filled",
+        "twice",
+        "email",
+        "url",
+        "uuid",
+        "slug",
+        "loose",
+        "several",
+        "starts",
+        "ends",
+        "holds",
+        "neat",
+        "day",
+        "moment",
+        "zoned",
+        "clock",
+        "span",
+        "ids",
+        "described",
+        "describedLast",
+        "mailOr"
+      ],
+      "additionalProperties": false
+    }
+  },
+  "$schema": "http://json-schema.org/draft-07/schema#"
+}

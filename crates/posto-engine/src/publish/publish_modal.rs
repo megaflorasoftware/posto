@@ -6,7 +6,7 @@ use super::git_sync::{MediaPublishState, PublishStage};
 use super::publish_notes::{
     delete_note, kept_copy_notes, plural, publish_stage_label, upload_notes,
 };
-use posto_backend::git::ChangedFile;
+use posto_backend::git::{ChangedFile, LeftOut};
 use std::collections::HashSet;
 
 /// The commit message the dialog starts with. It must match the backend's
@@ -193,6 +193,33 @@ pub fn publish_dialog(
         progress,
         scope: scope_label.map(|label| format!("Showing changes in {label}")),
     }
+}
+
+/// What the dialog says about files that aren't published because the site's
+/// tools wrote them. Its details stay folded away until asked for.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct LeftOutNote {
+    pub toggle: String,
+    pub paths: Vec<String>,
+}
+
+pub const LEFT_OUT_REASON: &str = "Your site's tools wrote this, and write it again when the \
+     site is built, so Posto doesn't publish it. If your site does need it in its repository, \
+     commit it once with Git, and Posto will publish it from then on.";
+
+pub const IGNORE_LEFT_OUT: &str = "Add to .gitignore";
+
+/// `None` when nothing is left out.
+pub fn left_out_note(left_out: &[LeftOut]) -> Option<LeftOutNote> {
+    let toggle = match left_out {
+        [] => return None,
+        [only] => format!("{} is left out", only.path),
+        several => format!("{} generated items are left out", several.len()),
+    };
+    Some(LeftOutNote {
+        toggle,
+        paths: left_out.iter().map(|item| item.path.clone()).collect(),
+    })
 }
 
 /// What closing the dialog does.

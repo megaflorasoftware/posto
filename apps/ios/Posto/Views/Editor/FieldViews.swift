@@ -12,7 +12,8 @@ struct FieldSections: View {
     var header: AnyView?
 
     var body: some View {
-        let visible = fields.filter { !$0.hidden }
+        let record = state.values.value(at: base)
+        let visible = fields.filter { $0.isShown(in: record) }
         let simple = visible.filter { !$0.list && $0.type != "object" }
         let grouped = visible.filter { $0.list || $0.type == "object" }
         if !simple.isEmpty || header != nil {
@@ -33,7 +34,7 @@ struct FieldSections: View {
                 } header: {
                     Text(field.displayLabel)
                 } footer: {
-                    FieldFooter(field: field, error: state.errors[path.dotted])
+                    FieldFooter(field: field, error: state.errors[path.dotted], inherited: state.inherited?[path.dotted])
                 }
             }
         }
@@ -49,7 +50,9 @@ struct NestedFields: View {
     var document: DocumentModel?
 
     var body: some View {
-        ForEach(fields.filter { !$0.hidden }) { field in
+        let record = state.values.value(at: base)
+        if let kept = record?.keptText { KeptValue(text: kept) }
+        ForEach(record?.keptText == nil ? fields.filter { $0.isShown(in: record) } : []) { field in
             let path = base + [.key(field.name)]
             if field.list {
                 NavigationLink {
@@ -60,7 +63,8 @@ struct NestedFields: View {
                     }
                     .navigationTitle(field.label)
                 } label: {
-                    LabeledContent(field.displayLabel, value: "\(state.values.value(at: path)?.arrayValue?.count ?? 0) items")
+                    let value = state.values.value(at: path)
+                    LabeledContent(field.displayLabel, value: value?.keptText == nil ? "\(value?.arrayValue?.count ?? 0) items" : "Kept as it is")
                 }
             } else if field.type == "object" {
                 DisclosureGroup(field.displayLabel) {
@@ -82,18 +86,34 @@ extension DocumentView {
         guard let error = form?.parseError?.trimmingCharacters(in: .whitespacesAndNewlines) else { return nil }
         if isData { return "Form editing is unavailable: \(error)" }
         let fix = tabs.contains("raw") ? " Fix it in the raw file view." : ""
-        return "Form editing is unavailable: the frontmatter has a YAML syntax error.\(fix)\n\n\(error)"
+        return "Form editing is unavailable: the frontmatter can't be read.\(fix)\n\n\(error)"
     }
 }
 
 struct FieldFooter: View {
     let field: FieldView
     let error: String?
+    /// What the file inherits for the field.
+    let inherited: String?
 
     var body: some View {
         VStack(alignment: .leading, spacing: 2) {
             if let error { Text(error).foregroundStyle(.red) }
+            if let inherited { Text(inherited) }
             if let description = field.description, !description.isEmpty { Text(description) }
+        }
+    }
+}
+
+/// A value that doesn't fit its field, as the file has it. Editing it would
+/// lose what's there, so only the raw file changes it.
+struct KeptValue: View {
+    let text: String
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 4) {
+            Text(text).font(.callout.monospaced()).foregroundStyle(.secondary).textSelection(.enabled)
+            Text("It's kept as it is. Edit it in the raw file.").font(.caption).foregroundStyle(.secondary)
         }
     }
 }
@@ -117,7 +137,8 @@ struct FieldRow: View {
     /// Developer mode: fields of collection entries (data collections' too,
     /// as on desktop) can carry `.posto` templates and row counts.
     private var templatable: Bool {
-        guard let document, sink.formTarget == "document", showLabel, document.repo.app.developerMode,
+        guard let document, sink.formTarget == "document", showLabel, field.inBlock != true,
+              document.repo.app.developerMode,
               document.view.collectionLabel != nil
         else { return false }
         return !path.contains { if case .index = $0 { return true } else { return false } }
@@ -125,9 +146,16 @@ struct FieldRow: View {
 
     var body: some View {
         VStack(alignment: .leading, spacing: 6) {
-            control
+            if let kept = value?.keptText {
+                LabeledField(label: label) { KeptValue(text: kept) }
+            } else {
+                control
+            }
             if let error {
                 Text(error).font(.caption).foregroundStyle(.red)
+            }
+            if showLabel, let inherited = state.inherited?[path.dotted] {
+                Text(inherited).font(.caption).foregroundStyle(.secondary)
             }
             if showLabel, let description = field.description, !description.isEmpty, field.type != "boolean" {
                 Text(description).font(.caption).foregroundStyle(.secondary)
@@ -191,10 +219,11 @@ struct FieldRow: View {
                     }
                 }
             }
+            .disabled(field.locked)
         case "number":
             LabeledField(label: label) {
                 BufferedTextField(
-                    placeholder: field.label,
+                    placeholder: field.placeholder ?? field.label,
                     source: value?.stringValue ?? "",
                     target: FieldTarget(sink, path),
                     disabled: field.locked,
@@ -254,7 +283,7 @@ struct FieldRow: View {
         LabeledField(label: label) {
             HStack(alignment: .top) {
                 BufferedTextField(
-                    placeholder: field.label,
+                    placeholder: field.placeholder ?? field.label,
                     source: value?.stringValue ?? "",
                     target: FieldTarget(sink, path),
                     lines: lines,
@@ -512,9 +541,10 @@ struct ListFieldSection: View {
     @State private var referenceLabels: [String: [String: String]] = [:]
 
     var body: some View {
+        let kept = state.values.value(at: path)?.keptText
         let items = state.values.value(at: path)?.arrayValue ?? []
         let canRemove = items.count > (field.listMin ?? 0)
-        let canAdd = field.listMax.map { items.count < $0 } ?? true
+        let canAdd = kept == nil && (field.listMax.map { items.count < $0 } ?? true)
         let item = FieldView(
             name: field.name, type: field.type, label: field.label, showLabel: false,
             description: nil, required: false, hidden: false, list: false, listMin: nil, listMax: nil,
@@ -525,6 +555,7 @@ struct ListFieldSection: View {
             imageLibrary: field.imageLibrary
         )
         Section {
+            if let kept { KeptValue(text: kept) }
             ForEach(Array(items.indices), id: \.self) { index in
                 let itemPath = path + [.index(index)]
                 Group {
@@ -611,7 +642,7 @@ struct ListFieldSection: View {
         } header: {
             Text(field.displayLabel)
         } footer: {
-            FieldFooter(field: field, error: state.errors[path.dotted])
+            FieldFooter(field: field, error: state.errors[path.dotted], inherited: state.inherited?[path.dotted])
         }
     }
 
@@ -765,7 +796,7 @@ struct ObjectItemSummary: View {
     var referenceLabels: [String: [String: String]] = [:]
 
     var body: some View {
-        let image = Self.imageDescendant(field.fields)
+        let image = Self.imageDescendant(fields)
         let stored = image.flatMap { Self.descendantString(value, $0) }
         HStack(spacing: 12) {
             if let image, sink.picksImages {
@@ -779,12 +810,28 @@ struct ObjectItemSummary: View {
                 .frame(width: 44, height: 44)
                 .clipShape(.rect(cornerRadius: 6))
             }
-            Text(stored?.lastPathComponent ?? summary).lineLimit(1)
+            Text(summary(stored?.lastPathComponent ?? firstText)).lineLimit(1)
         }
     }
 
-    private var summary: String {
-        for child in field.fields {
+    /// The fields the item has: a block's are those of its kind.
+    private var fields: [FieldView] {
+        guard let key = field.blockKey else { return field.fields }
+        return field.fields.filter { $0.name != key && $0.inBlock == true && $0.isShown(in: value) }
+    }
+
+    /// Which kind of block it is, and what its first value is.
+    private func summary(_ text: String?) -> String {
+        guard let key = field.blockKey, let kind = value[key]?.stringValue, !kind.isEmpty else {
+            return text ?? "Item \(index + 1)"
+        }
+        let kinds = field.fields.first { $0.name == key }?.selectValues ?? []
+        let label = kinds.first { $0.value == kind }?.label ?? kind
+        return text.map { "\(label): \($0)" } ?? label
+    }
+
+    private var firstText: String? {
+        for child in fields {
             switch value[child.name] {
             case .string(let text) where !text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty:
                 return child.type == "reference" ? referenceLabels[child.name]?[text] ?? text : text
@@ -794,7 +841,7 @@ struct ObjectItemSummary: View {
                 continue
             }
         }
-        return "Item \(index + 1)"
+        return nil
     }
 
     /// The field names down to the first visible image anywhere in an item

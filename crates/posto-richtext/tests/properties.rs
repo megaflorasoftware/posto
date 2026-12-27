@@ -5,6 +5,7 @@
 
 use posto_richtext::commands::{self, keymap, Command, Content, InsertOptions};
 use posto_richtext::input_rules;
+use posto_richtext::markdown::BodySyntax;
 use posto_richtext::model::{check, node_from_json, Attrs, Node};
 use posto_richtext::state::{EditorConfig, EditorState, Selection, Transaction};
 use proptest::prelude::*;
@@ -255,7 +256,7 @@ proptest! {
     fn random_edits_stay_valid(blocks in blocks_strategy(), ops in ops_strategy(), mdx in any::<bool>()) {
         let doc = document(&blocks);
         let selection = Selection::at_start(&doc);
-        let mut state = EditorState::with_selection(doc, selection, EditorConfig { mdx, ..EditorConfig::default() });
+        let mut state = EditorState::with_selection(doc, selection, EditorConfig { syntax: if mdx { BodySyntax::MDX } else { BodySyntax::MARKDOWN }, ..EditorConfig::default() });
         state.clock = Some(1_000_000);
         for (kind, op, a, b, param) in ops {
             let selection = selection_at(&state.doc, a as usize, b as usize, param);

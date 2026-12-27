@@ -11,6 +11,7 @@ use gpui_kit::component::select::{SelectEvent, SelectState};
 use gpui_kit::{prelude::*, *};
 use posto_core::{MediaLibrary, ValuePath};
 use posto_engine::form_model::SelectValue;
+use std::sync::Arc;
 
 #[derive(Clone)]
 pub struct Choice(SelectValue);
@@ -39,6 +40,15 @@ pub struct Control {
     kind: Kind,
 }
 
+impl Control {
+    pub(super) fn library(&self) -> Option<&Entity<LibraryField>> {
+        match &self.kind {
+            Kind::Library(field) => Some(field),
+            _ => None,
+        }
+    }
+}
+
 enum Kind {
     Text(Entity<InputState>),
     Number(Entity<InputState>, Range),
@@ -50,7 +60,7 @@ enum Kind {
     },
     Select {
         state: Entity<Choices>,
-        options: Vec<SelectValue>,
+        options: Arc<Vec<SelectValue>>,
     },
     Library(Entity<LibraryField>),
 }
@@ -134,6 +144,7 @@ impl FieldForm {
         slot: Slot,
         value: &str,
         rows: Option<u32>,
+        placeholder: Option<String>,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> Entity<TextareaState> {
@@ -146,6 +157,7 @@ impl FieldForm {
                         Some(rows) => area.rows(rows as usize),
                         None => area.auto_grow(3, 40),
                     }
+                    .placeholder(placeholder.unwrap_or_default())
                     .default_value(value.to_string());
                     if slot.prose {
                         spelling::check_field(&mut area, cx);
@@ -175,6 +187,7 @@ impl FieldForm {
         slot: Slot,
         text: &str,
         range: Range,
+        placeholder: Option<String>,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> Entity<InputState> {
@@ -187,6 +200,7 @@ impl FieldForm {
                     let input = InputState::new(window, cx)
                         .validate(|text, _| is_partial_number(text))
                         .step(1.)
+                        .placeholder(placeholder.unwrap_or_default())
                         .default_value(text.to_string());
                     let input = match range.min {
                         Some(min) => input.min(min),
@@ -211,19 +225,9 @@ impl FieldForm {
                                 });
                             }
                         }
-                        InputEvent::Blur => {
-                            let Ok(number) = text.parse::<f64>() else {
-                                return cx.notify();
-                            };
-                            let clamped = number
-                                .max(range.min.unwrap_or(f64::MIN))
-                                .min(range.max.unwrap_or(f64::MAX));
-                            if clamped != number {
-                                this.change(&id, cx, |form, path| {
-                                    form.set_number(path, Some(clamped))
-                                });
-                            }
-                        }
+                        // What was on its way to a number goes back to the
+                        // one the form has.
+                        InputEvent::Blur => cx.notify(),
                         _ => {}
                     }
                 })
@@ -313,7 +317,7 @@ impl FieldForm {
         &mut self,
         slot: Slot,
         value: Option<&str>,
-        options: &[SelectValue],
+        options: &Arc<Vec<SelectValue>>,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> Entity<Choices> {
@@ -332,7 +336,7 @@ impl FieldForm {
                 },
                 shown,
             )) => {
-                let stale = current != options;
+                let stale = current != *options;
                 if stale || shown != value.unwrap_or_default() {
                     state.update(cx, |state, cx| {
                         if stale {
@@ -341,7 +345,7 @@ impl FieldForm {
                         select(state, window, cx);
                     });
                 }
-                (state, if stale { options.to_vec() } else { current })
+                (state, options.clone())
             }
             _ => {
                 let state = cx.new(|cx| {
@@ -357,7 +361,7 @@ impl FieldForm {
                     });
                 })
                 .detach();
-                (state, options.to_vec())
+                (state, options.clone())
             }
         };
         self.keep(

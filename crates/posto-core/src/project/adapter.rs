@@ -1,79 +1,28 @@
-//! What each framework adapter provides: derived config, invalidation rules,
-//! preview routes, site URLs and optional capabilities. Adapters are
-//! stateless; `registry` hands out `&'static dyn ProjectAdapter`.
+//! What each framework provides: layout, routes, dev server, build output and
+//! what a change affects. Adapters are stateless. The rest of the code asks a
+//! [`Project`](crate::project::Project), which has a framework and its content
+//! sources.
 
-use crate::project::detect::ProjectType;
-use crate::project::entry_ids::EntryIdSource;
-use crate::types::{Diagnostic, Field, MediaEntry, PagesConfig, ProjectIo};
-use regex::Regex;
+use crate::js::ast::Import;
+use crate::project::content_source::ContentSource;
+use crate::project::detect::{project_markers, Marker, ProjectType};
+use crate::project::dev_server::FrameworkServer;
+use crate::project::layout::SiteLayout;
+use crate::project::routes::{FileRoute, PageList, SiteFiles};
+use crate::project::Project;
+use crate::shortcodes::{Content, Shortcodes, TagForm};
+use crate::types::{Diagnostic, Field, ProjectIo, SiteConfig};
+use chrono::{DateTime, FixedOffset};
 use serde::{Deserialize, Serialize};
+use std::collections::HashMap;
+use std::sync::Arc;
 
 pub type ProjectDiagnostic = Diagnostic;
 
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub struct DerivedConfig {
-    pub config: PagesConfig,
+    pub config: SiteConfig,
     pub diagnostics: Vec<ProjectDiagnostic>,
-}
-
-#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
-pub struct FileRoute {
-    pub route: String,
-    pub certain: bool,
-}
-
-/// Astro and other static-site generators commonly serve both `/post` and
-/// `/post/`. Treat those spellings as the same page when syncing preview
-/// navigation back to a source file.
-pub fn routes_equal(left: &str, right: &str) -> bool {
-    let normalized = |route: &str| {
-        if route == "/" {
-            route.to_string()
-        } else {
-            route.trim_end_matches('/').to_string()
-        }
-    };
-    normalized(left) == normalized(right)
-}
-
-/// A file that may name the site's public URL, and how to read it.
-#[derive(Clone, Debug)]
-pub struct SiteUrlSource {
-    pub path: String,
-    pub extract: fn(&str) -> Option<String>,
-}
-
-#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
-pub struct PathMatcher {
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub prefix: Option<String>,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub exact: Option<String>,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub glob: Option<String>,
-}
-
-impl PathMatcher {
-    pub fn exact(path: impl Into<String>) -> Self {
-        Self {
-            exact: Some(path.into()),
-            ..Self::default()
-        }
-    }
-
-    pub fn prefix(path: impl Into<String>) -> Self {
-        Self {
-            prefix: Some(path.into()),
-            ..Self::default()
-        }
-    }
-
-    pub fn glob(pattern: impl Into<String>) -> Self {
-        Self {
-            glob: Some(pattern.into()),
-            ..Self::default()
-        }
-    }
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, Serialize, Deserialize)]
@@ -84,31 +33,50 @@ pub enum InvalidationScope {
     MediaLibraries,
     DataDocuments,
     SiteUrl,
+    /// Which page each file makes.
+    Routes,
     ProjectType,
     WorkspaceLayout,
 }
 
-#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+/// What to read again after a change to any of some files.
+#[derive(Clone, Debug, PartialEq, Eq)]
 pub struct InvalidationRule {
-    pub paths: Vec<PathMatcher>,
     pub refresh: InvalidationScope,
+    /// Relative to the site. `*` stands for part of a name, and `**` for
+    /// anything, so `**.html` is every such file.
+    pub paths: Vec<String>,
 }
 
-#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(rename_all = "camelCase")]
+impl InvalidationRule {
+    pub fn new<S: Into<String>>(
+        refresh: InvalidationScope,
+        paths: impl IntoIterator<Item = S>,
+    ) -> Self {
+        Self {
+            refresh,
+            paths: paths.into_iter().map(Into::into).collect(),
+        }
+    }
+}
+
+/// A file or folder to leave alone, relative to the site, except for some
+/// paths directly in it.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct IgnoreRule {
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub prefix: Option<String>,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub glob: Option<String>,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub except_prefixes: Option<Vec<String>>,
+    pub path: String,
+    pub except: Vec<String>,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct ComponentRef {
+    /// A name to use for it: a JavaScript identifier with a leading capital.
     pub name: String,
+    /// Empty for one that comes with the framework.
     pub path: String,
+    /// The name the file exports it by. `None` is the default export.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub export: Option<String>,
 }
 
 /// A component's editable props, from its source.
@@ -121,121 +89,241 @@ pub struct ComponentFields {
     pub slots: Option<Vec<String>>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub has_default_slot: Option<bool>,
+    /// It takes content that isn't Markdown, such as code.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub verbatim_content: bool,
+}
+
+impl ComponentFields {
+    pub fn of_shortcode(fields: Vec<Field>, content: Content) -> Self {
+        Self {
+            fields,
+            slots: Some(Vec::new()),
+            has_default_slot: Some(content == Content::Markdown),
+            verbatim_content: content == Content::Verbatim,
+            ..Self::default()
+        }
+    }
+
+    fn content(&self) -> Content {
+        match (self.verbatim_content, self.has_default_slot) {
+            (true, _) => Content::Verbatim,
+            (false, Some(true)) => Content::Markdown,
+            _ => Content::None,
+        }
+    }
+}
+
+/// The components that every document of a site can use without importing them,
+/// by name.
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct SiteComponents {
+    pub fields: HashMap<String, ComponentFields>,
+    pub shortcodes: Arc<Shortcodes>,
+}
+
+impl SiteComponents {
+    pub fn load(
+        source: Option<&dyn ComponentSchemaSource>,
+        root: &str,
+        config: &SiteConfig,
+        io: &dyn ProjectIo,
+    ) -> Self {
+        let Some(source) = source.filter(|source| source.form() != TagForm::Jsx) else {
+            return Self::default();
+        };
+        let mut fields = HashMap::new();
+        for component in source.list_components(root, io).unwrap_or_default() {
+            // One that can't be read stays as it is in the text.
+            if let Ok(Some(own)) = source.component_fields(&component, io, Some(config)) {
+                fields.insert(component.name, own);
+            }
+        }
+        let contents = fields
+            .iter()
+            .map(|(name, own)| (name.clone(), own.content()));
+        Self {
+            shortcodes: Arc::new(contents.collect()),
+            fields,
+        }
+    }
 }
 
 pub trait ComponentSchemaSource: Send + Sync {
-    fn component_dirs(&self, root: &str) -> Vec<String>;
+    /// How they're written in a document. Only those in JSX are imported.
+    fn form(&self) -> TagForm;
     fn list_components(&self, root: &str, io: &dyn ProjectIo) -> Result<Vec<ComponentRef>, String>;
     /// `None` when the framework doesn't own a schema for this component.
     fn component_fields(
         &self,
         component: &ComponentRef,
         io: &dyn ProjectIo,
-        config: Option<&PagesConfig>,
+        config: Option<&SiteConfig>,
     ) -> Result<Option<ComponentFields>, String>;
-    fn import_for(&self, component: &ComponentRef, document_path: &str) -> String;
-}
-
-#[derive(Clone, Copy)]
-pub struct Capabilities {
-    pub media_libraries: bool,
-    pub data_documents: bool,
-    pub component_blocks: Option<&'static dyn ComponentSchemaSource>,
-    pub entry_ids: Option<&'static dyn EntryIdSource>,
-}
-
-impl std::fmt::Debug for Capabilities {
-    fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        formatter
-            .debug_struct("Capabilities")
-            .field("media_libraries", &self.media_libraries)
-            .field("data_documents", &self.data_documents)
-            .field("component_blocks", &self.component_blocks.is_some())
-            .field("entry_ids", &self.entry_ids.is_some())
-            .finish()
+    /// The statement that imports a component into a document as `local`, if it
+    /// has to be.
+    fn import_for(
+        &self,
+        _component: &ComponentRef,
+        _document_path: &str,
+        _local: &str,
+        _io: &dyn ProjectIo,
+    ) -> Option<String> {
+        None
+    }
+    /// The component an import in a document binds, or `None` when it binds
+    /// something else or its file can't be found.
+    fn imported_component(
+        &self,
+        _document_path: &str,
+        _import: &Import,
+        _io: &dyn ProjectIo,
+    ) -> Option<ComponentRef> {
+        None
     }
 }
 
+/// Where a site's base path is needed.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct BaseUse {
+    /// The framework doesn't add it to the addresses in a text.
+    pub in_text: bool,
+    /// The framework's server has the pages under it too.
+    pub in_preview: bool,
+}
+
+/// How a site is built and served. What its entries are is up to its
+/// [`ContentSource`]s, of which a framework can be one itself.
 pub trait ProjectAdapter: Send + Sync {
     fn kind(&self) -> ProjectType;
-    /// Media fallback applied only when neither Pages CMS nor derived config declares one.
-    fn default_media(&self) -> Vec<MediaEntry>;
-    fn load_derived_config(
-        &self,
-        root: &str,
-        io: &dyn ProjectIo,
-    ) -> Result<Option<DerivedConfig>, String>;
-    fn invalidations(&self, root: &str, config: Option<&PagesConfig>) -> Vec<InvalidationRule>;
-    fn route_for_file(&self, root: &str, path: &str, content: &str) -> Option<FileRoute>;
-    fn site_url_sources(&self, root: &str) -> Vec<SiteUrlSource>;
-    fn watch_ignores(&self) -> Vec<IgnoreRule>;
-    fn capabilities(&self) -> Capabilities;
-}
-
-fn matches(path: &str, matcher: &PathMatcher) -> bool {
-    if matcher
-        .exact
-        .as_deref()
-        .is_some_and(|exact| !exact.is_empty() && path == exact)
-    {
-        return true;
+    /// The source for the framework's own content, if it has a notion of that.
+    /// It's in every site of the framework.
+    fn content(&self) -> Option<&'static dyn ContentSource> {
+        None
     }
-    if matcher
-        .prefix
-        .as_deref()
-        .is_some_and(|prefix| !prefix.is_empty() && path.starts_with(prefix))
-    {
-        return true;
+    /// Which of two frameworks a site with markers of both has: the one with
+    /// more. Those that others are built on have less.
+    fn precedence(&self) -> u8 {
+        2
     }
-    if let Some(glob) = matcher.glob.as_deref().filter(|glob| !glob.is_empty()) {
-        // JavaScript's `.` stops at line terminators.
-        const ANY: &str = "[^\\n\\r\\u{2028}\\u{2029}]";
-        let mut pattern = String::from("^");
-        let mut chars = glob.chars().peekable();
-        while let Some(char) = chars.next() {
-            match char {
-                '*' if chars.peek() == Some(&'*') => {
-                    chars.next();
-                    pattern.push_str(ANY);
-                    pattern.push('*');
-                }
-                '*' => pattern.push_str("[^/]*"),
-                '?' => pattern.push_str("[^/]"),
-                char => pattern.push_str(&regex::escape(&char.to_string())),
-            }
+    /// The time by the site's own clock, for new entries.
+    fn now(&self, _root: &str, _io: &dyn ProjectIo) -> DateTime<FixedOffset> {
+        chrono::Local::now().fixed_offset()
+    }
+    /// What its sites are recognized by.
+    fn markers(&self) -> Vec<Marker>;
+    /// Folders in its sites that can look like sites themselves, as a theme
+    /// does with its own config.
+    fn own_folders(&self) -> &'static [&'static str] {
+        &[]
+    }
+    /// Where the site keeps its static files and images. It has nothing in it
+    /// that the framework's builds write.
+    fn layout(&self, root: &str, io: &dyn ProjectIo) -> SiteLayout;
+    /// Whether [`ProjectAdapter::layout`] is only a guess, as where files are is
+    /// up to a tool that nobody knows.
+    fn guesses_layout(&self) -> bool {
+        false
+    }
+    /// Who has to know the path that the site is under: whoever writes an
+    /// address in a text, and whoever asks its server for a page.
+    fn base_use(&self, _root: &str, _io: &dyn ProjectIo) -> BaseUse {
+        BaseUse {
+            in_text: true,
+            in_preview: true,
         }
-        pattern.push('$');
-        return Regex::new(&pattern).is_ok_and(|regex| regex.is_match(path));
     }
-    false
+    /// What a change to the site's files affects, besides what kind of project
+    /// it is. For a framework that is a source too, this has the rules for its
+    /// content as well.
+    fn invalidations(&self, config: Option<&SiteConfig>) -> Vec<InvalidationRule>;
+    /// The pages that the site's files make, as far as the framework's
+    /// conventions and the site's settings tell. For a file with several, the
+    /// likeliest comes first.
+    fn file_routes(&self, site: &SiteFiles) -> Vec<FileRoute>;
+    /// How the framework lists its pages itself, if it can.
+    fn page_list(&self, _root: &str, _io: &dyn ProjectIo) -> Option<PageList> {
+        None
+    }
+    /// The site's public address in the framework's config, as written there.
+    fn site_address(&self, _root: &str, _io: &dyn ProjectIo) -> Option<String> {
+        None
+    }
+    fn dev_server(&self, root: &str, io: &dyn ProjectIo) -> Result<FrameworkServer, String>;
+    /// Files and folders that the framework's builds and installs write,
+    /// relative to the site. They aren't source: they're left out when
+    /// listing, watching and, unless the site commits them, publishing.
+    fn output_paths(&self, root: &str, io: &dyn ProjectIo) -> Vec<String>;
+    /// Whether files in the folder `name` at the top of the site can be pages.
+    /// It's asked about folders with names that are mostly for build output.
+    fn has_pages_in(&self, _root: &str, _name: &str, _io: &dyn ProjectIo) -> bool {
+        false
+    }
+    /// What else the framework writes by itself, such as its state. It's
+    /// neither watched nor published.
+    fn watch_ignores(&self) -> Vec<IgnoreRule> {
+        Vec::new()
+    }
+    /// Folders that hold packages, such as themes: a folder each, relative to
+    /// the site. One that's fetched rather than part of the site isn't listed.
+    fn package_folders(&self, _root: &str, _io: &dyn ProjectIo) -> Vec<String> {
+        Vec::new()
+    }
 }
 
-/// Refresh scopes for the rules some changed path matches, de-duplicated in
-/// rule order.
+/// Whether a rule's glob takes a path. These run for every file that a pull
+/// changes, so they aren't compiled.
+fn takes(glob: &[u8], path: &[u8]) -> bool {
+    match glob {
+        [] => path.is_empty(),
+        [b'*', b'*', rest @ ..] => (0..=path.len()).any(|at| takes(rest, &path[at..])),
+        [b'*', rest @ ..] => {
+            let name = path.iter().take_while(|byte| **byte != b'/').count();
+            (0..=name).any(|at| takes(rest, &path[at..]))
+        }
+        [first, rest @ ..] => path.first() == Some(first) && takes(rest, &path[1..]),
+    }
+}
+
+/// The scopes to read again after a change to these paths, relative to the
+/// site, in the order of the rules.
 pub fn invalidation_scopes_for_rules<S: AsRef<str>>(
     rules: &[InvalidationRule],
     paths: &[S],
 ) -> Vec<InvalidationScope> {
     let mut scopes = Vec::new();
     for rule in rules {
-        let hit = paths.iter().any(|path| {
-            rule.paths
-                .iter()
-                .any(|matcher| matches(path.as_ref(), matcher))
-        });
-        if hit && !scopes.contains(&rule.refresh) {
+        let is_hit = |path: &S| {
+            let path = path.as_ref().as_bytes();
+            rule.paths.iter().any(|glob| takes(glob.as_bytes(), path))
+        };
+        if !scopes.contains(&rule.refresh) && paths.iter().any(is_hit) {
             scopes.push(rule.refresh);
         }
     }
     scopes
 }
 
-/// Resolves changed paths to a de-duplicated set of adapter refresh scopes.
+/// The scopes to read again in the site at `root` after a change to these
+/// absolute paths.
 pub fn invalidation_scopes_for_paths<S: AsRef<str>>(
-    adapter: &dyn ProjectAdapter,
+    project: &Project,
     root: &str,
     paths: &[S],
-    config: Option<&PagesConfig>,
+    config: Option<&SiteConfig>,
 ) -> Vec<InvalidationScope> {
-    invalidation_scopes_for_rules(&adapter.invalidations(root, config), paths)
+    let paths = paths.iter().map(AsRef::as_ref);
+    let inside: Vec<&str> = paths
+        .filter_map(|path| path.strip_prefix(root)?.strip_prefix('/'))
+        .collect();
+    if inside.is_empty() {
+        return Vec::new();
+    }
+    let markers = project_markers().into_iter().map(|marker| marker.path);
+    let mut rules = vec![InvalidationRule::new(
+        InvalidationScope::ProjectType,
+        markers,
+    )];
+    rules.extend(project.invalidations(config));
+    invalidation_scopes_for_rules(&rules, &inside)
 }

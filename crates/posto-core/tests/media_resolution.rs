@@ -2,11 +2,11 @@
 
 mod project_support;
 
-use posto_core::pagescms::config::{
+use posto_core::media::paths::{
     media_input_path, media_output_path, relative_media_path, resolve_media_for_value,
     resolve_relative_media_path,
 };
-use posto_core::{ContentEntry, EntryType, MediaEntry, PagesConfig};
+use posto_core::{FieldOptions, MediaEntry, SiteConfig};
 use project_support::field;
 use serde_json::{json, Map};
 
@@ -19,14 +19,14 @@ fn media(name: &str, input: &str, output: &str) -> MediaEntry {
     }
 }
 
-fn config() -> PagesConfig {
-    PagesConfig {
+fn config() -> SiteConfig {
+    SiteConfig {
         media: vec![
             media("default", "public", "/"),
             media("projects", "src/assets/projects", "/projects"),
             media("avatars", "src/assets/avatars", "/people/avatars"),
         ],
-        ..PagesConfig::default()
+        ..SiteConfig::default()
     }
 }
 
@@ -35,7 +35,7 @@ fn resolves_the_owning_media_folder_for_a_value() {
     let src = field("src", "string");
     let empty = Map::new();
     let owner = |field, path| {
-        resolve_media_for_value(&config(), field, path, None, &empty).map(|media| media.name)
+        resolve_media_for_value(&config(), field, path, &empty).map(|media| media.name)
     };
     assert_eq!(
         owner(&src, "/projects/posto.jpg").as_deref(),
@@ -43,7 +43,10 @@ fn resolves_the_owning_media_folder_for_a_value() {
     );
     assert_eq!(owner(&src, "/other/photo.jpg").as_deref(), Some("default"));
     let explicit = posto_core::Field {
-        options: json!({ "media": "avatars" }).as_object().cloned(),
+        options: FieldOptions {
+            media: Some("avatars".into()),
+            ..FieldOptions::default()
+        },
         ..src.clone()
     };
     assert_eq!(
@@ -89,27 +92,16 @@ fn round_trips_astro_image_paths_relative_to_the_content_document() {
 }
 
 #[test]
-fn expands_collection_scoped_media_sources() {
-    let entry = ContentEntry {
-        name: "blog".into(),
-        kind: EntryType::Collection,
-        path: "src/blog".into(),
-        media: Some(media(
-            "post",
-            "src/blog/{slug}/images",
-            "/blog/{slug}/images",
-        )),
-        ..ContentEntry::default()
-    };
+fn expands_fields_in_a_media_folder() {
+    let mut config = config();
+    config.media.push(media(
+        "post",
+        "src/blog/{slug}/images",
+        "/blog/{slug}/images",
+    ));
     let values = json!({ "slug": "hello" }).as_object().unwrap().clone();
-    let scoped = resolve_media_for_value(
-        &config(),
-        &field("src", "string"),
-        "/blog/hello/images/hero.jpg",
-        Some(&entry),
-        &values,
-    )
-    .unwrap();
-    assert_eq!(scoped.name, "post");
-    assert_eq!(scoped.input, "src/blog/hello/images");
+    let value = "/blog/hello/images/hero.jpg";
+    let found = resolve_media_for_value(&config, &field("src", "string"), value, &values).unwrap();
+    assert_eq!(found.name, "post");
+    assert_eq!(found.input, "src/blog/hello/images");
 }

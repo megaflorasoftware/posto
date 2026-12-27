@@ -1,114 +1,92 @@
-//! The generic fallback adapter, and the Eleventy and Hugo adapters built on it.
+//! The adapter for a site without a framework that Posto knows.
 
-use crate::pagescms::config::default_media;
-use crate::project::adapter::{
-    Capabilities, DerivedConfig, FileRoute, IgnoreRule, InvalidationRule, InvalidationScope,
-    PathMatcher, ProjectAdapter, SiteUrlSource,
-};
-use crate::project::detect::{ProjectType, PROJECT_MARKERS};
-use crate::types::{MediaEntry, PagesConfig, ProjectIo};
-use regex::Regex;
-use std::sync::LazyLock;
+use crate::project::adapter::{InvalidationRule, InvalidationScope, ProjectAdapter};
+use crate::project::detect::{Marker, ProjectType};
+use crate::project::dev_server::{site_command, FrameworkServer};
+use crate::project::layout::{is_folder, SiteLayout, StaticFolder};
+use crate::project::routes::{FileRoute, SiteFiles};
+use crate::types::{PathKind, ProjectIo, SiteConfig};
 
-/// Generic behavior under one project type. Eleventy adds a conservative
-/// markdown route; Hugo detection is reserved, so unsupported versions
-/// deliberately behave generically.
-pub struct GenericAdapter {
-    kind: ProjectType,
+pub struct GenericAdapter;
+
+pub static GENERIC_ADAPTER: GenericAdapter = GenericAdapter;
+
+/// A site without a framework is its HTML files. When it has no server of its
+/// own either, Posto serves them, so they're sure to be there.
+pub(super) fn html_routes(site: &SiteFiles) -> Vec<FileRoute> {
+    let command = site_command(site.root, site.io).ok().flatten();
+    let plain = plain_server(site.root, site.io).is_ok_and(|server| server.plain_files);
+    let certain = plain && command.is_none();
+    let pages = site
+        .entries()
+        .filter(|(_, path)| path.ends_with(".html") || path.ends_with(".htm"));
+    pages
+        .map(|(file, path)| {
+            let folder = path.strip_suffix("index.html");
+            let folder = folder.filter(|folder| folder.is_empty() || folder.ends_with('/'));
+            let page = folder.unwrap_or(path);
+            FileRoute::new(file.key(), &format!("/{page}"), certain)
+        })
+        .collect()
 }
 
-pub static GENERIC_ADAPTER: GenericAdapter = GenericAdapter {
-    kind: ProjectType::Generic,
-};
-pub static ELEVENTY_ADAPTER: GenericAdapter = GenericAdapter {
-    kind: ProjectType::Eleventy,
-};
-pub static HUGO_ADAPTER: GenericAdapter = GenericAdapter {
-    kind: ProjectType::Hugo,
-};
-
-/// Detection markers changing can change the project type.
-pub(crate) fn project_type_rules(root: &str) -> impl Iterator<Item = InvalidationRule> + '_ {
-    PROJECT_MARKERS.iter().map(move |marker| InvalidationRule {
-        paths: vec![PathMatcher::exact(format!("{root}/{}", marker.path))],
-        refresh: InvalidationScope::ProjectType,
+/// A site without a framework may be plain HTML.
+fn plain_server(root: &str, io: &dyn ProjectIo) -> Result<FrameworkServer, String> {
+    Ok(FrameworkServer {
+        plain_files: io.path_exists(&format!("{root}/index.html"), Some(PathKind::File))?,
+        ..FrameworkServer::default()
     })
 }
 
-fn eleventy_route(root: &str, path: &str) -> Option<FileRoute> {
-    static MARKDOWN: LazyLock<Regex> =
-        LazyLock::new(|| Regex::new(r"(?i)\.(?:md|markdown)$").unwrap());
-    static SLASHES: LazyLock<Regex> = LazyLock::new(|| Regex::new(r"/+").unwrap());
-    if !MARKDOWN.is_match(path) {
-        return None;
-    }
-    let rel = path.strip_prefix(&format!("{root}/"))?;
-    let mut rel = MARKDOWN.replace(rel, "").into_owned();
-    if rel == "index" || rel.ends_with("/index") {
-        rel.truncate(rel.len() - "index".len());
-    }
-    let route = SLASHES.replace_all(&format!("/{rel}"), "/").into_owned();
-    let route = if route == "/" {
-        route
-    } else {
-        format!("{}/", route.strip_suffix('/').unwrap_or(&route))
+/// A guess for a framework Posto doesn't know. Those with a `static` folder
+/// tend to build into `public`, and a page at the top is served as it is.
+fn generic_layout(root: &str, io: &dyn ProjectIo) -> SiteLayout {
+    let is_file = |path: &str| {
+        let kind = Some(PathKind::File);
+        io.path_exists(&format!("{root}/{path}"), kind)
+            .unwrap_or(false)
     };
-    Some(FileRoute {
-        route,
-        certain: false,
-    })
+    let mut usual = ["static", "public"].into_iter();
+    let folder = match usual.find(|path| is_folder(root, path, io)) {
+        Some(path) => path,
+        None if is_file("index.html") && !is_file("package.json") => "",
+        None => "public",
+    };
+    SiteLayout::of(vec![StaticFolder::at_top(folder)])
 }
 
 impl ProjectAdapter for GenericAdapter {
     fn kind(&self) -> ProjectType {
-        self.kind
+        ProjectType::Generic
     }
 
-    fn default_media(&self) -> Vec<MediaEntry> {
-        default_media()
-    }
-
-    fn load_derived_config(
-        &self,
-        _root: &str,
-        _io: &dyn ProjectIo,
-    ) -> Result<Option<DerivedConfig>, String> {
-        Ok(None)
-    }
-
-    fn invalidations(&self, root: &str, _config: Option<&PagesConfig>) -> Vec<InvalidationRule> {
-        let mut rules: Vec<InvalidationRule> = project_type_rules(root).collect();
-        rules.push(InvalidationRule {
-            paths: vec![
-                PathMatcher::exact(format!("{root}/package.json")),
-                PathMatcher::exact(format!("{root}/public/CNAME")),
-            ],
-            refresh: InvalidationScope::SiteUrl,
-        });
-        rules
-    }
-
-    fn route_for_file(&self, root: &str, path: &str, _content: &str) -> Option<FileRoute> {
-        match self.kind {
-            ProjectType::Eleventy => eleventy_route(root, path),
-            _ => None,
-        }
-    }
-
-    fn site_url_sources(&self, _root: &str) -> Vec<SiteUrlSource> {
+    fn markers(&self) -> Vec<Marker> {
         Vec::new()
     }
 
-    fn watch_ignores(&self) -> Vec<IgnoreRule> {
+    fn layout(&self, root: &str, io: &dyn ProjectIo) -> SiteLayout {
+        generic_layout(root, io)
+    }
+
+    fn guesses_layout(&self) -> bool {
+        true
+    }
+
+    /// Only the folders that any tool may build into, which are left out as it is.
+    fn output_paths(&self, _root: &str, _io: &dyn ProjectIo) -> Vec<String> {
         Vec::new()
     }
 
-    fn capabilities(&self) -> Capabilities {
-        Capabilities {
-            media_libraries: false,
-            data_documents: false,
-            component_blocks: None,
-            entry_ids: None,
-        }
+    fn invalidations(&self, _config: Option<&SiteConfig>) -> Vec<InvalidationRule> {
+        let paths = ["package.json", "**CNAME"];
+        vec![InvalidationRule::new(InvalidationScope::SiteUrl, paths)]
+    }
+
+    fn file_routes(&self, site: &SiteFiles) -> Vec<FileRoute> {
+        html_routes(site)
+    }
+
+    fn dev_server(&self, root: &str, io: &dyn ProjectIo) -> Result<FrameworkServer, String> {
+        plain_server(root, io)
     }
 }

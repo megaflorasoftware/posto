@@ -1,8 +1,7 @@
 //! The file system commands, over `posto_backend::fs`.
 
 use posto_backend::fs::{
-    self, FileEntry, FileGroup, FileMediaImportRequest, ImageLibraryImportPlan,
-    ImageLibraryImportResult, PublicMediaImportRequest,
+    self, FileEntry, FileGroup, ImageLibraryImportPlan, ImageLibraryImportResult,
 };
 use posto_backend::Backend;
 use tauri::State;
@@ -69,21 +68,6 @@ pub fn write_text_file(path: String, content: String) -> Result<(), String> {
 }
 
 #[tauri::command]
-pub fn create_text_file(path: String, content: String) -> Result<(), String> {
-    fs::create_text_file(path, content)
-}
-
-#[tauri::command]
-pub fn rename_file(from: String, to: String) -> Result<(), String> {
-    fs::rename_file(from, to)
-}
-
-#[tauri::command]
-pub fn delete_file(path: String) -> Result<(), String> {
-    fs::delete_file(path)
-}
-
-#[tauri::command]
 pub fn create_image_library_directory(
     library_root: String,
     directory_path: String,
@@ -101,132 +85,11 @@ pub fn create_file_media_directory(
 }
 
 #[tauri::command]
-pub fn create_public_media_directory(
-    repository_root: String,
-    directory: String,
-) -> Result<(), String> {
-    fs::create_public_media_directory(repository_root, directory)
-}
-
-#[tauri::command]
-pub fn delete_image_library_asset(
-    library_root: String,
-    image_path: String,
-    metadata_path: String,
-) -> Result<(), String> {
-    fs::delete_image_library_asset(library_root, image_path, metadata_path)
-}
-
-#[tauri::command]
-pub fn move_image_library_asset(
-    library_root: String,
-    image_path: String,
-    metadata_path: String,
-    destination_directory: String,
-) -> Result<(), String> {
-    fs::move_image_library_asset(
-        library_root,
-        image_path,
-        metadata_path,
-        destination_directory,
-    )
-}
-
-#[tauri::command]
-pub fn rename_image_library_asset(
-    library_root: String,
-    image_path: String,
-    metadata_path: String,
-    target_image_path: String,
-    target_metadata_path: String,
-    serialized_metadata: String,
-) -> Result<(), String> {
-    fs::rename_image_library_asset(
-        library_root,
-        image_path,
-        metadata_path,
-        target_image_path,
-        target_metadata_path,
-        serialized_metadata,
-    )
-}
-
-#[tauri::command]
-pub fn delete_media_file(media_root: String, file_path: String) -> Result<(), String> {
-    fs::delete_media_file(media_root, file_path)
-}
-
-#[tauri::command]
-pub fn rename_media_file(
-    media_root: String,
-    file_path: String,
-    target_file_path: String,
-) -> Result<(), String> {
-    fs::rename_media_file(media_root, file_path, target_file_path)
-}
-
-#[tauri::command]
-pub fn move_media_file(
-    media_root: String,
-    file_path: String,
-    destination_directory: String,
-) -> Result<(), String> {
-    fs::move_media_file(media_root, file_path, destination_directory)
-}
-
-#[tauri::command]
-pub fn delete_media_directory(media_root: String, directory_path: String) -> Result<(), String> {
-    fs::delete_media_directory(media_root, directory_path)
-}
-
-#[tauri::command]
-pub fn move_media_directory(
-    media_root: String,
-    directory_path: String,
-    destination_directory: String,
-) -> Result<(), String> {
-    fs::move_media_directory(media_root, directory_path, destination_directory)
-}
-
-#[tauri::command]
-pub fn delete_image_library_directory(
-    library_root: String,
-    directory_path: String,
-) -> Result<(), String> {
-    fs::delete_image_library_directory(library_root, directory_path)
-}
-
-#[tauri::command]
-pub fn move_image_library_directory(
-    library_root: String,
-    directory_path: String,
-    destination_directory: String,
-) -> Result<(), String> {
-    fs::move_image_library_directory(library_root, directory_path, destination_directory)
-}
-
-#[tauri::command]
 pub fn import_image_library_asset(
     backend: State<'_, Backend>,
     plan: ImageLibraryImportPlan,
 ) -> Result<ImageLibraryImportResult, String> {
     fs::import_image_library_asset(&backend, plan)
-}
-
-#[tauri::command]
-pub fn import_file_media_item(
-    backend: State<'_, Backend>,
-    request: FileMediaImportRequest,
-) -> Result<String, String> {
-    fs::import_file_media_item(&backend, request)
-}
-
-#[tauri::command]
-pub fn import_public_media_file(
-    backend: State<'_, Backend>,
-    request: PublicMediaImportRequest,
-) -> Result<String, String> {
-    fs::import_public_media_file(&backend, request)
 }
 
 #[tauri::command]

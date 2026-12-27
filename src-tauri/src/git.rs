@@ -17,11 +17,6 @@ pub async fn changed_files_preview(
 }
 
 #[tauri::command]
-pub async fn ignored_paths(root: String, paths: Vec<String>) -> Result<Vec<String>, String> {
-    blocking(move || git::ignored_paths(root, paths)).await
-}
-
-#[tauri::command]
 pub async fn changed_files(root: String) -> Result<Vec<ChangedFile>, String> {
     blocking(move || git::changed_files(root)).await
 }

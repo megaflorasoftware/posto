@@ -61,6 +61,13 @@ enum JSONValue: Codable, Hashable, Sendable {
         return current
     }
 
+    /// The text of a value that doesn't fit its field, which is only shown (see
+    /// `shownValues` in fieldViews.ts). Blocks have more keys, and a field for it.
+    var keptText: String? {
+        guard case .object(let object) = self, object.count == 1 else { return nil }
+        return object["#raw"]?.stringValue
+    }
+
     var isNull: Bool {
         if case .null = self { return true }
         return false

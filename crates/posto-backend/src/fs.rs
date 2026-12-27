@@ -3,131 +3,65 @@
 //! Every function blocks; call them off the UI thread.
 
 use fs2::FileExt;
+use posto_core::frontmatter::{can_have_frontmatter, FrontmatterFormat};
+use posto_core::project::detect::detect_project;
+use posto_core::project::detect::project_files;
+use posto_core::project::folders::{has_pages, is_build_folder, is_package_folder};
+use posto_core::project::Project;
+use posto_core::schema::matching::CONTENT_EXTENSIONS;
 pub use posto_core::{FileEntry, FileGroup};
 use serde::{Deserialize, Serialize};
 use std::hash::{DefaultHasher, Hash, Hasher};
+use std::io::Read as _;
 use std::path::{Component, Path, PathBuf};
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::time::UNIX_EPOCH;
 
+use crate::front_matter::{front_matter, prepare};
 use crate::paths::PathExt as _;
-use crate::Backend;
+use crate::{Backend, NativeIo};
 
-// Content formats only — code files (.ts, .js, .css, config files, …) are
-// deliberately excluded from the file chooser.
-const TEXT_EXTENSIONS: &[&str] = &[
-    "md", "mdx", "markdown", "txt", "html", "htm", "njk", "liquid", "hbs", "mustache", "ejs",
-    "pug", "rst", "csv",
-];
 #[cfg(feature = "mobile")]
 const MAX_THUMBNAIL_CACHE_BYTES: u64 = 48 * 1024 * 1024;
 #[cfg(not(feature = "mobile"))]
 const MAX_THUMBNAIL_CACHE_BYTES: u64 = 96 * 1024 * 1024;
 
-pub(crate) const SKIP_DIRS: &[&str] = &["node_modules", "_site", "dist", "build", "out", "target"];
 static TRANSACTION_TEMP_SEQUENCE: AtomicU64 = AtomicU64::new(0);
 
-const FRONTMATTER_TITLE_EXTENSIONS: &[&str] = &["md", "mdx", "markdown"];
-
-fn frontmatter_scalar(value: &str) -> Option<String> {
-    let trimmed = value.trim();
-    if trimmed.is_empty()
-        || matches!(trimmed, "~" | "null" | "Null" | "NULL" | "|" | ">")
-        || trimmed.starts_with('{')
-        || trimmed.starts_with('[')
-    {
-        return None;
-    }
-
-    if (trimmed.starts_with('"') && trimmed.ends_with('"'))
-        || (trimmed.starts_with('\'') && trimmed.ends_with('\''))
-    {
-        let unquoted = trimmed[1..trimmed.len() - 1].trim().to_string();
-        return (!unquoted.is_empty()).then_some(unquoted);
-    }
-
-    // YAML comments begin at a # preceded by whitespace. Quoted values were
-    // handled above, so a lightweight scan is sufficient for this scalar set.
-    let plain = trimmed
-        .find(" #")
-        .map(|index| &trimmed[..index])
-        .unwrap_or(trimmed)
-        .trim();
-    if plain.is_empty() {
-        return None;
-    }
-    if plain.eq_ignore_ascii_case("true") {
-        return Some("true".to_string());
-    }
-    if plain.eq_ignore_ascii_case("false") {
-        return Some("false".to_string());
-    }
-    if let Some(hexadecimal) = plain.strip_prefix("0x") {
-        if let Ok(number) = i64::from_str_radix(hexadecimal, 16) {
-            return Some(number.to_string());
-        }
-    }
-    if let Some(octal) = plain.strip_prefix("0o") {
-        if let Ok(number) = i64::from_str_radix(octal, 8) {
-            return Some(number.to_string());
-        }
-    }
-
-    let unsigned = plain.trim_start_matches(['+', '-']);
-    let leading_zero_integer = unsigned.len() > 1
-        && unsigned.starts_with('0')
-        && unsigned.chars().all(|character| character.is_ascii_digit());
-    if !leading_zero_integer {
-        if let Ok(integer) = plain.parse::<i64>() {
-            return Some(integer.to_string());
-        }
-        if let Ok(decimal) = plain.parse::<f64>() {
-            if decimal.is_finite() {
-                return Some(decimal.to_string());
-            }
-        }
-    }
-
-    Some(plain.to_string())
+/// The start of a text file, enough to say which frontmatter it has.
+fn read_opening(path: &Path) -> Option<String> {
+    let mut opening = Vec::new();
+    let file = std::fs::File::open(path).ok()?;
+    file.take(256).read_to_end(&mut opening).ok()?;
+    Some(String::from_utf8_lossy(&opening).into_owned())
 }
 
-/// Extracts top-level `key: value` scalar pairs from a markdown file's
-/// leading frontmatter block. Line-based on purpose: sidebar labels and
-/// sort keys don't warrant a YAML parser — nested/multiline values are
-/// simply skipped and their consumers fall back (label → filename).
-fn frontmatter_scalars(
-    path: &Path,
-    ext: &str,
-) -> Option<std::collections::BTreeMap<String, String>> {
-    if !FRONTMATTER_TITLE_EXTENSIONS.contains(&ext) {
-        return None;
-    }
-    let content = std::fs::read_to_string(path).ok()?;
-    let mut lines = content.lines();
-    if lines.next()?.trim_end() != "---" {
-        return None;
-    }
-    let mut pairs = std::collections::BTreeMap::new();
-    for line in lines {
-        let end = line.trim_end();
-        if end == "---" || end == "..." {
-            break;
-        }
-        // Indented lines belong to nested values; `- ` lines to sequences.
-        if line.starts_with(' ') || line.starts_with('\t') {
-            continue;
-        }
-        if let Some((key, value)) = line.split_once(':') {
-            let key = key.trim();
-            if key.is_empty() || key.contains(' ') {
-                continue;
-            }
-            if let Some(scalar) = frontmatter_scalar(value) {
-                pairs.insert(key.to_string(), scalar);
-            }
+/// A file's scalar frontmatter by the names that templates have for it, for
+/// sidebar labels and sort keys.
+fn frontmatter_scalars(path: &str) -> Option<std::collections::BTreeMap<String, String>> {
+    let scalars = front_matter(path)?.scalars.clone();
+    (!scalars.is_empty()).then(|| scalars.into_iter().collect())
+}
+
+/// The frontmatter format most of the content files under
+/// `dir` that `accept` takes start with; `None` when none has frontmatter. Blocks.
+pub fn frontmatter_format(dir: &str, accept: impl Fn(&str) -> bool) -> Option<FrontmatterFormat> {
+    let mut files = Vec::new();
+    collect_dir_files(Path::new(dir), &[], &[], &mut files);
+    let mut counts = std::collections::BTreeMap::new();
+    let accepted = |path: &str| can_have_frontmatter(path) && accept(path);
+    for file in files.iter().filter(|file| accepted(&file.path)) {
+        let opening = read_opening(Path::new(&file.path));
+        if let Some(format) = opening.as_deref().and_then(FrontmatterFormat::of_opening) {
+            *counts.entry(format).or_insert(0usize) += 1;
         }
     }
-    (!pairs.is_empty()).then_some(pairs)
+    // The first of equals, which is YAML before the others.
+    counts
+        .into_iter()
+        .rev()
+        .max_by_key(|(_, count)| *count)
+        .map(|(format, _)| format)
 }
 
 /// Display label from frontmatter: `title:`, else `name:`.
@@ -138,7 +72,72 @@ fn frontmatter_title(
     pairs.get("title").or_else(|| pairs.get("name")).cloned()
 }
 
-fn collect_groups(root: &Path, dir: &Path, groups: &mut Vec<FileGroup>) {
+/// Whether the folder `name` in `dir` has installed packages, or is what a
+/// project in `dir` was built into. `top` is for the site's own folder, which
+/// can be a project without a file that says so.
+fn is_skipped(dir: &Path, name: &str, top: bool) -> bool {
+    if !is_build_folder(name) {
+        return is_package_folder(name);
+    }
+    if !top && !project_files().any(|file| dir.join(file).exists()) {
+        return false;
+    }
+    let root = dir.to_text();
+    let project = detect_project(&root, &NativeIo);
+    !project.is_ok_and(|project| has_pages(&project.into(), &root, name, &NativeIo))
+}
+
+/// What the site's framework writes when it builds, as full paths.
+fn output_paths(root: &str) -> Vec<PathBuf> {
+    // Without knowing the framework, everything is listed.
+    let Ok(project) = detect_project(root, &NativeIo) else {
+        return Vec::new();
+    };
+    Project::from(project)
+        .output_paths(root, &NativeIo)
+        .iter()
+        .map(|path| Path::new(root).join(path))
+        .collect()
+}
+
+/// What in the site isn't its own, as full paths: what its framework writes
+/// when it builds, and packages it fetched.
+fn foreign_paths(root: &str) -> Vec<PathBuf> {
+    let mut paths = output_paths(root);
+    let Ok(project) = detect_project(root, &NativeIo) else {
+        return paths;
+    };
+    for folder in Project::from(project).package_folders(root, &NativeIo) {
+        paths.extend(fetched_packages(root, &Path::new(root).join(folder)));
+    }
+    paths
+}
+
+/// The packages in a folder that git doesn't keep with the site: they have a
+/// repository of their own, as submodules do, or are ignored. The others are
+/// part of the site, so whoever edits it may well edit them.
+fn fetched_packages(root: &str, folder: &Path) -> Vec<PathBuf> {
+    let entries = std::fs::read_dir(folder).into_iter().flatten().flatten();
+    let packages = entries
+        .map(|entry| entry.path())
+        .filter(|path| path.is_dir());
+    let (mut fetched, kept): (Vec<_>, Vec<_>) =
+        packages.partition(|path| path.join(".git").exists());
+    if !kept.is_empty() {
+        let kept = kept.iter().map(|path| path.to_text()).collect();
+        let ignored = crate::git::ignored_paths(root.to_string(), kept);
+        fetched.extend(ignored.unwrap_or_default().into_iter().map(PathBuf::from));
+    }
+    fetched
+}
+
+fn collect_groups(
+    root: &Path,
+    dir: &Path,
+    output: &[PathBuf],
+    is_entry: &dyn Fn(&str) -> bool,
+    groups: &mut Vec<FileGroup>,
+) {
     let Ok(entries) = std::fs::read_dir(dir) else {
         return;
     };
@@ -147,14 +146,11 @@ fn collect_groups(root: &Path, dir: &Path, groups: &mut Vec<FileGroup>) {
     for entry in entries.flatten() {
         let path = entry.path();
         let name = entry.file_name().to_string_lossy().to_string();
-        // The Pages CMS schema at the root is editable content; every other
-        // dotfile stays hidden.
-        let is_schema = dir == root && name == ".pages.yml";
-        if name.starts_with('.') && !is_schema {
+        if name.starts_with('.') {
             continue;
         }
         if path.is_dir() {
-            if !SKIP_DIRS.contains(&name.as_str()) {
+            if !is_skipped(dir, &name, dir == root) && !output.contains(&path) {
                 subdirs.push(path);
             }
         } else {
@@ -162,21 +158,19 @@ fn collect_groups(root: &Path, dir: &Path, groups: &mut Vec<FileGroup>) {
                 .extension()
                 .map(|e| e.to_string_lossy().to_lowercase())
                 .unwrap_or_default();
-            if is_schema || TEXT_EXTENSIONS.contains(&ext.as_str()) {
-                let frontmatter = frontmatter_scalars(&path, &ext);
+            // Code (.ts, .css, config files, …) isn't content, unless a
+            // collection says so.
+            let file = path.to_text();
+            if CONTENT_EXTENSIONS.contains(&ext.as_str()) || is_entry(&file) {
                 files.push(FileEntry {
-                    title: frontmatter_title(frontmatter.as_ref()),
-                    frontmatter,
                     name,
-                    path: path.to_text(),
+                    path: file,
                     ..FileEntry::default()
                 });
             }
         }
     }
     if !files.is_empty() {
-        // Sort by what the sidebar displays: frontmatter title, else filename.
-        files.sort_by_key(|f| f.title.as_ref().unwrap_or(&f.name).to_lowercase());
         groups.push(FileGroup {
             label: dir.strip_prefix(root).unwrap_or(dir).to_text(),
             path: dir.to_text(),
@@ -186,27 +180,55 @@ fn collect_groups(root: &Path, dir: &Path, groups: &mut Vec<FileGroup>) {
         });
     }
     for sub in subdirs {
-        collect_groups(root, &sub, groups);
+        collect_groups(root, &sub, output, is_entry, groups);
     }
 }
 
 /// The sidebar: one flat group per folder under `root` that directly holds
 /// text files (each `label` is the folder relative to `root`, "" for the
-/// root itself), sorted by label, then one `kind: "styles"` group with every
+/// root itself), leaving out what its framework's builds write and packages
+/// it fetched, sorted by
+/// label, then one `kind: "styles"` group with every
 /// stylesheet. Files sort by frontmatter title, else name.
 pub fn list_files(root: String) -> Result<Vec<FileGroup>, String> {
+    list_entry_files(root, &|_| false)
+}
+
+/// [`list_files`], with the files of other types that collections have:
+/// `is_entry` says which those are, by their path.
+pub fn list_entry_files(
+    root: String,
+    is_entry: &dyn Fn(&str) -> bool,
+) -> Result<Vec<FileGroup>, String> {
     let path = Path::new(&root);
     if !path.is_dir() {
         return Err(format!("Not a directory: {root}"));
     }
     let mut groups = Vec::new();
-    collect_groups(path, path, &mut groups);
+    let output = foreign_paths(&root);
+    collect_groups(path, path, &output, is_entry, &mut groups);
+    let files = groups.iter().flat_map(|group| &group.files);
+    prepare(&files.map(|file| file.path.clone()).collect::<Vec<_>>());
+    for group in &mut groups {
+        for file in &mut group.files {
+            file.frontmatter = frontmatter_scalars(&file.path);
+            file.title = frontmatter_title(file.frontmatter.as_ref());
+        }
+        // Sort by what the sidebar displays: frontmatter title, else filename.
+        // Of the same title, `index.md` comes before `index.fr.md`, and not
+        // whichever the disk lists first.
+        group.files.sort_by_cached_key(|file| {
+            let shown = file.title.as_ref().unwrap_or(&file.name).to_lowercase();
+            let path = Path::new(&file.path).with_extension("");
+            (shown, path, file.path.clone())
+        });
+    }
     // Root files first, then directories alphabetically by their path label.
     groups.sort_by(|a, b| a.label.cmp(&b.label));
     // All stylesheets in the tree form one flat "Styles" section, appended
     // last so it lands at the bottom of the sidebar.
     let mut styles = Vec::new();
-    collect_dir_files(path, &["css".to_string()], &mut styles);
+    collect_dir_files(path, &["css".to_string()], &output, &mut styles);
     if !styles.is_empty() {
         styles.sort_by_key(|f| f.name.to_lowercase());
         groups.push(FileGroup {
@@ -220,7 +242,12 @@ pub fn list_files(root: String) -> Result<Vec<FileGroup>, String> {
     Ok(groups)
 }
 
-fn collect_dir_files(dir: &Path, extensions: &[String], out: &mut Vec<FileEntry>) {
+fn collect_dir_files(
+    dir: &Path,
+    extensions: &[String],
+    output: &[PathBuf],
+    out: &mut Vec<FileEntry>,
+) {
     let Ok(entries) = std::fs::read_dir(dir) else {
         return;
     };
@@ -231,8 +258,8 @@ fn collect_dir_files(dir: &Path, extensions: &[String], out: &mut Vec<FileEntry>
             continue;
         }
         if path.is_dir() {
-            if !SKIP_DIRS.contains(&name.as_str()) {
-                collect_dir_files(&path, extensions, out);
+            if !is_skipped(dir, &name, false) && !output.contains(&path) {
+                collect_dir_files(&path, extensions, output, out);
             }
         } else {
             let ext = path
@@ -250,6 +277,55 @@ fn collect_dir_files(dir: &Path, extensions: &[String], out: &mut Vec<FileEntry>
     }
 }
 
+/// A file of a site, as [`site_files`] finds it.
+pub struct SiteFile {
+    pub path: String,
+    pub size: u64,
+    /// In a repository of its own inside of the site's, such as a theme.
+    pub separate: bool,
+}
+
+/// Every file of the site at `root` but for hidden folders, installed
+/// packages, and what its framework's builds write. Folders that are links
+/// aren't followed.
+pub fn site_files(root: &str) -> Vec<SiteFile> {
+    fn collect(
+        root: &Path,
+        dir: &Path,
+        output: &[PathBuf],
+        separate: bool,
+        files: &mut Vec<SiteFile>,
+    ) {
+        let Ok(entries) = std::fs::read_dir(dir) else {
+            return;
+        };
+        for entry in entries.flatten() {
+            let path = entry.path();
+            let name = entry.file_name().to_string_lossy().to_string();
+            if entry.file_type().is_ok_and(|kind| kind.is_dir()) {
+                let skipped = name.starts_with('.') || is_skipped(dir, &name, dir == root);
+                if !skipped && !output.contains(&path) {
+                    let separate = separate || path.join(".git").exists();
+                    collect(root, &path, output, separate, files);
+                }
+            } else if let Ok(metadata) = std::fs::metadata(&path) {
+                if metadata.is_file() {
+                    files.push(SiteFile {
+                        path: path.to_text(),
+                        size: metadata.len(),
+                        separate,
+                    });
+                }
+            }
+        }
+    }
+    let mut files = Vec::new();
+    let top = Path::new(root);
+    collect(top, top, &output_paths(root), false, &mut files);
+    files.sort_by(|a, b| a.path.cmp(&b.path));
+    files
+}
+
 /// Lists files under `dir` recursively, filtered by extension (any file when
 /// `extensions` is empty). Used by media browsers, whose files (images) are
 /// outside `list_files`'s text-only view.
@@ -259,7 +335,7 @@ pub fn list_dir_files(dir: String, extensions: Vec<String>) -> Result<Vec<FileEn
         return Err(format!("Not a directory: {dir}"));
     }
     let mut files = Vec::new();
-    collect_dir_files(path, &extensions, &mut files);
+    collect_dir_files(path, &extensions, &[], &mut files);
     files.sort_by(|a, b| a.path.cmp(&b.path));
     Ok(files)
 }
@@ -446,7 +522,7 @@ fn collect_directories(dir: &Path, out: &mut Vec<String>) {
     for entry in entries.flatten() {
         let path = entry.path();
         let name = entry.file_name().to_string_lossy().to_string();
-        if path.is_dir() && !name.starts_with('.') && !SKIP_DIRS.contains(&name.as_str()) {
+        if path.is_dir() && !name.starts_with('.') && !is_skipped(dir, &name, false) {
             out.push(path.to_text());
             collect_directories(&path, out);
         }
@@ -477,7 +553,7 @@ pub fn list_child_directories(dir: String) -> Result<Vec<String>, String> {
         .flatten()
         .filter_map(|entry| {
             let name = entry.file_name().to_string_lossy().to_string();
-            (entry.path().is_dir() && !name.starts_with('.') && !SKIP_DIRS.contains(&name.as_str()))
+            (entry.path().is_dir() && !name.starts_with('.') && !is_skipped(path, &name, false))
                 .then(|| entry.path().to_text())
         })
         .collect::<Vec<_>>();
@@ -485,8 +561,19 @@ pub fn list_child_directories(dir: String) -> Result<Vec<String>, String> {
     Ok(directories)
 }
 
+/// Why a file couldn't be read, for the user.
+fn read_error(path: &str, error: std::io::Error) -> String {
+    match error.kind() {
+        std::io::ErrorKind::InvalidData => format!(
+            "{path} isn't UTF-8 text, which is all Posto can read. \
+             Another app may have saved it in another encoding."
+        ),
+        _ => format!("Failed to read {path}: {error}"),
+    }
+}
+
 pub fn read_text_file(path: String) -> Result<String, String> {
-    std::fs::read_to_string(&path).map_err(|e| format!("Failed to read {path}: {e}"))
+    std::fs::read_to_string(&path).map_err(|error| read_error(&path, error))
 }
 
 /// Reads a UTF-8 text file when present. Absence is expected; all other I/O
@@ -495,16 +582,41 @@ pub fn read_text_file_optional(path: String) -> Result<Option<String>, String> {
     match std::fs::read_to_string(&path) {
         Ok(content) => Ok(Some(content)),
         Err(error) if error.kind() == std::io::ErrorKind::NotFound => Ok(None),
-        Err(error) => Err(format!("Failed to read {path}: {error}")),
+        Err(error) => Err(read_error(&path, error)),
     }
 }
 
+/// The file that `path` stands for, if it's a link: also when that is gone.
+pub(crate) fn link_target(path: &Path) -> std::io::Result<PathBuf> {
+    // As many as Linux follows.
+    const MOST: usize = 40;
+    let mut path = path.to_path_buf();
+    for _ in 0..MOST {
+        match std::fs::symlink_metadata(&path) {
+            Ok(metadata) if metadata.is_symlink() => {
+                let target = std::fs::read_link(&path)?;
+                path = path.parent().unwrap_or(Path::new("")).join(target);
+            }
+            _ => return Ok(path),
+        }
+    }
+    Err(std::io::Error::other("its links lead in a circle"))
+}
+
+/// Writes a file in one step. A link stays one, and its file is written. A
+/// file that may not be written to is left alone, and others keep their
+/// permissions.
 pub fn write_text_file(path: String, content: String) -> Result<(), String> {
     // Write to a sibling temp file and rename it over the target so file
     // watchers (e.g. the site's dev server) see one atomic change instead of
     // a truncate followed by a write — a truncate-then-write can trigger two
     // hot reloads in a row.
-    let target = Path::new(&path);
+    let target =
+        &link_target(Path::new(&path)).map_err(|e| format!("Failed to write {path}: {e}"))?;
+    let permissions = writable_permissions(target).map_err(|error| match error.kind() {
+        std::io::ErrorKind::PermissionDenied => format!("{path} is read-only, so it wasn't saved."),
+        _ => format!("Failed to write {path}: {error}"),
+    })?;
     // Settings writes target files in directories that may not exist yet
     // (`.posto/collections/…`); create them rather than failing.
     if let Some(dir) = target.parent() {
@@ -515,11 +627,31 @@ pub fn write_text_file(path: String, content: String) -> Result<(), String> {
         .ok_or_else(|| format!("Invalid path: {path}"))?
         .to_string_lossy();
     let tmp = target.with_file_name(format!(".{file_name}.posto-tmp"));
-    std::fs::write(&tmp, content).map_err(|e| format!("Failed to write {path}: {e}"))?;
-    std::fs::rename(&tmp, target).map_err(|e| {
+    let written = std::fs::write(&tmp, content)
+        .and_then(|()| match permissions {
+            Some(permissions) => std::fs::set_permissions(&tmp, permissions),
+            None => Ok(()),
+        })
+        .and_then(|()| std::fs::rename(&tmp, target));
+    written.map_err(|e| {
         let _ = std::fs::remove_file(&tmp);
         format!("Failed to write {path}: {e}")
     })
+}
+
+/// The permissions of a file that's to be replaced, if it's there. Replacing
+/// it takes none, so this asks whether writing to it would do.
+fn writable_permissions(path: &Path) -> std::io::Result<Option<std::fs::Permissions>> {
+    let permissions = match std::fs::metadata(path) {
+        Ok(metadata) => metadata.permissions(),
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => return Ok(None),
+        Err(error) => return Err(error),
+    };
+    if permissions.readonly() {
+        return Err(std::io::ErrorKind::PermissionDenied.into());
+    }
+    std::fs::OpenOptions::new().write(true).open(path)?;
+    Ok(Some(permissions))
 }
 
 /// The sidebar hides dotfiles, so creating one (e.g. a filename template
@@ -537,6 +669,10 @@ fn reject_hidden(path: &str) -> Result<(), String> {
 pub fn create_text_file(path: String, content: String) -> Result<(), String> {
     use std::io::Write;
     reject_hidden(&path)?;
+    // A collection's first entry may need its folder.
+    if let Some(dir) = Path::new(&path).parent() {
+        std::fs::create_dir_all(dir).map_err(|e| format!("Failed to create {path}: {e}"))?;
+    }
     let mut file = std::fs::OpenOptions::new()
         .write(true)
         .create_new(true)
@@ -552,13 +688,116 @@ pub fn create_text_file(path: String, content: String) -> Result<(), String> {
         .map_err(|e| format!("Failed to create {path}: {e}"))
 }
 
-/// Moves a file, failing when the target already exists — the auto-rename
+/// Copies a file to a place where there is none yet.
+pub fn copy_new_file(from: &str, to: &str) -> Result<(), String> {
+    let failed = |error: std::io::Error| format!("Failed to copy {from}: {error}");
+    reject_hidden(to)?;
+    if let Some(dir) = Path::new(to).parent() {
+        std::fs::create_dir_all(dir).map_err(failed)?;
+    }
+    let mut source = std::fs::File::open(from).map_err(failed)?;
+    let created = std::fs::OpenOptions::new()
+        .write(true)
+        .create_new(true)
+        .open(to);
+    let mut copy = created.map_err(|error| match error.kind() {
+        std::io::ErrorKind::AlreadyExists => format!("File already exists: {to}"),
+        _ => failed(error),
+    })?;
+    std::io::copy(&mut source, &mut copy).map_err(|error| {
+        let _ = std::fs::remove_file(to);
+        failed(error)
+    })?;
+    Ok(())
+}
+
+/// Where the user's version of a file can go beside another one:
+/// `post (yours).md` for `post.md`, then `post (yours 2).md`.
+pub(crate) fn paths_for_yours(path: &Path) -> impl Iterator<Item = PathBuf> + '_ {
+    let name = path.file_name().unwrap_or_default().to_string_lossy();
+    let (stem, extension) = match name.rfind('.').filter(|dot| *dot > 0) {
+        Some(dot) => name.split_at(dot),
+        None => (&*name, ""),
+    };
+    let (stem, extension) = (stem.to_string(), extension.to_string());
+    (1..).map(move |number| {
+        path.with_file_name(match number {
+            1 => format!("{stem} (yours){extension}"),
+            _ => format!("{stem} (yours {number}){extension}"),
+        })
+    })
+}
+
+/// The first of [`paths_for_yours`] that isn't taken.
+pub(crate) fn path_for_yours(path: &Path) -> PathBuf {
+    let mut paths = paths_for_yours(path);
+    let free = paths.find(|path| std::fs::symlink_metadata(path).is_err());
+    free.unwrap_or_else(|| path.to_path_buf())
+}
+
+/// The names of what's directly in a folder: files and folders. Empty when
+/// there's no such folder.
+pub fn names_in(dir: &str) -> Vec<String> {
+    let entries = std::fs::read_dir(dir).into_iter().flatten().flatten();
+    entries
+        .map(|entry| entry.file_name().to_string_lossy().into_owned())
+        .collect()
+}
+
+/// Every file in a folder at any depth, hidden ones too, by its path in it.
+/// Links aren't followed, and a folder that can't be read counts as a file.
+/// Finder's own files are nobody's.
+pub fn everything_in(dir: &str) -> Vec<String> {
+    fn collect(dir: &Path, inside: &str, found: &mut Vec<String>) {
+        let Ok(entries) = std::fs::read_dir(dir) else {
+            found.push(inside.to_string());
+            return;
+        };
+        for entry in entries.flatten() {
+            let name = entry.file_name().to_string_lossy().into_owned();
+            if entry.file_type().is_ok_and(|kind| kind.is_dir()) {
+                collect(&entry.path(), &format!("{inside}{name}/"), found);
+            } else if name != ".DS_Store" {
+                found.push(format!("{inside}{name}"));
+            }
+        }
+    }
+    let mut found = Vec::new();
+    collect(Path::new(dir), "", &mut found);
+    found.sort();
+    found
+}
+
+/// Whether something other than `from` has the name `to`. A disk that ignores
+/// case or how accents are written finds `from` by both.
+fn is_taken(from: &Path, to: &Path) -> bool {
+    if std::fs::symlink_metadata(to).is_err() {
+        return false;
+    }
+    let same_file = || Some(from.canonical().ok()? == to.canonical().ok()?);
+    let (Some(folder), Some(name)) = (to.parent(), to.file_name()) else {
+        return true;
+    };
+    let has_exactly = std::fs::read_dir(folder)
+        .is_ok_and(|entries| entries.flatten().any(|entry| entry.file_name() == name));
+    has_exactly || same_file() != Some(true)
+}
+
+/// Deletes the folder that is all of an entry, given the entry's file in it.
+pub fn delete_entry_folder(folder: &str, file: &str) -> Result<(), String> {
+    if Path::new(file).parent() != Some(Path::new(folder)) || !Path::new(file).is_file() {
+        return Err(format!("{folder} isn't the folder of {file}"));
+    }
+    std::fs::remove_dir_all(folder).map_err(|error| format!("Failed to delete {folder}: {error}"))
+}
+
+/// Moves a file or folder, failing when the target already exists — the auto-rename
 /// flow (filenames derived from frontmatter) must never clobber another
 /// entry.
 pub fn rename_file(from: String, to: String) -> Result<(), String> {
     reject_hidden(&to)?;
     let target = Path::new(&to);
-    if target.exists() {
+    if is_taken(Path::new(&from), target) {
         return Err(format!("File already exists: {to}"));
     }
     std::fs::rename(&from, target).map_err(|e| format!("Failed to rename {from}: {e}"))
@@ -587,6 +826,20 @@ pub fn create_image_library_directory(
     })
 }
 
+/// Fails for a place that the site's build writes, where the next build would
+/// delete what's put there.
+fn reject_output(repository_root: &str, target: &Path) -> Result<(), String> {
+    let repository = canonical_root(repository_root)?;
+    let output = output_paths(&repository.to_text());
+    match output.iter().find(|folder| target.starts_with(folder)) {
+        Some(folder) => Err(format!(
+            "{} is written by the site's build, which would delete files put there",
+            folder.display()
+        )),
+        None => Ok(()),
+    }
+}
+
 fn file_media_root(repository_root: &str, media_root: &str) -> Result<PathBuf, String> {
     let repository = canonical_root(repository_root)?;
     let requested = Path::new(media_root);
@@ -597,13 +850,14 @@ fn file_media_root(repository_root: &str, media_root: &str) -> Result<PathBuf, S
         .strip_prefix(Path::new(repository_root))
         .or_else(|_| requested.strip_prefix(&repository))
         .map_err(|_| "The file media root is outside the repository".to_string())?;
-    if relative.as_os_str().is_empty()
-        || relative.components().any(|part| match part {
-            Component::Normal(name) => name.to_string_lossy().starts_with('.'),
-            _ => true,
-        })
-    {
+    if relative.components().any(|part| match part {
+        Component::Normal(name) => name.to_string_lossy().starts_with('.'),
+        _ => true,
+    }) {
         return Err("Invalid file media root".to_string());
+    }
+    if relative.as_os_str().is_empty() {
+        return Ok(repository);
     }
     let requested = repository.join(relative);
     let target = managed_target(&repository, &requested.to_string_lossy(), true)?;
@@ -629,6 +883,7 @@ pub fn create_file_media_directory(
     }
     let target = media_root.join(directory);
     let target = managed_target(&media_root, &target.to_string_lossy(), false)?;
+    reject_output(&repository_root, &target)?;
     std::fs::create_dir(&target).map_err(|error| {
         if error.kind() == std::io::ErrorKind::AlreadyExists {
             format!("Folder already exists: {}", target.display())
@@ -636,15 +891,6 @@ pub fn create_file_media_directory(
             format!("Failed to create folder {}: {error}", target.display())
         }
     })
-}
-
-/// Compatibility command for the conventional public media root.
-pub fn create_public_media_directory(
-    repository_root: String,
-    directory: String,
-) -> Result<(), String> {
-    let media_root = Path::new(&repository_root).join("public");
-    create_file_media_directory(repository_root, media_root.to_text(), directory)
 }
 
 /// Deletes an image-library entry and its image together after verifying that
@@ -760,7 +1006,7 @@ pub fn rename_image_library_asset(
     if image == target_image || metadata == target_metadata {
         return Err("Choose a different filename".to_string());
     }
-    if target_image.exists() || target_metadata.exists() {
+    if is_taken(&image, &target_image) || is_taken(&metadata, &target_metadata) {
         return Err("An image-library destination already exists".to_string());
     }
 
@@ -820,7 +1066,7 @@ pub fn rename_media_file(
     if !canonical_file.starts_with(&canonical_root) || !canonical_file.is_file() {
         return Err("Invalid media file".to_string());
     }
-    if target.exists() {
+    if is_taken(&canonical_file, &target) {
         return Err(format!("File already exists: {}", target.display()));
     }
     std::fs::rename(&canonical_file, &target)
@@ -969,15 +1215,6 @@ pub struct ImageLibraryImportResult {
     pub entry_id: String,
     pub image_path: String,
     pub metadata_path: String,
-}
-
-/// Copies a file into `<repository_root>/public/<directory>`.
-#[derive(Clone, Debug, Deserialize, Serialize)]
-#[serde(rename_all = "camelCase")]
-pub struct PublicMediaImportRequest {
-    pub repository_root: String,
-    pub source_file_path: String,
-    pub directory: String,
 }
 
 /// Copies a file into `<media_root>/<directory>`, never over an existing one.
@@ -1257,6 +1494,7 @@ fn execute_file_media_import(
         .ok_or_else(|| "Invalid source filename".to_string())?;
     let target = media_root.join(&request.directory).join(name);
     reject_hidden(&target.to_string_lossy())?;
+    reject_output(&request.repository_root, &target)?;
     let target = managed_target(&media_root, &target.to_string_lossy(), true)?;
     if target.exists() {
         return Err(format!("File already exists: {}", target.display()));
@@ -1287,30 +1525,6 @@ pub fn import_file_media_item(
     request: FileMediaImportRequest,
 ) -> Result<String, String> {
     execute_file_media_import(request, &import_lock_directory(backend)?)
-}
-
-/// Compatibility command for the conventional public media root.
-fn execute_public_media_import(
-    request: PublicMediaImportRequest,
-    lock_directory: &Path,
-) -> Result<String, String> {
-    let media_root = Path::new(&request.repository_root).join("public");
-    execute_file_media_import(
-        FileMediaImportRequest {
-            repository_root: request.repository_root,
-            media_root: media_root.to_text(),
-            source_file_path: request.source_file_path,
-            directory: request.directory,
-        },
-        lock_directory,
-    )
-}
-
-pub fn import_public_media_file(
-    backend: &Backend,
-    request: PublicMediaImportRequest,
-) -> Result<String, String> {
-    execute_public_media_import(request, &import_lock_directory(backend)?)
 }
 
 /// Reads a picked image's raw bytes so the webview can decode it same-origin
@@ -1405,6 +1619,31 @@ mod tests {
     }
 
     #[test]
+    fn a_fetched_theme_is_not_part_of_the_site() {
+        let temp = tempfile::tempdir().unwrap();
+        let root = temp.path();
+        let write = |path: &str, text: &str| {
+            let path = root.join(path);
+            std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+            std::fs::write(path, text).unwrap();
+        };
+        git2::Repository::init(root).unwrap();
+        write("hugo.toml", "theme = 'mine'");
+        write("content/a.md", "A");
+        write(".gitignore", "themes/downloaded/\n");
+        for theme in ["mine", "submodule", "downloaded"] {
+            write(&format!("themes/{theme}/README.md"), "Theme");
+            write(&format!("themes/{theme}/assets/{theme}.css"), "");
+        }
+        write("themes/submodule/.git", "gitdir: ../../.git/modules/x");
+        let groups = list_files(root.to_text()).unwrap();
+        let labels: Vec<_> = groups.iter().map(|group| group.label.as_str()).collect();
+        assert_eq!(labels, ["content", "themes/mine", "Styles"]);
+        let styles: Vec<_> = groups[2].files.iter().map(|file| &*file.name).collect();
+        assert_eq!(styles, ["mine.css"]);
+    }
+
+    #[test]
     fn frontmatter_scalar_scan_matches_typescript_fixture() {
         let temp = tempfile::tempdir().unwrap();
         let fixture = temp.path().join("frontmatter-scalars.md");
@@ -1414,14 +1653,16 @@ mod tests {
         )
         .unwrap();
 
-        let actual = frontmatter_scalars(&fixture, "md").unwrap();
+        let actual = frontmatter_scalars(&fixture.to_text()).unwrap();
         let expected = std::collections::BTreeMap::from([
             ("decimal".to_string(), "1.5".to_string()),
             ("disabled".to_string(), "false".to_string()),
             ("enabled".to_string(), "true".to_string()),
             ("hexadecimal".to_string(), "31".to_string()),
             ("hexadecimal_uppercase".to_string(), "0X1F".to_string()),
+            ("inline_map.child".to_string(), "value".to_string()),
             ("integer".to_string(), "12".to_string()),
+            ("nested.child".to_string(), "value".to_string()),
             ("leading_zero".to_string(), "01".to_string()),
             ("legacy_boolean".to_string(), "yes".to_string()),
             ("octal".to_string(), "15".to_string()),
@@ -1431,6 +1672,41 @@ mod tests {
             ("title".to_string(), "A: colon".to_string()),
         ]);
         assert_eq!(actual, expected);
+    }
+
+    #[test]
+    fn titles_come_from_every_frontmatter_format() {
+        let temp = tempfile::tempdir().unwrap();
+        for (name, content) in [
+            (
+                "toml.md",
+                "+++\ntitle = 'Toml' # c\n[seo]\ntitle = 'x'\n+++\n",
+            ),
+            ("json.md", "{\n  \"title\": \"Json\"\n}\n\nBody\n"),
+            ("mark.md", "\u{feff}---\r\ntitle: Mark\r\n---\r\n"),
+            ("page.njk", "---\nname: Page\n---\n<p></p>\n"),
+            ("plain.html", "<title>No</title>\n"),
+            ("fold.md", "---\ntitle: >-\n  Two\n  lines\n---\n"),
+        ] {
+            std::fs::write(temp.path().join(name), content).unwrap();
+        }
+        let groups = list_files(temp.path().to_text()).unwrap();
+        let titles: Vec<_> = groups[0]
+            .files
+            .iter()
+            .map(|file| file.title.as_deref())
+            .collect();
+        assert_eq!(
+            titles,
+            [
+                Some("Json"),
+                Some("Mark"),
+                Some("Page"),
+                None,
+                Some("Toml"),
+                Some("Two lines")
+            ]
+        );
     }
 
     #[test]
@@ -1489,16 +1765,143 @@ mod tests {
     }
 
     #[test]
+    fn a_frameworks_build_output_is_not_listed() {
+        let dir = tempfile::tempdir().unwrap();
+        let write = |path: &str| {
+            let path = dir.path().join(path);
+            std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+            std::fs::write(path, "").unwrap();
+        };
+        for path in [
+            "public/index.html",
+            "public/main.css",
+            "content/public/post.md",
+        ] {
+            write(path);
+        }
+        let labels = || -> Vec<String> {
+            let groups = list_files(dir.path().to_text()).unwrap();
+            groups.into_iter().map(|group| group.label).collect()
+        };
+        // Astro's and others' static files.
+        assert_eq!(labels(), ["content/public", "public", "Styles"]);
+        write("hugo.toml");
+        assert_eq!(labels(), ["content/public"]);
+    }
+
+    /// `build` is where a site is built, but also what a page can be about.
+    #[test]
+    fn build_folders_are_only_left_out_where_something_is_built() {
+        let dir = tempfile::tempdir().unwrap();
+        let write = |path: &str| {
+            let path = dir.path().join(path);
+            std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+            std::fs::write(path, "---\ntitle: A\n---\n").unwrap();
+        };
+        for path in [
+            "astro.config.mjs",
+            "build/index.html",
+            "node_modules/a/readme.md",
+            "packages/ui/package.json",
+            "packages/ui/dist/index.html",
+            "src/content/docs/build/first.md",
+            "src/content/docs/out/target/deep.md",
+            "src/node_modules/a/readme.md",
+        ] {
+            write(path);
+        }
+        let root = dir.path().to_text();
+        let groups = list_files(root.clone()).unwrap();
+        let labels: Vec<_> = groups.into_iter().map(|group| group.label).collect();
+        assert_eq!(
+            labels,
+            ["src/content/docs/build", "src/content/docs/out/target"]
+        );
+        let inside = |dir: String| -> Vec<String> {
+            let files = list_dir_files(dir.clone(), vec!["md".into(), "html".into()]).unwrap();
+            let inside = files.iter().map(|file| file.path.strip_prefix(&dir));
+            inside.map(|path| path.unwrap().to_string()).collect()
+        };
+        assert_eq!(
+            inside(root.clone()),
+            [
+                "/src/content/docs/build/first.md",
+                "/src/content/docs/out/target/deep.md"
+            ]
+        );
+        assert_eq!(
+            inside(format!("{root}/src/content/docs")),
+            ["/build/first.md", "/out/target/deep.md"]
+        );
+        let text: Vec<_> = site_files(&root)
+            .into_iter()
+            .map(|file| file.path)
+            .collect();
+        assert!(text.iter().any(|path| path.ends_with("build/first.md")));
+        assert!(!text.iter().any(|path| path.ends_with(".html")));
+        let folders = list_directories(format!("{root}/src/content")).unwrap();
+        assert_eq!(folders.len(), 4);
+    }
+
+    /// Eleventy and Jekyll have pages in any folder but their output.
+    #[test]
+    fn a_build_folder_is_listed_where_the_framework_has_pages_in_it() {
+        let labels = |config: &str, source: &str, ignored: &str| -> Vec<String> {
+            let dir = tempfile::tempdir().unwrap();
+            for (path, text) in [
+                (config, source),
+                (".eleventyignore", ignored),
+                ("package.json", "{}"),
+                ("build/a.md", "---\ntitle: A\n---\n"),
+                ("dist/a.md", "---\ntitle: A\n---\n"),
+            ] {
+                std::fs::create_dir_all(dir.path().join(path).parent().unwrap()).unwrap();
+                std::fs::write(dir.path().join(path), text).unwrap();
+            }
+            let root = dir.path().to_text();
+            let groups = list_files(root.clone()).unwrap();
+            let labels: Vec<_> = groups.into_iter().map(|group| group.label).collect();
+            let files = list_dir_files(root, vec!["md".into()]).unwrap();
+            assert_eq!(files.len(), labels.len(), "{config}: {source}");
+            labels
+        };
+        let eleventy = "eleventy.config.js";
+        assert_eq!(labels(eleventy, "", ""), ["build", "dist"]);
+        assert_eq!(labels(eleventy, "", "dist"), ["build"]);
+        let output = "export default () => ({ dir: { output: 'dist' } });";
+        assert_eq!(labels(eleventy, output, ""), ["build"]);
+        let input = "export default () => ({ dir: { input: 'src' } });";
+        assert_eq!(labels(eleventy, input, ""), [""; 0]);
+        assert_eq!(labels("_config.yml", "exclude: [dist]", ""), ["build"]);
+        assert_eq!(labels("astro.config.mjs", "", ""), [""; 0]);
+    }
+
+    /// The same in every language, so nothing but the path tells them apart.
+    #[test]
+    fn files_of_the_same_title_have_one_order() {
+        let temp = tempfile::tempdir().unwrap();
+        let names = ["a.md", "a.de.md", "a.fr.md", "b.md", "b.mdx", "c.md"];
+        for name in names.iter().rev() {
+            std::fs::write(temp.path().join(name), "---\ntitle: Same\n---\n").unwrap();
+        }
+        let groups = list_files(temp.path().to_text()).unwrap();
+        let listed = groups.iter().flat_map(|group| &group.files);
+        let listed: Vec<_> = listed
+            .map(|file| file.path.rsplit('/').next().unwrap())
+            .collect();
+        assert_eq!(listed, names);
+    }
+
+    #[test]
     fn directories_flatten_to_top_level_groups() {
         let dir = std::env::temp_dir().join(format!("posto-test-{}", std::process::id()));
         let blogs = dir.join("src/content/blogs");
         std::fs::create_dir_all(&blogs).unwrap();
         std::fs::write(blogs.join("post.md"), "# hi").unwrap();
         std::fs::write(dir.join("index.md"), "# home").unwrap();
-        // The schema surfaces at the root; dotfiles elsewhere stay hidden.
-        std::fs::write(dir.join(".pages.yml"), "media: images").unwrap();
+        // Dotfiles stay hidden.
+        std::fs::write(dir.join(".settings.yml"), "a: 1").unwrap();
         std::fs::write(dir.join(".env"), "SECRET=1").unwrap();
-        std::fs::write(blogs.join(".pages.yml"), "media: images").unwrap();
         let docs = dir.join("docs/guides");
         std::fs::create_dir_all(&docs).unwrap();
         std::fs::write(dir.join("docs/readme.md"), "x").unwrap();
@@ -1507,12 +1910,12 @@ mod tests {
         std::fs::write(dir.join("src/code.ts"), "x").unwrap();
 
         let mut groups = Vec::new();
-        collect_groups(&dir, &dir, &mut groups);
+        collect_groups(&dir, &dir, &[], &|_| false, &mut groups);
         groups.sort_by(|a, b| a.label.cmp(&b.label));
         let labels: Vec<&str> = groups.iter().map(|g| g.label.as_str()).collect();
         assert_eq!(labels, vec!["", "docs", "docs/guides", "src/content/blogs"]);
         let root_names: Vec<&str> = groups[0].files.iter().map(|f| f.name.as_str()).collect();
-        assert_eq!(root_names, vec![".pages.yml", "index.md"]);
+        assert_eq!(root_names, vec!["index.md"]);
         let blog_names: Vec<&str> = groups[3].files.iter().map(|f| f.name.as_str()).collect();
         assert_eq!(blog_names, vec!["post.md"]);
         assert!(groups[3].path.ends_with("src/content/blogs"));
@@ -1674,25 +2077,29 @@ mod tests {
     }
 
     #[test]
-    fn public_media_import_copies_only_the_file_inside_public() {
+    fn media_import_copies_only_the_file_inside_its_folder() {
         let temp = tempfile::tempdir().unwrap();
         let source = tempfile::tempdir().unwrap();
         let source_file = source.path().join("guide.pdf");
         std::fs::write(&source_file, b"pdf").unwrap();
-        let request = || PublicMediaImportRequest {
+        let request = || FileMediaImportRequest {
             repository_root: temp.path().to_text(),
+            media_root: temp.path().join("public").to_text(),
             source_file_path: source_file.to_text(),
             directory: "downloads/guides".into(),
         };
 
-        create_public_media_directory(temp.path().to_text(), "downloads".into()).unwrap();
+        std::fs::create_dir(temp.path().join("public")).unwrap();
+        let create = |directory: &str| {
+            let media_root = temp.path().join("public").to_text();
+            create_file_media_directory(temp.path().to_text(), media_root, directory.into())
+        };
+        create("downloads").unwrap();
         assert!(temp.path().join("public/downloads").is_dir());
-        assert!(
-            create_public_media_directory(temp.path().to_text(), "../outside".into(),).is_err()
-        );
+        assert!(create("../outside").is_err());
 
         let locks = test_lock_directory(temp.path());
-        let imported = execute_public_media_import(request(), &locks).unwrap();
+        let imported = execute_file_media_import(request(), &locks).unwrap();
         assert_eq!(
             Path::new(&imported),
             temp.path()
@@ -1707,17 +2114,17 @@ mod tests {
                 .count(),
             1
         );
-        assert!(execute_public_media_import(request(), &locks).is_err());
+        assert!(execute_file_media_import(request(), &locks).is_err());
 
-        let traversal = PublicMediaImportRequest {
+        let traversal = FileMediaImportRequest {
             directory: "../outside".into(),
             ..request()
         };
-        assert!(execute_public_media_import(traversal, &locks).is_err());
+        assert!(execute_file_media_import(traversal, &locks).is_err());
     }
 
     #[test]
-    fn concurrent_public_media_import_never_overwrites_the_winner() {
+    fn concurrent_media_import_never_overwrites_the_winner() {
         let temp = tempfile::tempdir().unwrap();
         let first_source = tempfile::tempdir().unwrap();
         let second_source = tempfile::tempdir().unwrap();
@@ -1725,11 +2132,12 @@ mod tests {
         let second_file = second_source.path().join("shared.pdf");
         std::fs::write(&first_file, b"first").unwrap();
         std::fs::write(&second_file, b"second").unwrap();
-        create_public_media_directory(temp.path().to_text(), "downloads".into()).unwrap();
+        std::fs::create_dir_all(temp.path().join("public/downloads")).unwrap();
 
         let barrier = std::sync::Arc::new(std::sync::Barrier::new(3));
-        let request = |source_file: &Path| PublicMediaImportRequest {
+        let request = |source_file: &Path| FileMediaImportRequest {
             repository_root: temp.path().to_text(),
+            media_root: temp.path().join("public").to_text(),
             source_file_path: source_file.to_text(),
             directory: "downloads".into(),
         };
@@ -1740,13 +2148,13 @@ mod tests {
         let first_locks = locks.clone();
         let first = std::thread::spawn(move || {
             first_barrier.wait();
-            execute_public_media_import(first_request, &first_locks)
+            execute_file_media_import(first_request, &first_locks)
         });
         let second_barrier = barrier.clone();
         let second_locks = locks.clone();
         let second = std::thread::spawn(move || {
             second_barrier.wait();
-            execute_public_media_import(second_request, &second_locks)
+            execute_file_media_import(second_request, &second_locks)
         });
         barrier.wait();
         let results = [first.join().unwrap(), second.join().unwrap()];

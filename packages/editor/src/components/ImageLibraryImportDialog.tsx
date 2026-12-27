@@ -1,12 +1,12 @@
+import { layoutOf } from "@posto/core/media/layout";
 import { useEffect, useMemo, useReducer, useState, type ReactNode } from "react";
 import { Alert, Button, Group, Loader, Text, TextInput } from "@mantine/core";
 import { Dropzone, IMAGE_MIME_TYPE } from "@mantine/dropzone";
 import { ChevronLeft, ChevronRight, Image as ImageIcon, Upload } from "lucide-react";
-import type { MediaLibrary, PagesConfig } from "@posto/core/pagescms/config";
-import type { ValuePath } from "@posto/core/pagescms/frontmatter";
-import { validateForm } from "@posto/core/pagescms/validate";
+import type { MediaLibrary, SiteConfig } from "@posto/core/site/config";
+import type { ValuePath } from "@posto/core/site/frontmatter";
+import { validateForm } from "@posto/core/site/validate";
 import {
-  importPublicMediaFile,
   onFileDrop,
   prepareImageSources,
   type FileGroup,
@@ -23,7 +23,8 @@ import { ImageLibraryBrowser } from "./ImageLibraryBrowser";
 import { AdaptiveSelect } from "./AdaptiveSelect";
 import { MediaLibraryTabs, PUBLIC_MEDIA_TAB } from "./MediaLibraryTabs";
 import { PublicMediaBrowser } from "./PublicMediaBrowser";
-import { usePublicMediaFiles } from "../hooks/usePublicMediaFiles";
+import { useMediaFolder } from "../hooks/useMediaFolder";
+import { importMedia } from "../mediaChanges";
 
 type ImportStep = "source" | "location" | "details";
 
@@ -33,20 +34,25 @@ function normalizeFolder(folder: string | undefined): string {
 
 function PublicImportLocation(props: {
   root: string;
+  config: SiteConfig;
   currentDirectory: string;
   toolbar?: ReactNode;
   onDirectoryChange: (directory: string) => void;
 }) {
-  const state = usePublicMediaFiles(props.root);
+  const state = useMediaFolder(
+    props.root,
+    props.config,
+    layoutOf(props.config).staticFolders[0].path,
+  );
   return (
     <>
       {state.error && (
         <Alert color="red" mb="sm">
-          Could not read public media: {state.error}
+          Could not read the site's media: {state.error}
         </Alert>
       )}
       <PublicMediaBrowser
-        rootDirectory={state.publicRoot}
+        rootDirectory={state.directoryRoot}
         currentDirectory={props.currentDirectory}
         directories={state.directories}
         files={state.files}
@@ -67,7 +73,7 @@ export function ImageLibraryImportDialog(props: {
   /** When supplied, the destination step can switch between every configured
    * library and public without opening a separate library chooser. */
   libraries?: MediaLibrary[];
-  config: PagesConfig;
+  config: SiteConfig;
   groups: FileGroup[];
   sourcePath?: string;
   sourcePaths?: string[];
@@ -182,10 +188,10 @@ export function ImageLibraryImportDialog(props: {
     let imported = 0;
     try {
       for (const item of drafts) {
-        const path = await importPublicMediaFile({
-          repositoryRoot: props.root,
-          sourceFilePath: item.sourceImagePath,
+        const [path] = await importMedia(props.root, props.config, {
+          folder: layoutOf(props.config).staticFolders[0].path,
           directory: currentDirectory,
+          sources: [item.sourceImagePath],
         });
         imported += 1;
         props.onPublicImported?.(path);
@@ -210,6 +216,7 @@ export function ImageLibraryImportDialog(props: {
 
   const locationTabs = props.libraries ? (
     <MediaLibraryTabs
+      layout={layoutOf(props.config)}
       libraries={libraries}
       selected={selectedLibrary?.collection ?? PUBLIC_MEDIA_TAB}
       onSelect={selectLibrary}
@@ -262,7 +269,7 @@ export function ImageLibraryImportDialog(props: {
     step === "source"
       ? "Choose images to import"
       : step === "location"
-        ? `Choose a location in ${selectedLibrary?.collection ?? "public"}${countSuffix}`
+        ? `Choose a location in ${selectedLibrary?.collection ?? "the site"}${countSuffix}`
         : `Import into ${importerLibrary.collection}${countSuffix}`;
 
   return (
@@ -340,6 +347,7 @@ export function ImageLibraryImportDialog(props: {
             />
           ) : (
             <PublicImportLocation
+              config={props.config}
               root={props.root}
               currentDirectory={currentDirectory}
               toolbar={locationTabs}

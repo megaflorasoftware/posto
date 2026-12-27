@@ -4,11 +4,10 @@
   "private": true,
   "type": "module",
   "exports": {
-    "./astro/*": "./src/astro/*.ts",
     "./github/*": "./src/github/*.ts",
     "./mdx/*": "./src/mdx/*.ts",
     "./media/*": "./src/media/*.ts",
-    "./pagescms/*": "./src/pagescms/*.ts",
+    "./site/*": "./src/site/*.ts",
     "./project/*": "./src/project/*.ts",
     "./posto/*": "./src/posto/*.ts",
     "./seo/*": "./src/seo/*.ts"

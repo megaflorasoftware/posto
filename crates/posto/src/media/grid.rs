@@ -666,7 +666,7 @@ fn accepts_drag(scope: &str, path: &str, drag: &MediaDrag) -> bool {
 
 /// How fast, and which way, a drag at `y` scrolls a grid from `top` to
 /// `bottom`: faster the closer it is to an edge, and not at all away from them.
-fn edge_scroll(y: f32, top: f32, bottom: f32) -> f32 {
+pub fn edge_scroll(y: f32, top: f32, bottom: f32) -> f32 {
     let zone = EDGE.min((bottom - top) / 4.);
     if zone <= 0. || y < top - EDGE || y > bottom + EDGE {
         return 0.;

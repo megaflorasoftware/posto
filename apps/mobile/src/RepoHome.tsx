@@ -18,49 +18,48 @@ import {
   EditorPane,
   ImageLibraryImportDialog,
   PublishModal,
-  buildNewFile,
-  createDataDocumentEntry,
   defaultEditorTabForFile,
-  deleteDataDocumentEntry,
   editorTabsForFile,
-  renameTargetForContent,
-  orderableCollections,
   refreshImageLibraryAssets,
   resolveEditorTab,
-  SchemaDiagnostics,
-  sidebarDisplayTree,
+  SiteNotices,
+  type RunChange,
   useBranches,
   useCurrentFile,
-  useFileGroups,
   useGitSync,
-  useProjectSession,
-  useSchemas,
-  ipcProjectIO,
+  useProject,
+  affectedBy,
+  basename,
+  collectionNamed,
+  createFile,
+  deleteEntry,
+  entryDeletion,
+  isMade,
+  entryFilename,
+  followFilenameTemplate,
+  placeOf,
+  regenerateFilename,
+  renameEntry,
+  repositoryProjects,
   WorkspaceChooser,
   FileTree,
   type EditorTab,
 } from "@posto/editor";
-import {
-  EMPTY_CONFIG,
-  matchEntry,
-  renamedFilename,
-  type MediaLibrary,
-  type ContentEntry,
-} from "@posto/core/pagescms/config";
-import { parseFile } from "@posto/core/pagescms/frontmatter";
-import type { ProjectAdapter } from "@posto/core/project/adapter";
-import {
-  type ProjectCandidate,
-  type ProjectInventory,
-  workspaceProjects,
-} from "@posto/core/project/workspace";
+import type { Collection, MediaLibrary } from "@posto/core/site/config";
+import type {
+  EntryDeletion,
+  EntryPlace,
+  ProjectCandidate,
+  RenamedEntry,
+  RepositoryProjects,
+} from "@posto/core/project/project";
 import { invoke } from "@posto/ipc";
 import type {
   ChangedFile,
   FileEntry,
-  FileGroup,
   GitHubRepo,
   ImageLibraryImportResult,
+  SidebarNode,
 } from "@posto/ipc";
 import {
   CloudDownload,
@@ -101,6 +100,18 @@ function notifyError(notification: string) {
   });
 }
 
+/** What came up while making an entry, such as what its template asks for. */
+function notifyWarnings(warnings: string[]) {
+  for (const warning of warnings) {
+    notifications.show({
+      message: warning,
+      color: "yellow",
+      autoClose: false,
+      withCloseButton: true,
+    });
+  }
+}
+
 export default function RepoHome({
   root: repoRoot,
   repo,
@@ -115,13 +126,7 @@ export default function RepoHome({
   const [browsingWorkspace, setBrowsingWorkspace] = useState(false);
   const [loading, setLoading] = useState(true);
   const selectionGenerationRef = useRef(0);
-  const projectSession = useProjectSession({
-    io: ipcProjectIO,
-    scanProjects: (repository) => invoke<ProjectInventory[]>("scan_projects", { root: repository }),
-    getRememberedWorkDir: (repository) =>
-      invoke<string | null>("get_work_dir", { root: repository }),
-  });
-  const { projectInfo, adapter } = projectSession;
+  const [hasMultipleProjects, setHasMultipleProjects] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const [status, setStatus] = useState<string | null>(null);
   const [publishOpen, setPublishOpen] = useState(false);
@@ -137,17 +142,22 @@ export default function RepoHome({
   const [checkingChanges, setCheckingChanges] = useState(false);
   // `.posto` settings dialogs: one per collection, one for workspace order.
   const [settingsFor, setSettingsFor] = useState<{
-    collection: ContentEntry;
-    files: FileEntry[];
+    collection: Collection;
+    files: Array<{ name: string }>;
   } | null>(null);
   const [orderOpen, setOrderOpen] = useState(false);
   const [componentSchemaVersion, setComponentSchemaVersion] = useState(0);
   const [siteUrlVersion, setSiteUrlVersion] = useState(0);
   const [importLibrary, setImportLibrary] = useState<MediaLibrary | null>(null);
   const [editorTab, setEditorTab] = useState<EditorTab>("content");
+  /** What the open file's form said last, which stays while the raw file shows. */
+  const [needsRaw, setNeedsRaw] = useState(false);
   const [confirmingDelete, setConfirmingDelete] = useState(false);
-  const schemas = useSchemas(adapter, ipcProjectIO);
-  const files = useFileGroups(setError, adapter.capabilities.dataDocuments);
+  const [deletion, setDeletion] = useState<EntryDeletion | null>(null);
+  const site = useProject(setError);
+  /** The place of an open file that isn't among the listed ones: it was just
+   * renamed, or the list doesn't show its type. */
+  const [unlisted, setUnlisted] = useState<(EntryPlace & { path: string }) | null>(null);
 
   useEffect(() => {
     if (developerMode) return;
@@ -156,40 +166,29 @@ export default function RepoHome({
     setOrderOpen(false);
   }, [developerMode]);
 
-  async function refreshRepositoryContent(dir: string, selectedAdapter?: ProjectAdapter) {
-    const [, config] = await Promise.all([
-      files.refreshGroups(dir),
-      schemas.loadSchemas(dir, selectedAdapter),
-    ]);
-    await files.refreshDataGroups(
-      dir,
-      config,
-      (selectedAdapter ?? adapter).capabilities.dataDocuments,
-    );
+  async function scanRepository(): Promise<RepositoryProjects> {
+    const found = await repositoryProjects(repoRoot);
+    setHasMultipleProjects(found.projects.length > 1);
+    return found;
   }
 
-  async function redetectProject(dir: string, generation = selectionGenerationRef.current) {
+  async function reloadProject(dir: string) {
     try {
-      const activation = await projectSession.prepare(dir);
-      if (generation !== selectionGenerationRef.current) return;
-      projectSession.commit(activation);
-      const selectedAdapter = activation.adapter;
-      await refreshRepositoryContent(dir, selectedAdapter);
-    } catch (detectionError) {
-      setError(`Could not inspect project: ${message(detectionError)}`);
+      await site.load(dir);
+    } catch (loadError) {
+      setError(`Could not inspect project: ${message(loadError)}`);
     }
   }
 
   async function refreshAfterPull(dir: string) {
     const generation = selectionGenerationRef.current;
     try {
-      const scan = await projectSession.scanRepository(repoRoot);
+      const { projects: candidates } = await scanRepository();
       if (generation !== selectionGenerationRef.current) return;
-      const candidates = workspaceProjects(repoRoot, scan);
-      if (!(await ipcProjectIO.pathExists(dir, "directory"))) {
+      if (!(await invoke<boolean>("path_exists", { path: dir, kind: "directory" }))) {
         currentFile.clearPendingSave();
         currentFile.closeFile();
-        projectSession.clear();
+        site.clear();
         setShowEditor(false);
         workspaceChooserFromSettings.current = false;
         setBrowsingWorkspace(false);
@@ -197,7 +196,7 @@ export default function RepoHome({
         return;
       }
       setWorkspaceCandidates((current) => (current ? candidates : current));
-      await redetectProject(dir, generation);
+      await reloadProject(dir);
       if (generation !== selectionGenerationRef.current) return;
       setSiteUrlVersion((version) => version + 1);
     } catch (refreshError) {
@@ -205,36 +204,48 @@ export default function RepoHome({
     }
   }
 
+  /** Reads again what these files have a part in. */
+  async function refreshAffected(paths: string[], filesChanged = false) {
+    const scopes = await affectedBy(root, site.current(), paths).catch(() => new Set<string>());
+    if (scopes.has("siteUrl")) setSiteUrlVersion((version) => version + 1);
+    if (scopes.has("componentSchemas")) setComponentSchemaVersion((version) => version + 1);
+    if (scopes.has("projectType") || scopes.has("derivedConfig")) await reloadProject(root);
+    else if (filesChanged || scopes.has("dataDocuments")) await site.refreshFiles(root);
+  }
+
+  /** The same once files were made, renamed or deleted. */
+  async function refreshMoved(...paths: string[]) {
+    void git.refreshLocalChanges(root);
+    await refreshAffected(paths, true);
+  }
+
+  /** Runs a change to media between the open file's saves. */
+  const changeMedia: RunChange = async (work) => {
+    const changes = await currentFile.changeFiles(work);
+    const paths = [...changes.moved.flat(), ...changes.removed];
+    if (paths.length > 0) void refreshMoved(...paths);
+    return changes;
+  };
+
   const currentFile = useCurrentFile({
     onAfterSave(path, content) {
-      files.updateSidebarTitle(path, content);
-      if (
-        schemas.configRef.current?.content.some(
-          (entry) => entry.dataFile && `${root}/${entry.dataFile.path}` === path,
-        )
-      ) {
-        void files.refreshDataGroups(root, schemas.configRef.current);
-      }
-      if (path === root + "/.pages.yml") void schemas.loadPagesConfig(root);
-      const scopes = projectSession.invalidations(root, [path], schemas.configRef.current);
-      if (scopes.has("siteUrl")) setSiteUrlVersion((version) => version + 1);
-      if (scopes.has("projectType")) {
-        void redetectProject(root);
-      } else {
-        if (scopes.has("derivedConfig")) void schemas.loadDerivedConfig(root, adapter);
-        if (scopes.has("componentSchemas")) setComponentSchemaVersion((version) => version + 1);
-        if (scopes.has("dataDocuments")) {
-          void files.refreshDataGroups(root, schemas.configRef.current);
-        }
-      }
+      // What the sidebar shows of it can have changed.
+      void refreshAffected([path], true);
       // Frontmatter drives template-derived filenames; each (already
       // debounced) save is the moment to bring the name back in line.
       void renameForTemplate(path, content);
     },
     onOpened(path, _content, file) {
       setEditorTab(defaultEditorTabForFile(path, file?.dataEntry));
+      setNeedsRaw(false);
     },
-    onOpenError: setError,
+    onOpenError(message) {
+      setError(message);
+      // An entry can have been changed or removed since it was listed.
+      void site.refreshFiles(root);
+    },
+    // Its form stays as it is when its collection is known at once.
+    onRenamed: setUnlisted,
   });
   const git = useGitSync(root, {
     onStatus: (message) => setStatus(message),
@@ -242,10 +253,7 @@ export default function RepoHome({
     afterPull: refreshAfterPull,
     // Publish progress lives on the Publish button; only failures surface.
     onPublishError: setStatus,
-    media: {
-      config: () => schemas.configRef.current,
-      groups: () => files.groupsRef.current,
-    },
+    config: () => site.current().config,
   });
   const branches = useBranches(root, {
     onError: notifyError,
@@ -269,20 +277,18 @@ export default function RepoHome({
         }
       }
       try {
-        const decision = await projectSession.resolveRepository(repoRoot);
+        const { decision } = await scanRepository();
         if (!isActive() || generation !== selectionGenerationRef.current) return;
         if (decision.kind === "choose") {
           workspaceChooserFromSettings.current = false;
           setWorkspaceCandidates(decision.candidates);
           return;
         }
-        const selectedRoot = decision.workDir;
-        const activation = await projectSession.prepare(selectedRoot);
+        const remembered = await invoke<string | null>("get_work_dir", { root: repoRoot });
+        const selectedRoot = remembered ?? decision.workDir;
+        if (!(await site.load(selectedRoot))) return;
         if (isActive() && generation === selectionGenerationRef.current) {
-          projectSession.commit(activation);
-          const selectedAdapter = activation.adapter;
           setWorkDir(selectedRoot);
-          await refreshRepositoryContent(selectedRoot, selectedAdapter);
           void git.refreshLocalChanges(selectedRoot);
         }
       } catch (checkError) {
@@ -311,17 +317,13 @@ export default function RepoHome({
     const generation = ++selectionGenerationRef.current;
     try {
       const selectedRoot = candidate?.dir ?? repoRoot;
-      const activation = await projectSession.prepare(selectedRoot);
+      if (!(await site.load(selectedRoot))) return;
       if (generation !== selectionGenerationRef.current) return;
-      projectSession.commit(activation);
-      const selectedAdapter = activation.adapter;
       setWorkDir(selectedRoot);
       setWorkspaceCandidates(null);
       workspaceChooserFromSettings.current = false;
       setBrowsingWorkspace(false);
       void invoke("set_last_root", { root: repoRoot, workDir: selectedRoot });
-      await refreshRepositoryContent(selectedRoot, selectedAdapter);
-      if (generation !== selectionGenerationRef.current) return;
       void git.refreshLocalChanges(selectedRoot);
     } catch (chooseError) {
       setError(`Could not inspect project: ${message(chooseError)}`);
@@ -330,9 +332,9 @@ export default function RepoHome({
 
   async function openWorkspaceChooser() {
     try {
-      const scan = await projectSession.scanRepository(repoRoot);
+      const { projects } = await scanRepository();
       workspaceChooserFromSettings.current = true;
-      setWorkspaceCandidates(workspaceProjects(repoRoot, scan));
+      setWorkspaceCandidates(projects);
       setShowSettings(false);
     } catch (workspaceError) {
       setError(`Could not inspect project: ${message(workspaceError)}`);
@@ -351,22 +353,8 @@ export default function RepoHome({
     }
   }
 
-  const fileCount = useMemo(
-    () => files.groups.reduce((total, group) => total + group.files.length, 0),
-    [files.groups],
-  );
-
-  // Same ordering, labels, and `.posto` collection preferences as the
-  // desktop sidebar.
-  const displayTree = useMemo(
-    () => sidebarDisplayTree(files.groups, schemas.config, root),
-    [files.groups, schemas.config, root],
-  );
-
-  useEffect(() => {
-    void files.refreshDataGroups(root, schemas.config);
-    // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [root, schemas.config]);
+  const config = site.loaded?.config ?? null;
+  const { nodes, collections } = site.sidebar;
 
   useEffect(() => {
     if (!status) return;
@@ -382,7 +370,7 @@ export default function RepoHome({
 
   async function revert(file: ChangedFile) {
     if (!(await git.revertChange(root, file))) return;
-    void refreshRepositoryContent(root);
+    void reloadProject(root);
   }
 
   async function redownloadRepository() {
@@ -416,89 +404,55 @@ export default function RepoHome({
     if (currentFile.filePathRef.current === path) setShowEditor(true);
   }
 
-  function schemaSources() {
-    return { config: schemas.configRef.current ?? EMPTY_CONFIG };
-  }
-
   // "New file" creates immediately — an "Untitled" entry with the
   // collection's defaults — and opens it; no dialog. The filename follows
   // the title (or whatever fields the template names) as the user edits.
-  async function createNewFile(group: FileGroup) {
-    if (group.dataCollection) {
-      const collection = schemas.configRef.current?.content.find(
-        (entry) => entry.name === group.dataCollection,
-      );
-      if (!collection) return;
-      try {
-        const id = await createDataDocumentEntry(group, collection);
-        await files.refreshDataGroups(root, schemas.configRef.current);
-        const created = files.groupsRef.current
-          .find((candidate) => candidate.dataCollection === group.dataCollection)
-          ?.files.find((file) => file.dataEntry?.id === id);
-        if (created) await openFile(created);
-      } catch (createError) {
-        setStatus(`Create failed: ${message(createError)}`);
-      }
-      return;
-    }
-    const { path, content } = buildNewFile(root, group, schemaSources());
+  async function createNewFile(folder: SidebarNode) {
     try {
-      await invoke("create_text_file", { path, content });
+      const created = await createFile(root, site.current(), folder);
+      const { path, notices } = created;
+      notifyWarnings(notices);
+      await refreshMoved(path);
+      const files = site.groupsRef.current.flatMap((listed) => listed.files);
+      const made = files.find((file) => isMade(file, created));
+      if (!made && created.dataEntry)
+        throw new Error("It changed right away. Open it from the list.");
+      await openFile(made ?? path);
     } catch (createError) {
       setStatus(`Create failed: ${message(createError)}`);
-      return;
     }
-    await files.refreshGroups(root);
-    await openFile(path);
+  }
+
+  /** Renames the open file, and says why if it keeps its name. */
+  async function renameOpen(from: string, rename: () => Promise<RenamedEntry>): Promise<boolean> {
+    const renamed = await currentFile.renameOpenFile(from, rename);
+    if (renamed?.problem) notifyError(renamed.problem);
+    if (!renamed || renamed.path === from) return false;
+    void refreshMoved(from, renamed.path);
+    return true;
   }
 
   // Keeps a template-derived filename in step with the frontmatter it's
-  // derived from, riding the (debounced) autosave: rename on disk, retarget
-  // the editor, refresh the file list.
+  // derived from, riding the (debounced) autosave.
   async function renameForTemplate(path: string, content: string) {
     if (currentFile.filePathRef.current !== path) return;
-    const target = renameTargetForContent(root, path, content, schemaSources());
-    if (!target) return;
-    // Another entry already owns the name; keep ours until the fields change.
-    if (files.groupsRef.current.some((g) => g.files.some((f) => f.path === target))) {
-      notifyError(`A file named ${target.slice(target.lastIndexOf("/") + 1)} already exists.`);
-      return;
-    }
-    if (!(await currentFile.renameOpenFile(path, target))) return;
-    void files.refreshGroups(root);
-    void git.refreshLocalChanges(root);
+    const { config } = site.current();
+    await renameOpen(path, () => followFilenameTemplate(root, config, path, content));
   }
 
   async function renameOpenFilename(filename: string): Promise<boolean> {
     const from = currentFile.filePathRef.current;
-    if (!from || filename.includes("/")) return false;
-    const target = from.slice(0, from.lastIndexOf("/") + 1) + filename;
-    if (target === from) return true;
-    if (files.groupsRef.current.some((group) => group.files.some((file) => file.path === target))) {
-      notifyError(`A file named ${filename} already exists.`);
-      return false;
-    }
-    if (!(await currentFile.renameOpenFile(from, target))) {
-      notifyError(`Could not rename the file to ${filename}.`);
-      return false;
-    }
-    void files.refreshGroups(root);
-    void git.refreshLocalChanges(root);
-    return true;
+    if (!from) return false;
+    return renameOpen(from, () => renameEntry(root, site.current(), from, filename));
   }
 
   function refreshFilenameTemplate(template: string) {
     const path = currentFile.filePathRef.current;
-    if (!path || !entry) return;
-    const parsed = parseFile(currentFile.fileContentRef.current);
-    const raw = parsed.doc.toJSON() as unknown;
-    if (parsed.error || !raw || typeof raw !== "object" || Array.isArray(raw)) {
-      notifyError("Fix the file's frontmatter before refreshing its filename.");
-      return;
-    }
-    const currentName = path.slice(path.lastIndexOf("/") + 1);
-    const next = renamedFilename(template, entry, raw as Record<string, unknown>, currentName);
-    if (next) void renameOpenFilename(next);
+    if (!path) return;
+    const content = currentFile.fileContentRef.current;
+    void renameOpen(path, () =>
+      regenerateFilename(root, site.current(), { path, content, template }),
+    );
   }
 
   useEffect(() => {
@@ -507,18 +461,39 @@ export default function RepoHome({
     return () => clearTimeout(timer);
   }, [confirmingRemoveRepo]);
 
-  async function deleteOpenFile() {
+  function openEntry(): FileEntry | null {
     const path = currentFile.filePathRef.current;
-    if (!path) return;
-    setConfirmingDelete(false);
-    // A pending autosave would recreate the file right after the delete.
-    currentFile.clearPendingSave();
+    if (!path) return null;
+    // Never the file it's in, and the open one knows best where it is by now.
+    const { dataEntry } = currentFile;
+    if (dataEntry) return { name: dataEntry.id, path, dataEntry };
+    const files = site.groupsRef.current.flatMap((group) => group.files);
+    const listed = files.find((file) => (file.key ?? file.path) === currentFile.activeKey);
+    return listed ?? { name: basename(path), path };
+  }
+
+  async function askToDelete() {
+    const file = openEntry();
+    if (!file) return;
+    const { config } = site.current();
     try {
-      const selected = files.groupsRef.current
-        .flatMap((group) => group.files)
-        .find((file) => (file.key ?? file.path) === currentFile.activeKey);
-      if (selected?.dataEntry) await deleteDataDocumentEntry(selected);
-      else await invoke("delete_file", { path });
+      setDeletion(file.dataEntry ? null : await entryDeletion(root, config, file));
+      setConfirmingDelete(true);
+    } catch (deleteError) {
+      notifyError(`Delete failed: ${message(deleteError)}`);
+    }
+  }
+
+  async function deleteOpenFile() {
+    setConfirmingDelete(false);
+    // A pending autosave would recreate the file right after the delete, and
+    // one that is running has to finish first.
+    currentFile.clearPendingSave();
+    await currentFile.flushPendingSave();
+    const file = openEntry();
+    if (!file) return;
+    try {
+      await deleteEntry(file, deletion?.folder ?? null);
     } catch (deleteError) {
       // The repo home screen is the only surface that shows status messages.
       setStatus(`Delete failed: ${message(deleteError)}`);
@@ -527,18 +502,11 @@ export default function RepoHome({
     }
     currentFile.closeFile();
     setShowEditor(false);
-    if (path === root + "/.pages.yml") void schemas.loadPagesConfig(root);
-    void files.refreshGroups(root);
-    void files.refreshDataGroups(root, schemas.configRef.current);
-    void git.refreshLocalChanges(root);
+    void refreshMoved(file.path);
   }
 
   const pullRefresh = usePullRefresh(async () => {
-    await Promise.all([
-      git.checkUpstream(),
-      git.refreshLocalChanges(root),
-      refreshRepositoryContent(root),
-    ]);
+    await Promise.all([git.checkUpstream(), git.refreshLocalChanges(root), reloadProject(root)]);
   });
 
   function closeEditor() {
@@ -605,35 +573,35 @@ export default function RepoHome({
     void git.refreshLocalChanges(root);
   }
 
-  const config = schemas.config;
-  const entry = useMemo(() => {
-    if (!currentFile.filePath || !config) return null;
-    if (currentFile.dataEntry) {
-      return (
-        config.content.find((candidate) => candidate.name === currentFile.dataEntry?.collection) ??
-        null
-      );
-    }
-    return matchEntry(config, root, currentFile.filePath);
-  }, [config, currentFile.filePath, currentFile.dataEntry, root]);
-  // Matched by name+path because the `.posto` overlay clones entries it
-  // touches; `.pages.yml` wins ties, matching the config's precedence order.
-  const entrySource =
-    entry === null
-      ? null
-      : schemas.pagesConfig?.content.some((e) => e.name === entry.name && e.path === entry.path)
-        ? "pages"
-        : schemas.derivedConfig?.content.some((e) => e.name === entry.name && e.path === entry.path)
-          ? (projectInfo?.type ?? null)
-          : null;
-  const openFileName =
-    currentFile.dataEntry?.id ?? currentFile.filePath?.split("/").pop() ?? "File";
+  const { filePath, dataEntry } = currentFile;
+  const listed = useMemo(
+    () => site.groups.flatMap((group) => group.files).find((file) => file.path === filePath),
+    [site.groups, filePath],
+  );
+  useEffect(() => {
+    if (!filePath || dataEntry || listed || !config || unlisted?.path === filePath) return;
+    let active = true;
+    void placeOf(root, config, filePath)
+      .catch(() => ({ collection: null, folder: null }))
+      .then((place) => {
+        if (active) setUnlisted({ ...place, path: filePath });
+      });
+    return () => {
+      active = false;
+    };
+  }, [root, config, filePath, dataEntry, listed, unlisted]);
+  const place = listed ?? (unlisted?.path === filePath ? unlisted : null);
+  const entry = collectionNamed(config, dataEntry?.collection ?? place?.collection);
+  const openFileName = filePath
+    ? entryFilename({ path: filePath, folder: place?.folder, dataEntry })
+    : "File";
   const mobileEditorTabs = editorTabsForFile({
     filePath: currentFile.filePath,
     fileContent: currentFile.fileContent,
     entry,
     dataEntry: currentFile.dataEntry,
     developerMode,
+    needsRaw,
   });
   const mobileActiveTab = resolveEditorTab(mobileEditorTabs, editorTab);
 
@@ -652,15 +620,17 @@ export default function RepoHome({
         onBack={navigateBack}
         onTabChange={setEditorTab}
         onOpenSettings={() => setShowSettings(true)}
-        onRequestDelete={() => setConfirmingDelete(true)}
+        onRequestDelete={() => void askToDelete()}
       />
       <Modal
         opened={confirmingDelete && showEditor}
         onClose={() => setConfirmingDelete(false)}
-        title={`Delete ${openFileName}?`}
+        title={deletion?.question?.title ?? `Delete ${openFileName}?`}
         centered
       >
-        <Text size="sm">This file will be permanently deleted.</Text>
+        <Text size="sm">
+          {deletion?.question?.message ?? "This file will be permanently deleted."}
+        </Text>
         <Group justify="flex-end" mt="lg">
           <Button variant="default" onClick={() => setConfirmingDelete(false)}>
             Cancel
@@ -692,39 +662,38 @@ export default function RepoHome({
         <main className="mobile-editor-screen">
           <EditorPane
             root={root}
-            projectIO={ipcProjectIO}
+            session={currentFile.session}
             filePath={currentFile.filePath}
+            folder={place?.folder}
             fileContent={currentFile.fileContent}
             saveState={currentFile.saveState}
             entry={entry}
             dataEntry={currentFile.dataEntry}
-            entrySource={entrySource}
-            config={config}
-            configError={schemas.configError}
-            hasDerivedFallback={schemas.derivedConfig !== null}
-            componentBlocks={adapter.capabilities.componentBlocks}
-            entryIds={adapter.capabilities.entryIds}
+            knownEntry={currentFile.knownEntry}
+            missingEntry={currentFile.missingEntry}
+            project={site.project}
             componentSchemaVersion={componentSchemaVersion}
-            groups={files.groups}
+            groups={site.groups}
             editorTab={editorTab}
             onTabChange={setEditorTab}
             onEdit={currentFile.onEdit}
             onFormEdit={currentFile.onFormEdit}
             onRenameFile={renameOpenFilename}
             onRefreshFilename={refreshFilenameTemplate}
-            onPostoSaved={() => void schemas.loadPostoConfig(root)}
-            onReferenceCreated={async () => {
-              await files.refreshGroups(root);
-              await files.refreshDataGroups(root, schemas.configRef.current);
+            onPostoSaved={() => void reloadProject(root)}
+            onReferenceCreated={async (_collection, notices) => {
+              notifyWarnings(notices);
               void git.refreshLocalChanges(root);
+              await site.refreshFiles(root);
             }}
-            onBeforeMediaChange={currentFile.flushPendingSave}
+            onMediaChange={changeMedia}
             onMediaChanged={(options) => {
               if (!options?.silent) setStatus("Media updated. Publish when you are ready.");
               void git.refreshLocalChanges(root);
-              void currentFile.reloadFromDisk();
             }}
             developerMode={developerMode}
+            needsRaw={needsRaw}
+            onNeedsRaw={setNeedsRaw}
             filenamePlacement="fields"
           />
         </main>
@@ -735,7 +704,7 @@ export default function RepoHome({
             name={repo.name}
             branch={branches.branch ?? repo.default_branch}
             root={root}
-            adapter={adapter}
+            project={site.project.project.type}
             siteUrlVersion={siteUrlVersion}
           />
         ) : (
@@ -749,16 +718,14 @@ export default function RepoHome({
         <main className="mobile-media-screen">
           <MediaLibraryPane
             root={root}
-            config={config!}
-            groups={files.groups}
-            libraries={config?.mediaLibraries ?? []}
+            project={site.project}
+            groups={site.groups}
             onImport={importIntoLibrary}
-            onBeforeChange={currentFile.flushPendingSave}
+            onChange={changeMedia}
             onChanged={(library, options) => {
               if (!options?.silent) setStatus("Media updated. Publish when you are ready.");
               void git.refreshLocalChanges(root);
               if (library) void refreshImageLibraryAssets(root, library);
-              void currentFile.reloadFromDisk();
             }}
           />
         </main>
@@ -767,7 +734,7 @@ export default function RepoHome({
           hasRepository={repo !== null}
           mediaLibraryCount={config?.mediaLibraries?.length ?? 0}
           projectDirectory={root === repoRoot ? "Repository root" : root.slice(repoRoot.length + 1)}
-          canSwitchProject={projectSession.hasMultipleProjects}
+          canSwitchProject={hasMultipleProjects}
           branchName={branches.branch}
           removing={removingRepo}
           confirmingRemove={confirmingRemoveRepo}
@@ -842,12 +809,6 @@ export default function RepoHome({
               </Alert>
             )}
 
-            {projectInfo?.diagnostic && (
-              <Alert color="yellow" variant="light" title="Project adapter fallback">
-                {projectInfo.diagnostic}
-              </Alert>
-            )}
-
             {error && (
               <Alert color="red" variant="light" title="Files could not be loaded">
                 <Stack gap="sm">
@@ -857,7 +818,7 @@ export default function RepoHome({
                     color="red"
                     size="sm"
                     leftSection={<RefreshCw size={14} />}
-                    onClick={() => void files.refreshGroups(root)}
+                    onClick={() => void site.refreshFiles(root)}
                   >
                     Try again
                   </Button>
@@ -894,7 +855,7 @@ export default function RepoHome({
               type="auto"
               viewportRef={pullRefresh.viewportRef}
             >
-              {loading ? null : fileCount === 0 && !error ? (
+              {loading ? null : nodes.length === 0 && !error ? (
                 <Center className="repo-files-state">
                   <Stack align="center" gap="xs">
                     <Text fw={600}>No editable files found</Text>
@@ -906,18 +867,21 @@ export default function RepoHome({
               ) : (
                 <div className="mobile-document-list">
                   <FileTree
-                    root={root}
-                    nodes={displayTree}
+                    nodes={nodes}
                     activeKey={currentFile.activeKey}
-                    variant="mobile"
                     developerMode={developerMode}
-                    onOpen={(file) => void openFile(file)}
-                    onNewFile={(group) => void createNewFile(group)}
-                    onSettings={(collection, groupFiles) =>
-                      setSettingsFor({ collection, files: groupFiles })
-                    }
+                    onOpen={(key) => {
+                      const files = site.groups.flatMap((group) => group.files);
+                      const file = files.find((listed) => (listed.key ?? listed.path) === key);
+                      if (file) void openFile(file);
+                    }}
+                    onNewFile={(folder) => void createNewFile(folder)}
+                    onSettings={(name, files) => {
+                      const collection = collectionNamed(config, name);
+                      if (collection) setSettingsFor({ collection, files });
+                    }}
                   />
-                  {developerMode && orderableCollections(schemas.config).length > 1 && (
+                  {developerMode && collections.length > 1 && (
                     <button
                       type="button"
                       className="mobile-collections-settings"
@@ -927,8 +891,10 @@ export default function RepoHome({
                       Collection settings
                     </button>
                   )}
-                  {developerMode && <SchemaDiagnostics config={schemas.config} />}
                 </div>
+              )}
+              {!loading && (
+                <SiteNotices notices={site.project.notices} developerMode={developerMode} />
               )}
             </ScrollArea>
           </div>
@@ -958,16 +924,16 @@ export default function RepoHome({
               collection={settingsFor.collection}
               files={settingsFor.files}
               onClose={() => setSettingsFor(null)}
-              onSaved={() => void schemas.loadPostoConfig(root)}
+              onSaved={() => void reloadProject(root)}
             />
           )}
 
           {developerMode && orderOpen && (
             <CollectionOrderDialog
               root={root}
-              collections={orderableCollections(schemas.config)}
+              collections={collections}
               onClose={() => setOrderOpen(false)}
-              onSaved={() => void schemas.loadPostoConfig(root)}
+              onSaved={() => void reloadProject(root)}
             />
           )}
 
@@ -1011,13 +977,13 @@ export default function RepoHome({
         onDiscard={() => void branches.forceSwitch()}
       />
 
-      {adapter.capabilities.mediaLibraries && importLibrary && config && (
+      {importLibrary && config && (
         <ImageLibraryImportDialog
           root={root}
           library={importLibrary}
           libraries={config.mediaLibraries ?? [importLibrary]}
           config={config}
-          groups={files.groups}
+          groups={site.groups}
           autoChooseSource
           onClose={closeMediaImport}
           onImported={imageImported}

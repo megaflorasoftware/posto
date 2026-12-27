@@ -1,12 +1,16 @@
 //! Form helpers shared by the frontmatter form, the data-entry form and the
 //! new-entry draft. Ported from `formModel.ts`.
 
+use crate::form::require_value;
+use posto_core::document::{DocumentFormat, EditableDoc, SetOptions};
 use posto_core::js::scalar_string;
-use posto_core::pagescms::config::{expand_field_template, plain_date_field};
-use posto_core::pagescms::frontmatter::{get_value, set_value, SetOptions};
-use posto_core::project::entry_ids::EntryIdSource;
-use posto_core::yaml::{js_value, YamlDoc};
-use posto_core::{ContentEntry, Field, FileEntry, PathSegment, TemplateEditBehavior};
+use posto_core::project::entry_ids::EntryIds;
+use posto_core::schema::field_applies;
+use posto_core::schema::filename::expand_field_template;
+use posto_core::schema::names::names_in_key;
+use posto_core::schema::values::{empty_value, new_object};
+use posto_core::yaml::js_value;
+use posto_core::{Collection, Field, FileEntry, IdScheme, PathSegment, TemplateEditBehavior};
 use regex::{Captures, Regex};
 use serde::Serialize;
 use serde_json::{Map, Value};
@@ -29,41 +33,80 @@ pub fn field_at<'a>(fields: &'a [Field], path: &[PathSegment]) -> Option<&'a Fie
     found
 }
 
-/// A document's top-level map as plain values; empty for anything else.
-pub fn plain_values(doc: &YamlDoc) -> Map<String, Value> {
-    match doc.to_value() {
-        Value::Object(values) => values,
+/// [`field_at`] for the values a form holds, which decide between the
+/// branches of a union.
+pub fn field_for<'a>(
+    fields: &'a [Field],
+    values: &Map<String, Value>,
+    path: &[PathSegment],
+) -> Option<&'a Field> {
+    let empty = Map::new();
+    let mut scope = fields;
+    let mut value: Option<&Value> = None;
+    let mut found: Option<&Field> = None;
+    for segment in path {
+        match segment {
+            PathSegment::Key(key) => {
+                let record = match found {
+                    None => values,
+                    Some(_) => value.and_then(Value::as_object).unwrap_or(&empty),
+                };
+                let field = scope
+                    .iter()
+                    .find(|field| field.name == *key && field_applies(field, record))?;
+                scope = field.fields.as_deref().unwrap_or_default();
+                found = Some(field);
+                value = record.get(key);
+            }
+            PathSegment::Index(index) => value = value.and_then(|value| value.get(index)),
+        }
+    }
+    found
+}
+
+/// A new value as a document in this format can say it: TOML has no `null`.
+pub(crate) fn writable(field: &Field, value: &Value, format: DocumentFormat) -> Option<Value> {
+    if value.is_null() && format == DocumentFormat::Toml {
+        let mut field = field.clone();
+        require_value(&mut field);
+        return empty_value(&field);
+    }
+    Some(value.clone())
+}
+
+/// The object at `base`, as plain values; empty when there is none.
+pub(crate) fn values_at(doc: &EditableDoc, base: &[PathSegment]) -> Map<String, Value> {
+    if base.is_empty() {
+        return doc.plain_values();
+    }
+    match doc.get(base) {
+        Some(Value::Object(values)) => values,
         _ => Map::new(),
     }
 }
 
-/// Writes schema defaults for absent keys, recursing into present objects
-/// that aren't lists. Forms run this on the first real edit, so opening a
-/// file never changes it.
-pub fn materialize_defaults(doc: &mut YamlDoc, fields: &[Field], base: &[PathSegment]) {
-    for field in fields {
-        if field.name == "body" {
-            continue;
-        }
+/// Writes `null` for the keys Astro requires but lets be empty, where an
+/// object there is lacks them. Without them the site doesn't build, and there
+/// is nothing for the user to decide. Defaults aren't written.
+pub(crate) fn write_nulls(doc: &mut EditableDoc, fields: &[Field], base: &[PathSegment]) {
+    let record = values_at(doc, base);
+    for field in fields.iter().filter(|field| field.name != "body") {
         let mut path = base.to_vec();
         path.push(PathSegment::Key(field.name.clone()));
-        if get_value(doc, &path).is_none() {
-            if let Some(default) = &field.default {
-                let options = SetOptions {
-                    date_field: plain_date_field(Some(field)),
-                };
-                set_value(doc, &path, default, options);
+        match record.get(&field.name) {
+            None if field.options.empty_as_null == Some(true) && field_applies(field, &record) => {
+                doc.set(&path, &Value::Null, SetOptions::default());
             }
-        } else if field.kind == "object" && !field.is_list() {
-            if let Some(children) = &field.fields {
-                materialize_defaults(doc, children, &path);
+            Some(Value::Object(_)) if field.kind == "object" => {
+                write_nulls(doc, field.fields.as_deref().unwrap_or_default(), &path);
             }
+            _ => {}
         }
     }
 }
 
 /// Fields whose value a collection template controls, in `.posto` order.
-pub(crate) fn controlled_templates(entry: Option<&ContentEntry>) -> Vec<(&str, &str)> {
+fn controlled_templates(entry: Option<&Collection>) -> Vec<(Vec<PathSegment>, &str)> {
     entry
         .and_then(|entry| entry.field_schemas.as_ref())
         .into_iter()
@@ -76,33 +119,44 @@ pub(crate) fn controlled_templates(entry: Option<&ContentEntry>) -> Vec<(&str, &
                 .template
                 .as_deref()
                 .filter(|template| !template.is_empty())?;
-            Some((name.as_str(), template))
+            let names = names_in_key(name).into_iter();
+            Some((names.map(PathSegment::Key).collect(), template))
         })
         .collect()
 }
 
-pub(crate) fn dotted_path(name: &str) -> Vec<PathSegment> {
-    name.split('.')
-        .map(|part| PathSegment::Key(part.to_string()))
-        .collect()
+/// Whether everything around the value at `path` is an object, or isn't there
+/// yet. A template in a list has no item to fill.
+fn is_in_objects(doc: &EditableDoc, base: &[PathSegment], path: &[PathSegment]) -> bool {
+    (1..path.len()).all(|end| {
+        let parent = doc.get(&[base, &path[..end]].concat());
+        matches!(parent, None | Some(Value::Null | Value::Object(_)))
+    })
 }
 
-/// Recomputes every controlled field after an edit. Repeated passes let
-/// controlled fields feed one another.
-pub fn apply_controlled_templates(doc: &mut YamlDoc, entry: Option<&ContentEntry>) {
+/// Recomputes every controlled field of the entry at `base` after an edit.
+/// Repeated passes let controlled fields feed one another.
+pub fn apply_controlled_templates(
+    doc: &mut EditableDoc,
+    base: &[PathSegment],
+    entry: Option<&Collection>,
+) {
     let controlled = controlled_templates(entry);
     for _ in 0..=controlled.len() {
         let mut changed = false;
         for (name, template) in &controlled {
-            let Some(expanded) = expand_field_template(template, &plain_values(doc)) else {
+            let Some(expanded) = expand_field_template(template, &values_at(doc, base)) else {
                 continue;
             };
-            let path = dotted_path(name);
-            let expanded = Value::String(expanded);
-            if get_value(doc, &path).as_ref() == Some(&expanded) {
+            if !is_in_objects(doc, base, name) {
                 continue;
             }
-            set_value(doc, &path, &expanded, SetOptions::default());
+            let path = [base, name].concat();
+            let expanded = Value::String(expanded);
+            if doc.get(&path).as_ref() == Some(&expanded) {
+                continue;
+            }
+            doc.set(&path, &expanded, SetOptions::default());
             changed = true;
         }
         if !changed {
@@ -121,28 +175,20 @@ fn present(value: Option<&Value>) -> Option<&Value> {
     value.filter(|value| !value.is_null())
 }
 
-/// The value a newly added list item starts with, built from nested
-/// defaults.
-pub fn new_item_value(field: &Field) -> Value {
+/// The value a newly added list item starts with. `None` when it has to come
+/// from the user, as text or a number does.
+pub fn new_item_value(field: &Field) -> Option<Value> {
     if field.kind == "object" {
-        let mut item = Map::new();
-        for child in field.fields.iter().flatten() {
-            let value = match present(child.default.as_ref()) {
-                Some(default) => default.clone(),
-                None if child.kind == "object" => new_item_value(child),
-                None => Value::String(String::new()),
-            };
-            item.insert(child.name.clone(), value);
-        }
         // Built as a JavaScript object, so index-like keys come first.
-        return js_value(&Value::Object(item));
+        return Some(js_value(&Value::Object(new_object(field))));
     }
-    // Differs from the TypeScript on purpose: a list's default is the whole
-    // list, and adding an item put that list inside itself.
+    if field.kind == "boolean" {
+        return Some(Value::Bool(false));
+    }
+    // A list's default is the whole list, not an item.
     present(field.default.as_ref())
         .filter(|default| !default.is_array())
         .cloned()
-        .unwrap_or_else(|| Value::String(String::new()))
 }
 
 /// One choice in a select.
@@ -155,15 +201,11 @@ pub struct SelectValue {
 /// A select field's choices: `options.values` as strings, or objects with
 /// `value` (or `name`) and `label`.
 pub fn select_values(field: &Field) -> Vec<SelectValue> {
-    let Some(Value::Array(values)) = field
+    field
         .options
-        .as_ref()
-        .and_then(|options| options.get("values"))
-    else {
-        return Vec::new();
-    };
-    values
+        .values
         .iter()
+        .flatten()
         .map(|item| match item {
             Value::Object(object) => {
                 let value = as_string(present(object.get("value")).or(object.get("name")));
@@ -189,6 +231,24 @@ pub fn select_values(field: &Field) -> Vec<SelectValue> {
         .collect()
 }
 
+/// The value a choice stands for, in its own type: `1` for a number, not
+/// `"1"`.
+pub(crate) fn select_value(field: &Field, choice: &str) -> Option<Value> {
+    let mut values = field
+        .options
+        .values
+        .iter()
+        .flatten()
+        .map(|item| match item {
+            Value::Object(object) => present(object.get("value")).or(object.get("name")),
+            item => Some(item),
+        });
+    values
+        .find(|value| as_string(*value) == choice)
+        .flatten()
+        .cloned()
+}
+
 /// `text.slice(count)` counting UTF-16 units, as JavaScript does.
 pub(crate) fn js_slice_from(text: &str, count: usize) -> String {
     let mut units = 0;
@@ -210,24 +270,36 @@ pub(crate) fn root_relative(root: &str, path: &str) -> String {
     js_slice_from(path, utf16_len(root) + 1)
 }
 
-/// Expands a Pages CMS reference `value`/`label` template for one file:
+/// Expands a reference `value`/`label` template for one file:
 /// `{name}` (with extension), `{path}` (from the site root), `{filename}`
 /// (without extension), `{extension}` and `{primary}` (the title when known,
-/// else the filename). Unknown tokens expand to nothing, as in Pages CMS.
+/// else the filename). Unknown tokens expand to nothing.
 pub fn reference_template(template: &str, root: &str, file: &FileEntry) -> String {
     static TOKEN: LazyLock<Regex> = LazyLock::new(|| Regex::new(r"\{([^}]+)\}").expect("token"));
-    let dot = file.name.rfind('.').filter(|dot| *dot > 0);
-    let bare = dot.map_or(file.name.as_str(), |dot| &file.name[..dot]);
+    // An entry that is a folder can be listed by that name.
+    let name = match file.data_entry {
+        Some(_) => file.name.as_str(),
+        None => file.path.rsplit('/').next().unwrap_or(&file.path),
+    };
+    let dot = name.rfind('.').filter(|dot| *dot > 0);
+    let bare = dot.map_or(name, |dot| &name[..dot]);
     TOKEN
         .replace_all(template, |captures: &Captures| match &captures[1] {
-            "name" => file.name.clone(),
+            "name" => name.to_string(),
             "path" => root_relative(root, &file.path),
             "filename" => bare.to_string(),
-            "extension" => dot.map_or(String::new(), |dot| file.name[dot + 1..].to_string()),
+            "extension" => dot.map_or(String::new(), |dot| name[dot + 1..].to_string()),
             "primary" => file.title.clone().unwrap_or_else(|| bare.to_string()),
             _ => String::new(),
         })
         .into_owned()
+}
+
+/// Whether a field that stores `template`, or else the entry's ID, can refer to
+/// the entries of a list without IDs. Their place, which is all the name they
+/// have, is another's once the list changes.
+pub(crate) fn can_name_positional(template: Option<&String>) -> bool {
+    template.is_some_and(|template| template.contains("{primary}") && !template.contains("name}"))
 }
 
 /// The choices a file reference field offers, in sidebar order, without
@@ -236,49 +308,29 @@ pub fn reference_template(template: &str, root: &str, file: &FileEntry) -> Strin
 pub fn reference_options(
     files: &[FileEntry],
     field: &Field,
-    collection: Option<&ContentEntry>,
     root: &str,
-    entry_ids: Option<&dyn EntryIdSource>,
+    entry_ids: Option<EntryIds>,
 ) -> Vec<SelectValue> {
-    let option = |key: &str| {
-        field
-            .options
-            .as_ref()
-            .and_then(|options| options.get(key))
-            .and_then(Value::as_str)
-    };
-    let value_template = option("value");
-    let label_template = option("label");
     // Astro `reference()` frontmatter holds the entry id, not a path; ids
     // follow Astro's default `generateId` rules.
-    let framework = match (option("idScheme"), entry_ids, collection) {
-        (Some("framework"), Some(ids), Some(collection)) => {
-            Some((ids, format!("{root}/{}/", collection.path)))
-        }
-        _ => None,
-    };
+    let by_id = field.options.id_scheme == Some(IdScheme::Framework);
+    let framework = entry_ids.filter(|_| by_id);
     let mut seen = HashSet::new();
     let mut options = Vec::new();
+    let names_positional = can_name_positional(field.options.value.as_ref());
     for file in files {
-        let value = match &framework {
-            Some((ids, base)) => match &file.data_entry {
-                Some(entry) => entry.id.clone(),
-                None => {
-                    let slug = file
-                        .frontmatter
-                        .as_ref()
-                        .and_then(|frontmatter| frontmatter.get("slug"))
-                        .map(String::as_str);
-                    ids.derive(&js_slice_from(&file.path, utf16_len(base)), slug)
-                }
-            },
-            // Pages CMS stores the path from the site root by default.
-            None => match value_template {
-                Some(template) => reference_template(template, root, file),
-                None => root_relative(root, &file.path),
-            },
+        let entry = file.data_entry.as_ref();
+        if entry.is_some_and(|entry| entry.identity.is_positional()) && !names_positional {
+            continue;
+        }
+        let value = match (&framework, &field.options.value, &file.data_entry) {
+            (None, Some(template), _) => reference_template(template, root, file),
+            // Its path is the whole document's.
+            (_, _, Some(entry)) => entry.id.clone(),
+            (Some(ids), _, None) => ids.of(&file.path, file.frontmatter.as_ref()),
+            (None, None, None) => root_relative(root, &file.path),
         };
-        let label = match label_template {
+        let label = match &field.options.label {
             Some(template) => reference_template(template, root, file),
             None => file.title.clone().unwrap_or_else(|| file.name.clone()),
         };
@@ -298,8 +350,10 @@ pub fn reference_options(
 #[cfg(test)]
 mod tests {
     use super::*;
-    use posto_core::project::entry_ids::PATH_ENTRY_IDS;
+    use posto_core::project::detect::ProjectType;
+    use posto_core::project::Project;
     use posto_core::FieldTemplateSchema;
+    use posto_core::SiteConfig;
     use serde_json::json;
 
     fn field(value: Value) -> Field {
@@ -330,26 +384,34 @@ mod tests {
     }
 
     #[test]
-    fn new_items_start_from_nested_defaults() {
+    fn new_items_start_with_defaults_and_what_is_required() {
         let list = field(json!({
             "name": "links", "type": "object", "list": true,
             "fields": [
                 {"name": "label", "type": "string"},
                 {"name": "kind", "type": "string", "default": "web"},
                 {"name": "meta", "type": "object", "fields": [{"name": "rel", "type": "string"}]},
-                {"name": "none", "type": "string", "default": null}
+                {"name": "none", "type": "string", "default": null},
+                {"name": "name", "type": "string", "required": true},
+                {"name": "weight", "type": "number", "required": true},
+                {"name": "seo", "type": "object", "required": true, "fields": [
+                    {"name": "title", "type": "string", "required": true},
+                    {"name": "index", "type": "boolean", "required": true},
+                    {"name": "note", "type": "string"}
+                ]}
             ]
         }));
         assert_eq!(
             new_item_value(&list),
-            json!({"label": "", "kind": "web", "meta": {"rel": ""}, "none": ""})
+            Some(json!({"kind": "web", "name": "", "seo": {"title": "", "index": false}}))
         );
+        let item = |value: Value| new_item_value(&field(value));
+        assert_eq!(item(json!({"name": "tags", "type": "string"})), None);
+        assert_eq!(item(json!({"name": "days", "type": "date"})), None);
         assert_eq!(
-            new_item_value(&field(json!({"name": "tags", "type": "string"}))),
-            json!("")
+            item(json!({"name": "tags", "type": "string", "list": true, "default": []})),
+            None
         );
-        let empty = json!({"name": "tags", "type": "string", "list": true, "default": []});
-        assert_eq!(new_item_value(&field(empty)), json!(""));
     }
 
     #[test]
@@ -409,7 +471,7 @@ mod tests {
             file("ada.md", None),
             file("bob.md", Some("")),
         ];
-        let options = reference_options(&files, &reference, None, "/site", None);
+        let options = reference_options(&files, &reference, "/site", None);
         assert_eq!(
             options,
             [
@@ -431,20 +493,20 @@ mod tests {
             "name": "author", "type": "reference",
             "options": {"collection": "authors", "idScheme": "framework"}
         }));
-        let collection = ContentEntry {
+        let collection = Collection {
             name: "authors".into(),
             path: "src/content/authors".into(),
-            ..ContentEntry::default()
+            ..Collection::default()
         };
+        let (config, project) = (SiteConfig::default(), Project::from(ProjectType::Astro));
         let mut slugged = file("Grace Hopper.md", None);
         slugged.frontmatter = Some([("slug".to_string(), "grace".to_string())].into());
         let files = [file("Ada Lovelace.md", None), slugged];
         let options = reference_options(
             &files,
             &reference,
-            Some(&collection),
             "/site",
-            Some(&PATH_ENTRY_IDS),
+            project.entry_ids("/site", &config, &collection),
         );
         let values: Vec<_> = options.iter().map(|option| option.value.as_str()).collect();
         assert_eq!(values, ["ada-lovelace", "grace"]);
@@ -452,25 +514,60 @@ mod tests {
 
     #[test]
     fn controlled_templates_feed_one_another() {
-        let mut doc = YamlDoc::parse("title: Hello World\n");
+        let mut doc = EditableDoc::parse(
+            "title: Hello World\n",
+            posto_core::document::DocumentFormat::Yaml,
+        );
         let schema = |template: &str| FieldTemplateSchema {
             template: Some(template.into()),
             edit_behavior: TemplateEditBehavior::Controlled,
             rows: None,
         };
-        let entry = ContentEntry {
+        let entry = Collection {
             field_schemas: Some(vec![
                 ("permalink".into(), schema("/{fields.slug}")),
                 ("slug".into(), schema("{fields.title|slug}")),
             ]),
-            ..ContentEntry::default()
+            ..Collection::default()
         };
-        apply_controlled_templates(&mut doc, Some(&entry));
+        apply_controlled_templates(&mut doc, &[], Some(&entry));
         assert_eq!(
-            plain_values(&doc),
+            doc.plain_values(),
             *json!({"title": "Hello World", "slug": "hello-world", "permalink": "/hello-world"})
                 .as_object()
                 .expect("object")
         );
+    }
+
+    /// The key of a schema says whether a dot is part of a name.
+    #[test]
+    fn controlled_templates_fill_the_field_they_are_for() {
+        let filled = |key: &str, source: &str| {
+            let mut doc = EditableDoc::parse(source, DocumentFormat::Yaml);
+            let schema = FieldTemplateSchema {
+                template: Some("{fields.title}".into()),
+                edit_behavior: TemplateEditBehavior::Controlled,
+                rows: None,
+            };
+            let entry = Collection {
+                field_schemas: Some(vec![(key.into(), schema)]),
+                ..Collection::default()
+            };
+            apply_controlled_templates(&mut doc, &[], Some(&entry));
+            doc.source().to_string()
+        };
+        let title = "title: Hi\n";
+        assert_eq!(
+            filled(r"seo\.title", title),
+            "title: Hi\nseo.title: \"Hi\"\n"
+        );
+        assert_eq!(
+            filled("seo.title", title),
+            "title: Hi\nseo:\n  title: \"Hi\"\n"
+        );
+        // There's no one item for it in a list, nor a place in text.
+        for kept in ["title: Hi\nseo:\n  - title: x\n", "title: Hi\nseo: text\n"] {
+            assert_eq!(filled("seo.title", kept), kept);
+        }
     }
 }

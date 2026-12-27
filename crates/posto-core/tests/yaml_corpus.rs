@@ -77,7 +77,7 @@ fn has_alias(source: &str) -> bool {
 }
 
 #[test]
-#[ignore]
+#[ignore = "needs a file in YAML_CORPUS"]
 fn corpus() {
     let Ok(path) = std::env::var("YAML_CORPUS") else {
         eprintln!("YAML_CORPUS is not set");

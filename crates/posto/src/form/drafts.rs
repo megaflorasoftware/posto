@@ -7,16 +7,14 @@ use gpui_kit::component::{
     h_flex, v_flex, ActiveTheme as _, Disableable as _, Sizable as _, WindowExt as _,
 };
 use gpui_kit::{prelude::*, *};
-use posto_core::{ContentEntry, EntryType, Field, ValuePath};
+use posto_core::{Collection, EntryType, Field, ValuePath};
 use posto_engine::form::{Form, FormContext};
-use posto_engine::form_model::field_at;
 use posto_engine::reference_entry::create_reference_entry;
 use serde_json::Value;
-use std::collections::HashMap;
 
 struct ReferenceDraft {
     site: Entity<SiteSession>,
-    collection: ContentEntry,
+    collection: Collection,
     /// The field the new entry is for.
     field: Field,
     path: ValuePath,
@@ -34,12 +32,11 @@ impl FieldForm {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        let fields = self.form.fields();
         let content = &self.site.read(cx).data.schemas.config.content;
         let collection = content
             .iter()
             .find(|entry| entry.kind == EntryType::Collection && entry.name == collection);
-        let (Some(collection), Some(field)) = (collection.cloned(), field_at(&fields, path)) else {
+        let (Some(collection), Some(field)) = (collection.cloned(), self.form.field(path)) else {
             return;
         };
         let title = format!(
@@ -62,7 +59,7 @@ impl FieldForm {
             ReferenceDraft {
                 site,
                 collection,
-                field: field.clone(),
+                field,
                 path: path.clone(),
                 owner,
                 fields,
@@ -95,11 +92,12 @@ impl ReferenceDraft {
                 config: &data.schemas.config,
                 root: &root,
                 groups: &data.groups,
-                entry_ids: data.adapter().capabilities().entry_ids,
+                project: &data.project,
                 developer_mode: false,
-                reference_files: &HashMap::new(),
+                choices: None,
             };
             create_reference_entry(&collection, &field, &values, &context)
+                .map(|created| created.value)
         };
         let created = session.update(cx, |session, cx| session.change_files(cx, create));
         cx.spawn_in(window, async move |this, cx| {

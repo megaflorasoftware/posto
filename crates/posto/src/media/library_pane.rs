@@ -1,21 +1,22 @@
 //! A library or folder of media in the editor's place: its files as a list,
 //! and beside it the chosen one with its details, which save as they're typed.
 
-use super::browser::{MediaItem, Place};
+use super::browser::{media_drag, MediaItem, Place};
 use super::columns::{Columns, DropTarget, Entry, Listing, Row, Step, LIST_PADDING, ROW_HEIGHT};
 use super::grid::file_icon;
 use super::import::{import_into, Imported};
 use super::index::MediaIndex;
 use super::manage::{
-    confirm_delete, delete_media, labeled, metadata_form, new_folder, preview_box, Moving,
+    change_media, confirm_delete, delete_media, labeled, metadata_form, move_media, new_folder,
+    preview_box, Moving,
 };
-use super::{problem, MediaContext};
+use super::{media_changed, problem, with_changes, MediaContext, MediaDrag};
 use crate::form::{FieldForm, FormEvent};
 use crate::site::{SiteEvent, SiteSession};
 use crate::ui::{icon_button, notify_error, Thumbnail};
 use gpui_kit::assets::IconName;
 use gpui_kit::component::alert::Alert;
-use gpui_kit::component::button::{Button, ButtonVariants as _};
+use gpui_kit::component::button::Button;
 use gpui_kit::component::input::{Escape, Input, InputEvent, InputState, SelectAll};
 use gpui_kit::component::notification::Notification;
 use gpui_kit::component::{
@@ -23,19 +24,16 @@ use gpui_kit::component::{
 };
 use gpui_kit::{prelude::*, *};
 use posto_backend::devserver::DevServerSession;
-use posto_core::project::adapter::routes_equal;
-use posto_core::project::media_library::serialize_image_library_metadata;
+use posto_core::project::routes::{readable_route, routes_equal};
 use posto_core::MediaLibrary;
-use posto_engine::form::Form;
-use posto_engine::media::image_library_metadata::{
-    image_library_metadata_fields, metadata_extension,
-};
-use posto_engine::media::media_browser::{MediaTab, SOURCE_MEDIA_TAB};
+use posto_engine::form::Unsaved;
+use posto_engine::media::image_library_references::{LeftBehind, MediaOutcome};
+use posto_engine::media::media_browser::MediaTab;
 use posto_engine::media::media_io::{BackendMediaIo, MediaIo as _};
 use posto_engine::media::media_manage::{
     filename_error, library_filename_error, rename_file_media_item, save_library_edit, LibraryEdit,
 };
-use posto_engine::media::mentions::{decoded, document_routes, static_routes, MentionedImage};
+use posto_engine::media::mentions::{decoded, document_routes, pages_to_search, MentionedImage};
 use posto_richtext::markdown::media::{media_kind, MediaKind};
 use serde_json::{Map, Value};
 use std::collections::HashMap;
@@ -49,6 +47,10 @@ use std::time::Duration;
 const PAGES_DELAY: Duration = Duration::from_millis(180);
 /// Before a closed folder opens for files held over it.
 const SPRING_DELAY: Duration = Duration::from_millis(700);
+/// Between the steps a column scrolls in while something is held by its edge.
+const EDGE_STEP: Duration = Duration::from_millis(16);
+/// For what's under the pointer to be drawn after a folder opened there.
+const SETTLE_DELAY: Duration = Duration::from_millis(50);
 /// A third of the pane the library opens in, within reason. From then on the
 /// columns keep their width, and the details take what's left.
 const COLUMN_WIDTH: std::ops::RangeInclusive<Pixels> = px(180.)..=px(240.);
@@ -103,25 +105,28 @@ impl Wanted {
 pub enum LibraryEvent {
     /// Another file is shown.
     Shown,
-    Renamed {
-        from: String,
-        to: String,
-    },
     /// A file that was shown is no more.
     Gone(String),
     /// Show one of the site's pages in the preview.
     OpenPage(SharedString),
 }
 
+/// Where what's being dragged would go, and what that would do.
+#[derive(PartialEq, Eq)]
+struct Dropping {
+    /// By its path from the top.
+    folder: String,
+    verb: &'static str,
+}
+
 /// Pages by their routes, as the preview's server last rendered them.
 type RenderedPages = Arc<Mutex<HashMap<String, Arc<str>>>>;
 
 impl Details {
-    /// What the fields say, or while that isn't valid, what's saved.
+    /// What the fields say, as far as it can be saved.
     fn metadata(&self, cx: &App) -> Map<String, Value> {
-        let form = self.fields.as_ref().map(|fields| fields.read(cx).form());
-        match form.filter(|form| form.is_valid()) {
-            Some(form) => form.values().clone(),
+        match &self.fields {
+            Some(fields) => fields.read(cx).form().draft_values(),
             None => self.read.clone(),
         }
     }
@@ -147,10 +152,24 @@ pub struct LibraryPane {
     /// A folder that was just created, to open once it's here.
     new_folder: Option<String>,
     deleting: bool,
-    /// Where files being dragged would go.
-    drop_into: Option<DropTarget>,
+    /// What was moved last, and to which folder.
+    moved: Option<(Moving, String)>,
+    /// Whether that's still going on.
+    moving: bool,
+    /// The media being dragged, from here or the sidebar. Without any while
+    /// something is dragged, it's files from outside the app.
+    dragged: Option<MediaDrag>,
+    /// What dragging one of several chosen rows takes along.
+    chosen_drag: Option<MediaDrag>,
+    /// Where the drag is, and the folder there.
+    pointer: Point<Pixels>,
+    over: Option<DropTarget>,
+    /// Set if it can be dropped there.
+    drop_into: Option<Dropping>,
     /// Opens the folder there.
     spring: Option<Task<()>>,
+    /// Scrolls the column there.
+    edge: Option<Task<()>>,
     server: Arc<DevServerSession>,
     /// The route the preview is at, once it's running.
     page: Option<SharedString>,
@@ -180,7 +199,8 @@ impl LibraryPane {
             cx.notify();
         })
         .detach();
-        cx.on_release(|this, cx| this.leave_details(cx)).detach();
+        cx.on_release(|this, cx| drop(this.leave_details(cx)))
+            .detach();
         let site = context.site.clone();
         cx.observe_in(&site, window, Self::site_changed).detach();
         cx.subscribe(&site, |this, _, event, cx| {
@@ -196,9 +216,9 @@ impl LibraryPane {
         focus.focus(window, cx);
         let mut pane = Self {
             context,
-            place,
             // Only shown there, as in the sidebar.
-            editable: tab.value != SOURCE_MEDIA_TAB,
+            editable: place.is_editable(),
+            place,
             value: tab.value,
             label: tab.label.into(),
             listing: None,
@@ -208,8 +228,15 @@ impl LibraryPane {
             arriving: wanted,
             new_folder: None,
             deleting: false,
+            moved: None,
+            moving: false,
+            dragged: None,
+            chosen_drag: None,
+            pointer: Point::default(),
+            over: None,
             drop_into: None,
             spring: None,
+            edge: None,
             server,
             page: None,
             rendered: RenderedPages::default(),
@@ -239,6 +266,15 @@ impl LibraryPane {
             Place::Library { library, .. } => Some(library),
             Place::Folder(_) => None,
         }
+    }
+
+    /// What was typed about the file shown but couldn't be saved.
+    pub fn unsaved(&self, cx: &App) -> Vec<(String, Vec<Unsaved>)> {
+        let details = self.details.as_ref();
+        let fields =
+            details.and_then(|details| Some((&details.entry.name, details.fields.as_ref()?)));
+        let found = fields.map(|(name, fields)| fields.read(cx).unsaved(name, cx));
+        found.unwrap_or_default()
     }
 
     pub fn label(&self) -> SharedString {
@@ -289,7 +325,7 @@ impl LibraryPane {
             return;
         }
         let site = self.context.site.read(cx);
-        let (root, adapter) = (site.root(), site.data.adapter());
+        let (root, routes) = (site.root(), site.data.routes.clone());
         let groups = self.context.groups(cx);
         let (entry_id, url) = match &details.entry.item {
             MediaItem::Asset(asset) => (Some(asset.entry_id.clone()), asset.image_url.clone()),
@@ -297,6 +333,7 @@ impl LibraryPane {
         };
         let image = MentionedImage {
             root,
+            layout: self.context.config(cx).layout.clone(),
             path: details.entry.path().map(str::to_string),
             entry_id,
             url,
@@ -306,7 +343,7 @@ impl LibraryPane {
             cx.background_executor().timer(PAGES_DELAY).await;
             let (found, pages) = async_channel::unbounded();
             let looking = cx.background_executor().spawn(async move {
-                for route in document_routes(&image, &groups, adapter) {
+                for route in document_routes(&image, &groups, &routes) {
                     if found.is_closed() {
                         return;
                     }
@@ -314,7 +351,7 @@ impl LibraryPane {
                         found.try_send(route.route).ok();
                     }
                 }
-                for route in static_routes(&image.root, adapter) {
+                for route in pages_to_search(&routes) {
                     if found.is_closed() {
                         return;
                     }
@@ -372,6 +409,7 @@ impl LibraryPane {
             return;
         };
         self.place = Place::library(now.clone());
+        // The same file is shown again right after.
         self.leave_details(cx);
         self.listing = None;
         self.refresh(window, cx);
@@ -384,7 +422,7 @@ impl LibraryPane {
             Place::Library { library, .. } => {
                 Listing::Library(MediaIndex::library(&index, library, cx))
             }
-            Place::Folder(folder) => Listing::Folder(MediaIndex::folder(&index, *folder, cx)),
+            Place::Folder(folder) => Listing::Folder(MediaIndex::folder(&index, folder, cx)),
         };
         if self.listing.as_ref().is_some_and(|old| old.same(&listing)) {
             return;
@@ -411,10 +449,27 @@ impl LibraryPane {
             // Read before the renaming was done.
             return self.go(&open, cx);
         }
+        let to = shown.filter(|_| same.is_none());
+        if let Some(to) = to.and_then(|id| self.moved_path(id)) {
+            let there = find(&to);
+            if there.is_some() || self.moving {
+                if let Some((directory, entry)) = there {
+                    self.follow(entry, cx);
+                    if let Some(details) = &mut self.details {
+                        details.folder = directory;
+                    }
+                }
+                // Its details stay, and so does the folder it was moved out of.
+                self.go(&open, cx);
+                self.columns.forget_gone(None);
+                return;
+            }
+        }
         let gone = same.is_none() && shown.is_some();
         if self.columns.selected().len() > 1 {
             for key in self.columns.selected() {
-                if Some(key.as_str()) != shown && find(key).is_none() {
+                let gone = Some(key.as_str()) != shown && find(key).is_none();
+                if gone && self.moved_path(key).is_none() {
                     cx.emit(LibraryEvent::Gone(key.clone()));
                 }
             }
@@ -514,10 +569,6 @@ impl LibraryPane {
         // They have it by its new name now.
         self.rendered = RenderedPages::default();
         details.renaming = false;
-        cx.emit(LibraryEvent::Renamed {
-            from: details.entry.item.id().to_string(),
-            to: entry.item.id().to_string(),
-        });
         self.columns.set_at(entry.item.id().to_string());
         let MediaItem::Asset(asset) = &entry.item else {
             details.entry = entry;
@@ -528,17 +579,12 @@ impl LibraryPane {
         details.alt = alt(&saved);
         details.read = saved.clone();
         details.entry = entry;
-        let (Some(fields), Place::Library { library, .. }) = (&details.fields, &self.place) else {
+        let Some(fields) = &details.fields else {
             return;
         };
-        let mut typed = fields.read(cx).form().values().clone();
-        // Where the image is changed with its name.
-        if let Some(key) = library.image_field_path.first() {
-            match saved.get(key) {
-                Some(image) => typed.insert(key.clone(), image.clone()),
-                None => typed.remove(key),
-            };
-        }
+        let typed = fields.read(cx).form().draft_values();
+        let index = self.context.index(cx);
+        let typed = index.update(cx, |index, _| index.with_edits(&path, &typed, &saved));
         let more = typed != saved;
         fields.update(cx, |fields, cx| {
             fields.update_form(cx, |form| {
@@ -562,9 +608,12 @@ impl LibraryPane {
                 let editing = self.context.index(cx).read(cx).is_editing(entry.item.id());
                 if details.read != metadata && !editing {
                     details.read = metadata.clone();
+                    let index = self.context.index(cx);
+                    index.update(cx, |index, _| index.read_entry(entry.item.id(), &metadata));
                     let fields = details.fields.as_ref();
-                    let differs =
-                        |fields: &&Entity<FieldForm>| *fields.read(cx).form().values() != metadata;
+                    let differs = |fields: &&Entity<FieldForm>| {
+                        fields.read(cx).form().draft_values() != metadata
+                    };
                     if let Some(fields) = fields.filter(differs) {
                         fields.update(cx, |fields, cx| {
                             fields.update_form(cx, |form| form.set_values(metadata))
@@ -575,7 +624,9 @@ impl LibraryPane {
                 return;
             }
         }
-        self.leave_details(cx);
+        if let Some(notice) = self.leave_details(cx) {
+            window.push_notification(Notification::warning(notice), cx);
+        }
         let filename = cx.new(|cx| InputState::new(window, cx).default_value(entry.name.clone()));
         cx.subscribe_in(
             &filename,
@@ -588,11 +639,10 @@ impl LibraryPane {
         .detach();
         let fields = match (&entry.item, &self.place, &entry.problems) {
             (MediaItem::Asset(asset), Place::Library { library, .. }, None) => {
-                let form = Form::props(
-                    &asset.metadata_path,
-                    image_library_metadata_fields(library),
-                    metadata.clone(),
-                );
+                let index = self.context.index(cx);
+                let form = index.update(cx, |index, _| {
+                    index.entry_form(&asset.metadata_path, library, &metadata)
+                });
                 let fields = metadata_form(&self.context, form, window, cx);
                 cx.subscribe(&fields, |this, _, event, cx| {
                     if let FormEvent::Changed(_) = event {
@@ -621,7 +671,22 @@ impl LibraryPane {
             finding_pages: false,
         });
         self.find_pages(cx);
+        self.retry_unsaved(cx);
         cx.notify();
+    }
+
+    /// Saves what couldn't be before, if the library takes it now.
+    fn retry_unsaved(&mut self, cx: &mut Context<Self>) {
+        let details = self.details.as_ref();
+        let Some(fields) = details.and_then(|details| details.fields.clone()) else {
+            return;
+        };
+        let change = fields.update(cx, |fields, cx| {
+            fields.update_form(cx, |form| form.retry_unsaved())
+        });
+        if change.is_some() {
+            self.edited(cx);
+        }
     }
 
     /// Finds out how large the file is.
@@ -664,92 +729,94 @@ impl LibraryPane {
         let (Some(fields), path) = (&details.fields, details.entry.item.id()) else {
             return;
         };
-        let content = serialized(path, fields.read(cx).form());
+        let values = fields.read(cx).form().draft_values();
         let index = self.context.index(cx);
-        index.update(cx, |index, cx| match content {
-            Some(content) => index.edit_entry(path, content, cx),
-            None => index.drop_entry_edit(path),
-        });
+        index.update(cx, |index, cx| index.edit_entry(path, values, cx));
         cx.notify();
     }
 
     /// Finishes with the file shown: saves it now, with a name that's still
     /// being typed, and has the documents that use it take over a new
-    /// description.
-    fn leave_details(&mut self, cx: &mut App) {
+    /// description. Values that couldn't be saved are kept for when it's shown
+    /// again; what's returned tells the user.
+    fn leave_details(&mut self, cx: &mut App) -> Option<String> {
         let name = self.new_name(cx);
         self.renamed = None;
-        let Some(details) = self.details.take() else {
-            return;
-        };
+        let details = self.details.take()?;
         let index = self.context.index(cx);
-        index.update(cx, |index, cx| index.save_entries(cx));
+        let form = details.fields.as_ref();
+        let form = form.map(|fields| fields.read(cx).form().clone());
+        let notice = index.update(cx, |index, cx| {
+            index.save_entries(cx);
+            index.leave(&form?)
+        });
         let metadata = details.metadata(cx);
         if name.is_none() && (details.renaming || alt(&metadata) == details.alt) {
-            return;
+            return notice;
         }
-        let name = name.unwrap_or_else(|| details.entry.name.clone());
-        if let Some(saved) = self.save(&details.entry, metadata, name, cx) {
+        let before = details.entry.name.clone();
+        let name = name.unwrap_or_else(|| before.clone());
+        if let Some(save) = self.save(&details.entry, metadata, cx) {
+            let saved = self.context.change(
+                move |_| {
+                    with_changes(match save(&name, LeftBehind::Ask) {
+                        // There's nobody to ask any more, so it keeps its name.
+                        Ok(MediaOutcome::Asks(_)) => save(&before, LeftBehind::Leave),
+                        done => done,
+                    })
+                },
+                cx,
+            );
             cx.spawn(async move |_| {
-                if let Err(error) = saved.await {
+                if let Some(Err(error)) = saved.await {
                     log::error!("could not save an image's details: {error}");
                 }
             })
             .detach();
         }
+        notice
     }
 
-    /// Saves a file with its details, under this name. Whatever mentions it is
-    /// rewritten to match.
+    /// What saves a file with its details, under this name. Whatever mentions
+    /// it is rewritten to match.
     fn save(
         &self,
         entry: &Entry,
         metadata: Map<String, Value>,
-        filename: String,
-        cx: &mut App,
-    ) -> Option<Task<Result<(), String>>> {
-        let root = self.context.root(cx);
+        cx: &App,
+    ) -> Option<impl Fn(&str, LeftBehind) -> Result<MediaOutcome, String> + Send + Sync + 'static>
+    {
+        let (root, config) = (self.context.root(cx), self.context.config(cx));
         let groups = self.context.groups(cx);
-        let saved = match (&entry.item, &self.place) {
-            (MediaItem::File(file), place) => {
-                let (path, media_root) = (file.path.clone(), place.root(&root));
-                self.context.change(
-                    move |_| {
-                        rename_file_media_item(&root, &media_root, &groups, &path, &filename)
-                            .map(drop)
-                    },
-                    cx,
-                )
-            }
+        let (item, place) = (entry.item.clone(), self.place.clone());
+        let entry_ids = self.context.library_ids_of(&place, cx);
+        if matches!(item, MediaItem::Asset(_)) && !matches!(place, Place::Library { .. }) {
+            return None;
+        }
+        Some(move |filename: &str, left_behind| match (&item, &place) {
             (MediaItem::Asset(asset), Place::Library { library, .. }) => {
-                let (mut asset, library) = (asset.clone(), library.clone());
-                // What to go back to should this fail: what's saved by now.
-                if let Ok(extension) = metadata_extension(&asset.metadata_path) {
-                    asset.metadata_source = serialize_image_library_metadata(&metadata, extension);
-                }
-                let config = self.context.config(cx);
-                self.context.change(
-                    move |_| {
-                        save_library_edit(LibraryEdit {
-                            root: &root,
-                            config: &config,
-                            groups: &groups,
-                            library: &library,
-                            asset: &asset,
-                            metadata: &metadata,
-                            filename: &filename,
-                        })
-                        .map(drop)
-                    },
-                    cx,
-                )
+                save_library_edit(LibraryEdit {
+                    root: &root,
+                    config: &config,
+                    groups: &groups,
+                    library,
+                    entry_ids,
+                    asset,
+                    metadata: &metadata,
+                    filename,
+                    left_behind,
+                })
             }
-            _ => return None,
-        };
-        Some(cx.spawn(async move |_| {
-            let stopped = || Err("The change was interrupted.".to_string());
-            saved.await.unwrap_or_else(stopped)
-        }))
+            _ => rename_file_media_item(
+                &root,
+                &place.root(&root),
+                &config,
+                &groups,
+                item.id(),
+                filename,
+                left_behind,
+            ),
+        })
     }
 
     fn name_error(&self, cx: &App) -> Option<String> {
@@ -775,24 +842,45 @@ impl LibraryPane {
             return;
         };
         let (entry, metadata) = (details.entry.clone(), details.metadata(cx));
-        let Some(saved) = self.save(&entry, metadata, name.clone(), cx) else {
+        let Some(save) = self.save(&entry, metadata, cx) else {
             return;
         };
+        let work = {
+            let name = name.clone();
+            move |left_behind| save(&name, left_behind)
+        };
+        let saved = change_media(&self.context, work, window, cx);
         if let Some(details) = &mut self.details {
             details.renaming = true;
             details.error = None;
         }
         self.renamed = Some(renamed_id(entry.item.id(), &entry.item, &name));
         cx.spawn_in(window, async move |this, cx| {
-            let Err(error) = saved.await else { return };
+            let error = match saved.await {
+                Ok(true) => return,
+                Ok(false) => None,
+                Err(error) => Some(error),
+            };
             this.update_in(cx, |this, window, cx| {
                 let details = this.details.as_mut();
                 let shown = details.filter(|details| details.entry.item.id() == entry.item.id());
                 let Some(details) = shown else {
-                    return notify_error(error, window, cx);
+                    if let Some(error) = error {
+                        notify_error(error, window, cx);
+                    }
+                    return;
                 };
                 details.renaming = false;
-                details.error = Some(error);
+                if error.is_none() {
+                    // Called off, so it's no longer the name to give it.
+                    let before = details.entry.name.clone();
+                    details.filename.update(cx, |input, cx| {
+                        if *input.value() == name {
+                            input.set_value(before, window, cx);
+                        }
+                    });
+                }
+                details.error = error;
                 this.renamed = None;
                 // What was typed in the meantime.
                 this.edited(cx);
@@ -852,11 +940,16 @@ impl LibraryPane {
             return self.confirm(deleting, window, cx);
         }
         self.deleting = true;
-        let deleted = delete_media(&self.context, &self.place, deleting, cx);
+        let asking = deleting.clone();
+        let deleted = delete_media(&self.context, &self.place, deleting, Vec::new(), cx);
         cx.spawn_in(window, async move |this, cx| {
             let outcome = deleted.await;
             this.update_in(cx, |this, window, cx| {
                 this.deleting = false;
+                // There's more in those folders than the user can see here.
+                if !outcome.asks.is_empty() {
+                    return this.confirm(asking, window, cx);
+                }
                 match outcome.error {
                     Some(error) => notify_error(error, window, cx),
                     None => {
@@ -976,16 +1069,23 @@ impl LibraryPane {
         }
     }
 
+    /// The folder at `position`, in the columns or above them.
+    fn folder_at(&self, position: Point<Pixels>) -> Option<DropTarget> {
+        if !self.editable || !self.bounds.contains(&position) {
+            return None;
+        }
+        let above = self.columns.drop_above();
+        let above = above.filter(|_| self.up_bounds.contains(&position));
+        above.or_else(|| self.columns.drop_target(position))
+    }
+
     /// Where files dropped at `position` go. Beside the columns that's with the
     /// file shown.
     fn drop_target(&self, position: Point<Pixels>) -> Option<DropTarget> {
         if !self.editable || !self.bounds.contains(&position) {
             return None;
         }
-        let above = self.columns.drop_above();
-        let above = above.filter(|_| self.up_bounds.contains(&position));
-        let target = above.or_else(|| self.columns.drop_target(position));
-        Some(target.unwrap_or_else(|| {
+        Some(self.folder_at(position).unwrap_or_else(|| {
             let shown = self.details.as_ref();
             DropTarget {
                 folder: shown.map_or_else(String::new, |details| details.folder.clone()),
@@ -994,31 +1094,256 @@ impl LibraryPane {
         }))
     }
 
+    /// The path of one of its folders.
+    fn folder_path(&self, folder: &str, cx: &App) -> String {
+        let root = self.root(cx);
+        match folder {
+            "" => root,
+            folder => format!("{root}/{folder}"),
+        }
+    }
+
+    /// What dropping media on a folder moves, and to where.
+    fn moving_into(&self, drag: &MediaDrag, folder: &str, cx: &App) -> Option<(Moving, String)> {
+        // A name that's still being changed is about to be another path.
+        let busy = self.moving || self.deleting || self.renamed.is_some();
+        if busy || drag.scope != self.place.scope() {
+            return None;
+        }
+        let folder = self.folder_path(folder, cx);
+        let moving = Moving::dragged(drag).into_folder(&folder)?;
+        Some((moving, folder))
+    }
+
     fn drag_files(
         &mut self,
         event: &DragMoveEvent<ExternalPaths>,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        let into = self.drop_target(event.event.position);
-        let into = into.filter(|_| !window.has_active_dialog(cx));
-        if self.drop_into == into {
+        self.dragged = None;
+        self.drag_over(event.event.position, window, cx);
+    }
+
+    fn drag_media(
+        &mut self,
+        event: &DragMoveEvent<MediaDrag>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        if self.dragged.is_none() {
+            cx.notify();
+        }
+        self.dragged = Some(event.drag(cx).clone());
+        self.drag_over(event.event.position, window, cx);
+    }
+
+    fn drag_over(&mut self, position: Point<Pixels>, window: &mut Window, cx: &mut Context<Self>) {
+        if window.has_active_dialog(cx) {
+            return self.drag_ended();
+        }
+        self.pointer = position;
+        self.aim(cx);
+        if self.over.is_none() || self.columns.edge_speed(position) == 0. {
+            self.edge = None;
+        } else if self.edge.is_none() {
+            // The pointer may rest there, so this goes on by itself.
+            self.edge = Some(cx.spawn(async move |this, cx| loop {
+                cx.background_executor().timer(EDGE_STEP).await;
+                let scrolled = this.update(cx, |this, cx| {
+                    let more = cx.has_active_drag() && this.columns.edge_speed(this.pointer) != 0.;
+                    if more {
+                        this.columns.scroll_at_edge(this.pointer);
+                        this.aim(cx);
+                        cx.notify();
+                    }
+                    more
+                });
+                if !scrolled.unwrap_or(false) {
+                    break;
+                }
+            }));
+        }
+    }
+
+    /// Finds out what's under the pointer, and whether the drag can go there.
+    fn aim(&mut self, cx: &mut Context<Self>) {
+        let (over, into) = match &self.dragged {
+            None => {
+                let over = self.drop_target(self.pointer);
+                let into = over.as_ref().map(|over| Dropping {
+                    folder: over.folder.clone(),
+                    verb: "Import",
+                });
+                (over, into)
+            }
+            Some(drag) if drag.scope == self.place.scope() => {
+                let mut over = self.folder_at(self.pointer);
+                let into = over.as_ref().and_then(|over| {
+                    self.moving_into(drag, &over.folder, cx)?;
+                    Some(Dropping {
+                        folder: over.folder.clone(),
+                        verb: "Move",
+                    })
+                });
+                if let Some(over) = &mut over {
+                    // Not one that's being dragged itself.
+                    let dragged = Moving::dragged(drag);
+                    over.opens.take_if(|folder| {
+                        dragged
+                            .moved_path(&self.folder_path(folder, cx), "")
+                            .is_some()
+                    });
+                }
+                (over, into)
+            }
+            Some(_) => (None, None),
+        };
+        if self.drop_into != into {
+            self.drop_into = into;
+            cx.notify();
+        }
+        if self.over == over {
             return;
         }
-        let opens = into.as_ref().and_then(|into| into.opens.clone());
-        self.drop_into = into;
+        let opens = over.as_ref().and_then(|over| over.opens.clone());
+        self.over = over;
         self.spring = opens.map(|folder| {
             cx.spawn(async move |this, cx| {
                 cx.background_executor().timer(SPRING_DELAY).await;
+                let opened = this.update(cx, |this, cx| {
+                    let held = cx.has_active_drag();
+                    if held {
+                        this.go(&folder, cx);
+                    }
+                    held
+                });
+                if !opened.unwrap_or(false) {
+                    return;
+                }
+                // Something else may be under the pointer now.
+                cx.background_executor().timer(SETTLE_DELAY).await;
                 this.update(cx, |this, cx| {
                     if cx.has_active_drag() {
-                        this.go(&folder, cx);
+                        this.aim(cx);
                     }
                 })
                 .ok();
             })
         });
+    }
+
+    fn drag_ended(&mut self) {
+        self.dragged = None;
+        self.over = None;
+        self.drop_into = None;
+        self.spring = None;
+        self.edge = None;
+    }
+
+    /// Moves what was dropped, with whatever mentions it following.
+    fn drop_media(&mut self, drag: &MediaDrag, window: &mut Window, cx: &mut Context<Self>) {
+        cx.stop_propagation();
         cx.notify();
+        let into = self.folder_at(window.mouse_position());
+        let into = into.and_then(|into| self.moving_into(drag, &into.folder, cx));
+        let Some((moving, folder)) = into.filter(|_| !window.has_active_dialog(cx)) else {
+            return;
+        };
+        let work = move_media(
+            &self.context,
+            &self.place,
+            moving.clone(),
+            folder.clone(),
+            window,
+            cx,
+        );
+        self.moved = Some((moving.clone(), folder.clone()));
+        self.moving = true;
+        let shown = self.file().map(str::to_string);
+        let shown = shown.filter(|id| self.moved_path(id).is_some());
+        if let Some(details) = self.details.as_mut().filter(|_| shown.is_some()) {
+            // Saved to its new place once that's known; see `follow`.
+            details.renaming = true;
+        }
+        self.focus.focus(window, cx);
+        cx.spawn_in(window, async move |this, cx| {
+            let result = work.await;
+            this.update_in(cx, |this, window, cx| {
+                this.moving = false;
+                let error = match result {
+                    Ok(true) => None,
+                    Ok(false) => Some(None),
+                    Err(error) => Some(Some(error)),
+                };
+                match error {
+                    None => {
+                        media_changed(window, cx);
+                    }
+                    Some(error) => {
+                        this.moved = None;
+                        let details = this.details.as_mut();
+                        let still = details
+                            .filter(|details| shown.as_deref() == Some(details.entry.item.id()));
+                        if let Some(details) = still {
+                            details.renaming = false;
+                            // What was typed in the meantime.
+                            this.edited(cx);
+                        }
+                        if let Some(error) = error {
+                            notify_error(error, window, cx);
+                        }
+                    }
+                }
+                cx.notify();
+            })
+            .ok();
+        })
+        .detach();
+    }
+
+    /// Where something was moved to, if it's among what was moved last.
+    fn moved_path(&self, path: &str) -> Option<String> {
+        let (moving, folder) = self.moved.as_ref()?;
+        moving.moved_path(path, folder)
+    }
+
+    /// What dragging these rows takes along.
+    fn drag_of<'a>(&self, rows: impl Iterator<Item = &'a Row>, cx: &App) -> Option<MediaDrag> {
+        let mut items = Vec::new();
+        let mut folders = Vec::new();
+        for row in rows {
+            match row {
+                Row::Entry(entry) => items.push(&entry.item),
+                Row::Folder { directory, .. } => folders.push(self.folder_path(directory, cx)),
+            }
+        }
+        media_drag(&self.context.root(cx), &self.place, &items, folders)
+    }
+
+    /// A row takes the others along if it's one of those chosen.
+    fn row_drag(&self, row: &Row, cx: &App) -> Option<MediaDrag> {
+        if !self.editable {
+            return None;
+        }
+        let several = self.chosen_drag.clone();
+        several
+            .filter(|_| self.columns.is_selected(row.key()))
+            .or_else(|| self.drag_of(std::iter::once(row), cx))
+    }
+
+    fn is_dragged(&self, row: &Row, cx: &App) -> bool {
+        let Some(drag) = &self.dragged else {
+            return false;
+        };
+        let items = &drag.selection.items;
+        match row {
+            Row::Entry(entry) => items.iter().any(|item| item.id == entry.item.id()),
+            Row::Folder { directory, .. } => {
+                let path = self.folder_path(directory, cx);
+                items.iter().any(|item| item.id == path)
+            }
+        }
     }
 
     fn drop_files(&mut self, files: &ExternalPaths, window: &mut Window, cx: &mut Context<Self>) {
@@ -1030,7 +1355,7 @@ impl LibraryPane {
         let imported = move |landed: Vec<Imported>, _: &mut Window, cx: &mut App| {
             let first = landed.into_iter().next().map(|imported| match imported {
                 Imported::Library { image_path, .. } => image_path,
-                Imported::Public(path) => path,
+                Imported::File(path) => path,
             });
             pane.update(cx, |pane, _| pane.arriving = first.map(Wanted::Path))
                 .ok();
@@ -1061,8 +1386,17 @@ impl LibraryPane {
         let (hover, selected) = (theme.list_hover, theme.sidebar_accent);
         // Only one row stands out while files are dragged over them.
         let at = self.columns.is_selected(row.key()) && self.drop_into.is_none();
+        let (drag, dragged) = (self.row_drag(row, cx), self.is_dragged(row, cx));
         let line = |name: &str| {
             list_row(("media-row", index), name, cx)
+                .when(dragged, |line| line.opacity(0.4))
+                .when_some(drag, |line, drag| {
+                    line.on_drag(drag, |drag, _, _, cx| {
+                        cx.stop_propagation();
+                        let drag = drag.clone();
+                        cx.new(|_| drag)
+                    })
+                })
                 .map(|line| match at {
                     true => line.bg(selected),
                     false => line.hover(move |line| line.bg(hover)),
@@ -1254,24 +1588,35 @@ impl LibraryPane {
 
     /// Below the columns: what to do in the folder that's open.
     fn render_footer(&self, stacked: bool, cx: &mut Context<Self>) -> impl IntoElement {
+        let theme = cx.theme();
+        let (hover, focused) = (theme.list_hover, theme.primary.opacity(0.12));
         h_flex()
             .flex_none()
             .w_full()
             .p(LIST_PADDING)
             .border_t_1()
             .when(!stacked, |footer| footer.border_r_1())
-            .border_color(cx.theme().border)
+            .border_color(theme.border)
             .child(
-                Button::new("new-media-folder")
-                    .ghost()
-                    .small()
-                    .icon(IconName::FolderPlus)
-                    .label("New folder")
+                list_row("new-media-folder", "New folder", cx)
+                    .role(Role::Button)
+                    .focusable()
+                    .tab_index(0)
+                    .text_color(theme.muted_foreground)
+                    .hover(move |line| line.bg(hover))
+                    .focus_visible(move |line| line.bg(focused))
+                    // A press leaves the keyboard with the columns.
+                    .on_mouse_down(MouseButton::Left, |_, window, _| window.prevent_default())
+                    .child(row_face(
+                        Icon::new(IconName::FolderPlus).with_size(px(15.)),
+                        cx,
+                    ))
+                    .child(row_label("New folder"))
                     .on_click(cx.listener(|this, _, window, cx| this.create_folder(window, cx))),
             )
     }
 
-    /// Says where the files being dragged would go.
+    /// Says where what's being dragged would go.
     fn render_drop_note(&self, cx: &App) -> Option<impl IntoElement> {
         let into = self.drop_into.as_ref()?;
         let place = match into.folder.as_str() {
@@ -1297,7 +1642,7 @@ impl LibraryPane {
                         .bg(theme.primary)
                         .text_color(theme.primary_foreground)
                         .text_sm()
-                        .child(format!("Import into {place}")),
+                        .child(format!("{} into {place}", into.verb)),
                 ),
         )
     }
@@ -1360,10 +1705,11 @@ impl LibraryPane {
             let page = self.page.as_ref();
             let shown = page.is_some_and(|page| routes_equal(page, route));
             let open = route.clone();
+            let label = SharedString::from(readable_route(route));
             div()
                 .id(("media-page", index))
                 .role(Role::Link)
-                .aria_label(route.clone())
+                .aria_label(label.clone())
                 .max_w_full()
                 .truncate()
                 .px_2()
@@ -1375,7 +1721,7 @@ impl LibraryPane {
                     true => badge.bg(here).text_color(link),
                     false => badge.bg(plain).hover(move |badge| badge.bg(here)),
                 })
-                .child(route.clone())
+                .child(label)
                 .on_click(
                     cx.listener(move |_, _, _, cx| cx.emit(LibraryEvent::OpenPage(open.clone()))),
                 )
@@ -1472,9 +1818,12 @@ impl LibraryPane {
 impl Render for LibraryPane {
     fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         if !cx.has_active_drag() {
-            self.drop_into = None;
-            self.spring = None;
+            self.drag_ended();
         }
+        let several = self.editable && self.columns.selected().len() > 1;
+        self.chosen_drag = several
+            .then(|| self.drag_of(self.columns.chosen_rows(), cx))
+            .flatten();
         let border = cx.theme().border;
         let details = self.details.as_ref();
         let details = match self.columns.selected().len() {
@@ -1498,7 +1847,9 @@ impl Render for LibraryPane {
             .items_start()
             .when(self.editable, |pane| {
                 pane.on_drag_move(cx.listener(Self::drag_files))
+                    .on_drag_move(cx.listener(Self::drag_media))
                     .on_drop(cx.listener(Self::drop_files))
+                    .on_drop(cx.listener(Self::drop_media))
             })
             .child(measure.absolute().inset_0());
         // Nothing until it's known what fits, which is right after.
@@ -1575,7 +1926,7 @@ fn rendered_page(
     if let Some(page) = pages().get(route) {
         return Some(page.clone());
     }
-    let page: Arc<str> = decoded(&server.fetch_page(route.to_string()).ok()?).into();
+    let page: Arc<str> = decoded(&server.fetch_page(route.to_string()).ok()?.html).into();
     pages().insert(route.to_string(), page.clone());
     Some(page)
 }
@@ -1629,13 +1980,6 @@ fn columns_in(pane: Pixels, column: Pixels) -> usize {
 
 fn alt(metadata: &Map<String, Value>) -> Option<String> {
     metadata.get("alt")?.as_str().map(str::to_string)
-}
-
-/// A library entry's file as its form has it, unless that isn't valid.
-fn serialized(path: &str, form: &Form) -> Option<String> {
-    let extension = metadata_extension(path).ok()?;
-    form.is_valid()
-        .then(|| serialize_image_library_metadata(form.values(), extension))
 }
 
 /// What identifies a file once it has this name. A library's entry is known by

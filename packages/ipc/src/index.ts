@@ -9,6 +9,7 @@ import {
   type FileDropAcceptance,
   type FileDropHandler,
 } from "./fileDropRouter";
+import type { DataEntryRef } from "@posto/core/project/project";
 export type { FileDropDetails } from "./fileDropRouter";
 
 const inTauri = "__TAURI_INTERNALS__" in window;
@@ -24,12 +25,13 @@ export interface FileEntry {
   /** Stable UI identity when several logical entries share one physical file. */
   key?: string;
   /** Logical entry inside an Astro file-loader data document. */
-  dataEntry?: {
-    collection: string;
-    id: string;
-    path: (string | number)[];
-    format: "json" | "yaml" | "toml";
-  };
+  dataEntry?: DataEntryRef;
+  /** The collection it belongs to, by name. */
+  collection?: string | null;
+  /** The folder that is all of the entry, which goes by its name. */
+  folder?: string | null;
+  /** What the collection's template for labels calls it. */
+  label?: string | null;
 }
 
 export interface FileGroup {
@@ -40,6 +42,53 @@ export interface FileGroup {
   files: FileEntry[];
   /** Astro collection represented by a synthetic data-document group. */
   dataCollection?: string;
+  /** The collection a new file in it would join, by name. */
+  collection?: string | null;
+}
+
+/** The sidebar as Rust lays it out (crates/posto-engine/src/mobile/sidebar.rs). */
+export interface Sidebar {
+  /** In order. Files outside of any folder are in nodes without a label. */
+  nodes: SidebarNode[];
+  /** Those whose order can be changed, as it is now. */
+  collections: SidebarCollection[];
+}
+
+export interface SidebarCollection {
+  name: string;
+  label: string;
+}
+
+/** A folder, or a data file with its entries. */
+export interface SidebarNode {
+  key: string;
+  label: string;
+  path: string;
+  kind: string | null;
+  /** The collection whose entries are in the data file. */
+  dataCollection: string | null;
+  /** The collection that this is all of, which has settings. */
+  collection: SidebarCollection | null;
+  canCreate: boolean;
+  /** How it starts out. */
+  open: boolean;
+  files: SidebarFile[];
+  children: SidebarNode[];
+}
+
+export interface SidebarFile {
+  /** Its key among the listed files. */
+  key: string;
+  path: string;
+  name: string;
+  label: string;
+  pinned: boolean;
+}
+
+/** The site's files, and how they're listed. */
+export interface SiteListing {
+  groups: FileGroup[];
+  sidebar: Sidebar;
 }
 
 export interface ChangedFile {
@@ -148,14 +197,6 @@ export interface ImageLibraryImportResult {
   metadataPath: string;
 }
 
-export interface MediaFileInspection {
-  sha256: string;
-  size: number;
-  contentType: string;
-  /** Display dimensions, or null when the format doesn't declare them. */
-  dimensions: { width: number; height: number } | null;
-}
-
 /** A storage secret entered by the user. Bunny needs only `secret`. */
 export interface MediaCredential {
   accessKeyId?: string;
@@ -181,7 +222,11 @@ export interface MediaPublishRequest {
     size: number;
     contentType: string;
     /** Smaller copies to make and upload beside the original. */
-    derived?: RemoteDeriveRequest["derived"];
+    derived?: {
+      format: "webp" | "jpeg";
+      quality: number;
+      sizes: Array<{ key: string; width: number; height: number }>;
+    };
   }>;
   writes: Array<{ path: string; previous: string; content: string }>;
   removals: string[];
@@ -194,16 +239,6 @@ export interface MediaPublishSummary {
   kept: string[];
   /** CDN objects that couldn't be deleted; they're retried next publish. */
   failedDeletes: string[];
-}
-
-/** A CDN object waiting to be deleted at the next Publish. */
-export interface MediaDeleteIntent {
-  sourceName: string;
-  key: string;
-  url: string;
-  /** The library entry whose deletion requested it. Restoring the entry
-   * cancels the delete. */
-  metadataPath?: string | null;
 }
 
 export interface MediaListing {
@@ -225,19 +260,13 @@ export function saveMediaCredential(
   return invoke("media_credential_save", { source, credential, prefix });
 }
 
-export function recordMediaDelete(root: string, intent: MediaDeleteIntent): Promise<void> {
-  return invoke("media_record_delete", { root, intent });
-}
-
-export function pendingMediaDeletes(root: string): Promise<MediaDeleteIntent[]> {
-  return invoke("media_pending_deletes", { root });
-}
-
 export type MediaPublishRecovery =
   | { state: "clean" }
   | { state: "rolledBack" }
   | { state: "finalized" }
-  | { state: "blocked"; message: string };
+  | { state: "blocked"; message: string }
+  /** An interrupted update's changes are back in their files. */
+  | { state: "restored"; message: string };
 
 /** The changed files a publish will commit once its planned rewrites and
  * removals apply. Nothing on disk changes. */
@@ -249,37 +278,38 @@ export function changedFilesPreview(
   return invoke("changed_files_preview", { root, writes, removals });
 }
 
+/** Runs a command that says how far it is. */
+function invokeWithProgress<T, Progress>(
+  command: string,
+  args: Record<string, unknown>,
+  onProgress: (progress: Progress) => void,
+): Promise<T> {
+  if (!inTauri) return invoke(command, { ...args, onProgress: null });
+  const channel = new Channel<Progress>();
+  channel.onmessage = onProgress;
+  return invoke(command, { ...args, onProgress: channel });
+}
+
 export function publishMedia(
   request: MediaPublishRequest,
   onProgress: (progress: MediaPublishProgress) => void,
 ): Promise<MediaPublishSummary> {
-  if (!inTauri) return invoke("media_publish", { request, onProgress: null });
-  const channel = new Channel<MediaPublishProgress>();
-  channel.onmessage = onProgress;
-  return invoke("media_publish", { request, onProgress: channel });
+  return invokeWithProgress("media_publish", { request }, onProgress);
 }
 
-export interface PublicMediaImportRequest {
-  repositoryRoot: string;
-  sourceFilePath: string;
-  directory: string;
+/** What validating a library's entries did, in the order they're listed. */
+export interface LibraryValidation {
+  updated: string[];
+  unchanged: number;
+  failed: Array<{ entryId: string; message: string }>;
 }
 
-export interface FileMediaImportRequest extends PublicMediaImportRequest {
-  mediaRoot: string;
-}
-
-export interface FileMediaItemRequest {
-  mediaRoot: string;
-  path: string;
-}
-
-export interface MoveFileMediaItemRequest extends FileMediaItemRequest {
-  destinationDirectory: string;
-}
-
-export interface RenameFileMediaItemRequest extends FileMediaItemRequest {
-  targetPath: string;
+/** Brings entries up to date with their images and the library's schema. */
+export function validateLibraryImages(
+  args: { root: string; config: unknown; library: string; entries: string[]; folders: string[] },
+  onProgress: (progress: { done: number; total: number }) => void,
+): Promise<LibraryValidation> {
+  return invokeWithProgress("validate_library_images", args, onProgress);
 }
 
 type BrowserBackend = {
@@ -320,65 +350,12 @@ export function importImageLibraryAsset(
   return invoke("import_image_library_asset", { plan });
 }
 
-export function inspectMediaFile(path: string): Promise<MediaFileInspection> {
-  return invoke("media_inspect_file", { path });
-}
-
-export function importPublicMediaFile(request: PublicMediaImportRequest): Promise<string> {
-  return importFileMediaItem({
-    ...request,
-    mediaRoot: `${request.repositoryRoot}/public`,
-  });
-}
-
-export function importFileMediaItem(request: FileMediaImportRequest): Promise<string> {
-  return invoke("import_file_media_item", { request });
-}
-
 export function createFileMediaDirectory(request: {
   repositoryRoot: string;
   mediaRoot: string;
   directory: string;
 }): Promise<void> {
   return invoke("create_file_media_directory", request);
-}
-
-export function deleteFileMediaItem(request: FileMediaItemRequest): Promise<void> {
-  return invoke("delete_media_file", {
-    mediaRoot: request.mediaRoot,
-    filePath: request.path,
-  });
-}
-
-export function renameFileMediaItem(request: RenameFileMediaItemRequest): Promise<void> {
-  return invoke("rename_media_file", {
-    mediaRoot: request.mediaRoot,
-    filePath: request.path,
-    targetFilePath: request.targetPath,
-  });
-}
-
-export function deleteFileMediaDirectory(request: FileMediaItemRequest): Promise<void> {
-  return invoke("delete_media_directory", {
-    mediaRoot: request.mediaRoot,
-    directoryPath: request.path,
-  });
-}
-
-export function moveFileMediaItem(request: MoveFileMediaItemRequest): Promise<void> {
-  return invoke("move_media_file", {
-    mediaRoot: request.mediaRoot,
-    filePath: request.path,
-    destinationDirectory: request.destinationDirectory,
-  });
-}
-
-export function moveFileMediaDirectory(request: MoveFileMediaItemRequest): Promise<void> {
-  return invoke("move_media_directory", {
-    mediaRoot: request.mediaRoot,
-    directoryPath: request.path,
-    destinationDirectory: request.destinationDirectory,
-  });
 }
 
 export const openDirectory: (defaultPath?: string) => Promise<string | null> = inTauri
@@ -470,36 +447,9 @@ export interface ImageDetails {
   dimensions: { width: number; height: number } | null;
 }
 
-/** The size, and when needed the capture date, of an image on a CDN. Only the
- * start of the file is downloaded unless the rest is needed. */
-export function readRemoteImageDetails(url: string, needsDate: boolean): Promise<ImageDetails> {
-  return invoke("media_remote_image_details", { url, needsDate });
-}
-
 /** A tiny copy of a local image as a `data:` URI, for a placeholder field. */
 export function mediaPlaceholder(path: string): Promise<string> {
   return invoke("media_placeholder", { path });
-}
-
-export interface RemoteDeriveRequest {
-  source: unknown;
-  /** The original's object key, and where it can be downloaded. */
-  key: string;
-  url: string;
-  derived?: {
-    format: "webp" | "jpeg";
-    quality: number;
-    sizes: Array<{ key: string; width: number; height: number }>;
-  };
-  placeholder: boolean;
-}
-
-/** Makes what an image already on a CDN is missing: sizes, uploaded beside
- * it, and a placeholder. The original is only downloaded when needed. */
-export function deriveRemoteMedia(
-  request: RemoteDeriveRequest,
-): Promise<{ placeholder: string | null; uploaded: number }> {
-  return invoke("media_derive_remote", { request });
 }
 
 /** A photo's capture date and display size. A converted HEIC is measured as

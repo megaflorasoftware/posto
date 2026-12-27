@@ -7,6 +7,8 @@ pub enum StepId {
     Node,
     PackageManager,
     Dependencies,
+    /// A program that only the user can install.
+    Tool,
     Server,
 }
 

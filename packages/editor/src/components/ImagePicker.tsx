@@ -5,8 +5,8 @@ import { Dialog } from "./Dialog";
 import { invoke, openPath } from "@posto/ipc";
 import type { FileEntry } from "@posto/ipc";
 import type { CdnSource } from "@posto/core/media/sources";
-import type { MediaEntry } from "@posto/core/pagescms/config";
-import { mediaOutputPath } from "@posto/core/pagescms/config";
+import type { MediaEntry } from "@posto/core/site/config";
+import { mediaOutputPath } from "@posto/core/site/config";
 import { CachedImage } from "./CachedImage";
 import { CdnObjectBrowser } from "./CdnObjectBrowser";
 

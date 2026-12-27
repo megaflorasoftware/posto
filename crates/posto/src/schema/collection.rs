@@ -12,7 +12,7 @@ use gpui_kit::component::{
     h_flex, v_flex, ActiveTheme as _, Disableable as _, Icon, Sizable as _, WindowExt as _,
 };
 use gpui_kit::{prelude::*, *};
-use posto_core::{ContentEntry, FileEntry, SortDirection};
+use posto_core::{Collection, FileEntry, SortDirection};
 use posto_engine::collection_settings::CollectionSettings;
 use posto_engine::field_templates::collection_settings_path;
 use posto_engine::form_model::SelectValue;
@@ -50,7 +50,7 @@ fn directions() -> Vec<SelectValue> {
 
 pub struct CollectionSettingsDialog {
     root: String,
-    collection: ContentEntry,
+    collection: Collection,
     /// The collection's files, offered for pinning.
     files: Vec<FileEntry>,
     /// `None` until the settings file has been read.
@@ -68,7 +68,7 @@ pub struct CollectionSettingsDialog {
 impl CollectionSettingsDialog {
     pub fn open(
         root: String,
-        collection: ContentEntry,
+        collection: Collection,
         files: Vec<FileEntry>,
         on_saved: OnSaved,
         window: &mut Window,
@@ -85,7 +85,7 @@ impl CollectionSettingsDialog {
 
     fn new(
         root: String,
-        collection: ContentEntry,
+        collection: Collection,
         files: Vec<FileEntry>,
         on_saved: OnSaved,
         window: &mut Window,

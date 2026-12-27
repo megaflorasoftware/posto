@@ -61,6 +61,8 @@ jobs:
               - 'crates/posto-backend/**'
               - 'crates/posto-images/**'
               - 'crates/posto-core/**'
+              - 'crates/posto-engine/**'
+              - 'crates/posto-richtext/**'
               - '.github/workflows/check.yml'
 
       - name: Install Linux dependencies
@@ -121,6 +123,11 @@ jobs:
           filters: |
             rust:
               - 'crates/**'
+              # What the mobile demo shows, which posto-engine's tests record.
+              - 'packages/ipc/src/demo-*.json'
+              # What posto-core's tests hold their own to.
+              - 'packages/core/src/project/project.ts'
+              - 'packages/core/test/fixtures/**'
               - 'packaging/linux/**'
               - 'Cargo.toml'
               - 'Cargo.lock'
@@ -176,6 +183,8 @@ jobs:
               - 'crates/posto-backend/**'
               - 'crates/posto-images/**'
               - 'crates/posto-core/**'
+              - 'crates/posto-engine/**'
+              - 'crates/posto-richtext/**'
               - 'apps/ios/native/**'
               - '.github/workflows/check.yml'
 

@@ -10,12 +10,19 @@ use std::net::{TcpListener, TcpStream, ToSocketAddrs};
 use std::path::{Path, PathBuf};
 use std::process::{Child, Command, Stdio};
 use std::sync::{Arc, Mutex, Weak};
-use std::time::Duration;
+use std::thread::JoinHandle;
+use std::time::{Duration, Instant};
 
-use crate::env::setup_path;
+use crate::env::{needs_install, package_folders, setup_path};
 pub use crate::proxy::PreviewRoutes;
-use crate::proxy::{connect_localhost, dechunk, lock, PreviewProxy};
-use crate::Backend;
+use crate::proxy::{connect_localhost, dechunk, header, lock, PreviewProxy};
+use crate::static_files::StaticServer;
+use crate::{Backend, NativeIo};
+use posto_core::project::detect::detect_project;
+use posto_core::project::dev_server::{
+    dev_server, DevServer as Serving, ServerFailure, SingleServer, Tool,
+};
+use posto_core::project::routes::without_base;
 
 /// The single pid file the previous app wrote, one server at a time.
 const LEGACY_PID_FILE: &str = "dev-server.pid";
@@ -24,12 +31,32 @@ const LEGACY_PID_FILE: &str = "dev-server.pid";
 const PID_DIR: &str = "dev-servers";
 const SERVER_LOG_LINES: usize = 400;
 
-/// A running server: its process (the leader of its own process group on
-/// Unix), the port it was told to use, and its pid file.
-struct DevServer {
+/// A running server.
+enum DevServer {
+    Process(ServerProcess),
+    /// Posto's own, for a site without one.
+    Files(StaticServer),
+}
+
+impl DevServer {
+    fn port(&self) -> u16 {
+        match self {
+            Self::Process(process) => process.port,
+            Self::Files(files) => files.port(),
+        }
+    }
+}
+
+/// A server's process (the leader of its own process group on Unix), the port
+/// it was told to use, and its pid file.
+struct ServerProcess {
     child: Child,
     port: u16,
     pid_file: Option<PathBuf>,
+    tool: Option<&'static Tool>,
+    single: Option<&'static SingleServer>,
+    /// Read its output, and end with it.
+    readers: Vec<JoinHandle<()>>,
 }
 
 type ServerSlot = Arc<Mutex<Option<DevServer>>>;
@@ -50,6 +77,26 @@ pub struct DevServerSession {
     // the server being reaped after an early exit.
     logs: Arc<Mutex<Vec<String>>>,
     proxy: PreviewProxy,
+    /// The path the site's pages are under: `/docs`, or nothing. Routes are
+    /// without it everywhere else.
+    base_path: Mutex<String>,
+    /// The site being served, and why its server ended by itself.
+    root: Mutex<String>,
+    failure: Mutex<Option<ServerFailure>>,
+}
+
+/// A page as the dev server renders it.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Page {
+    /// Where it turned out to be, which may differ by a trailing slash.
+    pub route: String,
+    pub html: String,
+}
+
+/// How to serve the site at `root`. Blocks.
+pub(crate) fn serving(root: &str) -> Result<Serving, String> {
+    let project = detect_project(root, &NativeIo)?;
+    dev_server(root, &project.into(), &NativeIo)
 }
 
 impl DevServerSession {
@@ -64,43 +111,44 @@ impl DevServerSession {
             server,
             logs: Arc::default(),
             proxy: PreviewProxy::default(),
+            base_path: Mutex::default(),
+            root: Mutex::default(),
+            failure: Mutex::default(),
         }
     }
 
-    /// Starts the site's dev server in `root` (its `dev` or `start` script,
-    /// or Eleventy) on a free port, replacing this session's previous
-    /// server. Returns the port of the preview proxy, which the preview
-    /// loads; the server itself stays internal. Use [`Self::ping_dev_server`]
-    /// to learn when it's up.
+    /// Starts the site's dev server in `root` (the command it configures, its
+    /// `dev` or `start` script, or its framework's own) on a free port, or
+    /// Posto's own for a plain HTML site, replacing this session's previous
+    /// server. Returns the port of the preview proxy, which the preview loads;
+    /// the server itself stays internal. Use [`Self::ping_dev_server`] to learn
+    /// when it's up.
     pub fn start_dev_server(&self, root: String) -> Result<u16, String> {
+        *lock(&self.failure) = None;
+        lock(&self.root).clone_from(&root);
         let root_path = Path::new(&root);
+        let serving = serving(&root)?;
+        if serving.needs_node && needs_install(&root) {
+            return Err(
+                "node_modules not found — run your package manager's install in the site directory first"
+                    .to_string(),
+            );
+        }
         let port = free_port()?;
-        let mut cmd = detect_dev_command(root_path, port, &setup_path(&self.backend))?;
-        cmd.current_dir(root_path)
-            .stdin(Stdio::null())
-            .stdout(Stdio::piped())
-            .stderr(Stdio::piped());
-        own_process_group(&mut cmd);
-        let mut child = cmd
-            .spawn()
-            .map_err(|e| format!("Failed to start dev server: {e}"))?;
-
-        lock(&self.logs).clear();
-        if let Some(stdout) = child.stdout.take() {
-            spool_server_output(stdout, self.logs.clone());
-        }
-        if let Some(stderr) = child.stderr.take() {
-            spool_server_output(stderr, self.logs.clone());
-        }
-        let pid_file = write_pid_file(&self.backend, child.id());
+        let server = match serving.command(port, free_port()?) {
+            Some(command) => {
+                let command = site_command(&command, root_path, &setup_path(&self.backend));
+                DevServer::Process(self.launch(command, port, &serving)?)
+            }
+            None => {
+                lock(&self.logs).clear();
+                DevServer::Files(StaticServer::start(root_path)?)
+            }
+        };
 
         self.proxy.routes.reset();
-        *lock(&self.proxy.upstream_port) = port;
-        let server = DevServer {
-            child,
-            port,
-            pid_file,
-        };
+        *lock(&self.proxy.upstream_port) = server.port();
+        *lock(&self.base_path) = serving.base_path;
         let proxy_port = match self.proxy.ensure() {
             Ok(port) => port,
             Err(error) => {
@@ -116,10 +164,56 @@ impl DevServerSession {
         Ok(proxy_port)
     }
 
+    fn launch(
+        &self,
+        mut cmd: Command,
+        port: u16,
+        serving: &Serving,
+    ) -> Result<ServerProcess, String> {
+        // For a script that takes its port from there rather than from --port.
+        cmd.env("PORT", port.to_string())
+            .stdin(Stdio::null())
+            .stdout(Stdio::piped())
+            .stderr(Stdio::piped());
+        own_process_group(&mut cmd);
+        let mut child = cmd
+            .spawn()
+            .map_err(|e| format!("Failed to start dev server: {e}"))?;
+
+        lock(&self.logs).clear();
+        let mut readers = Vec::new();
+        if let Some(stdout) = child.stdout.take() {
+            readers.push(spool_server_output(stdout, self.logs.clone()));
+        }
+        if let Some(stderr) = child.stderr.take() {
+            readers.push(spool_server_output(stderr, self.logs.clone()));
+        }
+        let pid_file = write_pid_file(&self.backend, child.id());
+        Ok(ServerProcess {
+            child,
+            port,
+            pid_file,
+            tool: serving.tool,
+            single: serving.single,
+            readers,
+        })
+    }
+
+    /// Whether the site is served as plain files. Nothing in its pages then
+    /// reloads them when a file changes.
+    pub fn serves_files(&self) -> bool {
+        matches!(&*lock(&self.server), Some(DevServer::Files(_)))
+    }
+
     /// Tail of the current dev server's stdout/stderr, for the "info for
     /// developers" panel shown when the server fails to start.
     pub fn get_dev_server_logs(&self) -> Vec<String> {
         lock(&self.logs).clone()
+    }
+
+    /// The file, relative to the site, that kept the server from starting.
+    pub fn failed_file(&self) -> Option<String> {
+        lock(&self.failure).as_ref()?.file.clone()
     }
 
     /// Stops this session's server, if one is running, with its process tree.
@@ -139,40 +233,78 @@ impl DevServerSession {
         };
         // Try every address localhost resolves to — dev servers vary in whether
         // they bind IPv4 (127.0.0.1) or IPv6 (::1); Astro/vite bind ::1 only.
-        let up = ("localhost", server.port)
+        let up = ("localhost", server.port())
             .to_socket_addrs()
             .map(|mut addrs| {
                 addrs.any(|a| TcpStream::connect_timeout(&a, Duration::from_millis(300)).is_ok())
             })
             .unwrap_or(false);
+        let DevServer::Process(process) = server else {
+            return Ok(up);
+        };
         if !up {
-            if let Ok(Some(status)) = server.child.try_wait() {
+            if let Ok(Some(status)) = process.child.try_wait() {
+                let (tool, single) = (process.tool, process.single);
+                let readers = std::mem::take(&mut process.readers);
                 if let Some(server) = guard.take() {
                     kill_server(server);
                 }
-                return Err(format!("Dev server exited early ({status})"));
+                wait_for_output(&readers);
+                let logs = lock(&self.logs);
+                let known = single
+                    .and_then(|single| single.refused(&logs))
+                    .or_else(|| tool?.lacks_packages(&logs));
+                if let Some(known) = known {
+                    return Err(known);
+                }
+                let failure = ServerFailure::find(&lock(&self.root), &logs);
+                let message = failure.as_ref().map(|failure| failure.message.clone());
+                *lock(&self.failure) = failure;
+                return Err(message.unwrap_or(format!("Dev server exited early ({status})")));
             }
         }
         Ok(up)
     }
 
     /// Fetches a page's HTML from the internal dev server, for SEO previews
-    /// that parse the rendered <head>.
-    pub fn fetch_page(&self, route: String) -> Result<String, String> {
+    /// that parse the rendered <head>. Finds it with or without a trailing
+    /// slash, whichever the server wants.
+    pub fn fetch_page(&self, route: String) -> Result<Page, String> {
         if !route.starts_with('/') || route.contains('\r') || route.contains('\n') {
             return Err(format!("Invalid route: {route}"));
         }
         let port = lock(&self.server)
             .as_ref()
-            .map(|server| server.port)
+            .map(DevServer::port)
             .ok_or("No dev server running")?;
-        fetch_page_from(port, &route)
+        let base = lock(&self.base_path).clone();
+        let (path, html) = fetch_page_from(port, &format!("{base}{route}"))?;
+        Ok(Page {
+            route: without_base(&path, &base).to_string(),
+            html,
+        })
+    }
+
+    /// Where the preview finds a page, given the port that
+    /// [`Self::start_dev_server`] returned.
+    pub fn page_url(&self, proxy_port: u16, route: &str) -> String {
+        format!(
+            "http://localhost:{proxy_port}{}{route}",
+            lock(&self.base_path)
+        )
     }
 
     /// The page the preview shows and the one it's loading, as paths
     /// (`/blog/post`).
     pub fn routes(&self) -> PreviewRoutes {
-        self.proxy.routes.get()
+        let routes = self.proxy.routes.get();
+        let base = lock(&self.base_path).clone();
+        let relative =
+            |path: Option<String>| path.map(|path| without_base(&path, &base).to_string());
+        PreviewRoutes {
+            shown: relative(routes.shown),
+            coming: relative(routes.coming),
+        }
     }
 
     /// Calls `changed` whenever [`Self::routes`] does, from any thread, in place
@@ -191,6 +323,7 @@ impl Drop for DevServerSession {
 /// Stops every session's dev server. For app quit, where windows may not
 /// get to drop their sessions.
 pub fn kill_all_servers() {
+    crate::pages::kill_listings();
     let slots: Vec<ServerSlot> = lock(sessions()).iter().filter_map(Weak::upgrade).collect();
     for slot in slots {
         let server = lock(&slot).take();
@@ -252,7 +385,11 @@ fn write_pid_file(backend: &Backend, server: u32) -> Option<PathBuf> {
     Some(path)
 }
 
-fn kill_server(mut server: DevServer) {
+fn kill_server(server: DevServer) {
+    // The other kind stops when it's dropped.
+    let DevServer::Process(mut server) = server else {
+        return;
+    };
     kill_process_tree(server.child.id());
     let _ = server.child.kill();
     let _ = server.child.wait();
@@ -263,7 +400,7 @@ fn kill_server(mut server: DevServer) {
 
 /// Starts the server in its own process group, so the whole tree can be
 /// signalled at once.
-fn own_process_group(cmd: &mut Command) {
+pub(crate) fn own_process_group(cmd: &mut Command) {
     #[cfg(unix)]
     {
         use std::os::unix::process::CommandExt;
@@ -280,7 +417,7 @@ fn own_process_group(cmd: &mut Command) {
 
 /// Terminates `pid` and everything it started: the process group it leads
 /// on Unix, the process tree on Windows.
-fn kill_process_tree(pid: u32) {
+pub(crate) fn kill_process_tree(pid: u32) {
     // Not with the `kill` program: the one in Ubuntu 22.04 (procps 3.3.17)
     // misreads a negative pid, and signals the app's own group instead.
     #[cfg(unix)]
@@ -329,55 +466,19 @@ fn free_port() -> Result<u16, String> {
         .map_err(|e| format!("Failed to find a free port: {e}"))
 }
 
-fn detect_dev_command(root: &Path, port: u16, base_path: &str) -> Result<Command, String> {
-    let package_json = root.join("package.json");
-    if package_json.exists() {
-        let raw = std::fs::read_to_string(&package_json)
-            .map_err(|e| format!("Failed to read package.json: {e}"))?;
-        let parsed: serde_json::Value =
-            serde_json::from_str(&raw).map_err(|e| format!("Invalid package.json: {e}"))?;
-        let scripts = parsed.get("scripts").cloned().unwrap_or_default();
-        let script_cmd = ["dev", "start"]
-            .iter()
-            .find_map(|s| scripts.get(*s).and_then(|v| v.as_str()))
-            .map(str::to_string);
-        if let Some(script_cmd) = script_cmd {
-            if !root.join("node_modules").exists() {
-                return Err(
-                    "node_modules not found — run your package manager's install in the site directory first"
-                        .to_string(),
-                );
-            }
-            // Run the script directly with node_modules/.bin on PATH instead
-            // of going through `npm/pnpm/yarn run`: package-manager wrappers
-            // fail in odd ways without a TTY (pnpm deps checks, build-script
-            // approval prompts) and disagree about arg passthrough ("--").
-            // Most dev servers (vite, astro, eleventy, next) accept --port;
-            // PORT covers the env-based ones.
-            let mut cmd = shell_command(&format!("{script_cmd} --port {port}"));
-            let bin = root.join("node_modules").join(".bin");
-            cmd.env(
-                "PATH",
-                format!("{}{}{base_path}", bin.display(), path_separator()),
-            );
-            cmd.env("PORT", port.to_string());
-            return Ok(cmd);
-        }
-    }
-    let is_11ty = [
-        ".eleventy.js",
-        "eleventy.config.js",
-        "eleventy.config.mjs",
-        "eleventy.config.cjs",
-    ]
-    .iter()
-    .any(|f| root.join(f).exists());
-    if is_11ty || package_json.exists() {
-        let mut cmd = shell_command(&format!("npx @11ty/eleventy --serve --port {port}"));
-        cmd.env("PATH", base_path);
-        return Ok(cmd);
-    }
-    Err("No dev/start script or Eleventy config found in this directory".to_string())
+/// Runs one of the site's commands directly, with its packages' programs on
+/// PATH, instead of going through `npm/pnpm/yarn run`: package-manager wrappers
+/// fail in odd ways without a TTY (pnpm deps checks, build-script approval
+/// prompts) and disagree about arg passthrough ("--").
+pub(crate) fn site_command(script: &str, root: &Path, base_path: &str) -> Command {
+    let mut cmd = shell_command(script);
+    let programs = package_folders(root)
+        .into_iter()
+        .map(|folder| folder.join(".bin").display().to_string());
+    let path: Vec<String> = programs.chain([base_path.to_string()]).collect();
+    cmd.env("PATH", path.join(path_separator()));
+    cmd.current_dir(root);
+    cmd
 }
 
 /// `script` run by the platform shell, which resolves `npx` and friends the
@@ -426,7 +527,10 @@ fn strip_ansi(line: &str) -> String {
 }
 
 /// Streams one of the dev server's output pipes into the rolling log buffer.
-fn spool_server_output(reader: impl std::io::Read + Send + 'static, logs: Arc<Mutex<Vec<String>>>) {
+fn spool_server_output(
+    reader: impl std::io::Read + Send + 'static,
+    logs: Arc<Mutex<Vec<String>>>,
+) -> JoinHandle<()> {
     std::thread::spawn(move || {
         use std::io::{BufRead, BufReader};
         for line in BufReader::new(reader).lines() {
@@ -437,19 +541,73 @@ fn spool_server_output(reader: impl std::io::Read + Send + 'static, logs: Arc<Mu
             }
             logs.push(strip_ansi(&line));
         }
-    });
+    })
 }
 
-/// Fetches a page's HTML straight from the dev server. Done here so the
-/// preview needs no CORS cooperation from the dev server.
-fn fetch_page_from(port: u16, route: &str) -> Result<String, String> {
+/// Waits for the last of an ended server's output, though not for long: a
+/// process that outlived it may still hold the pipes.
+fn wait_for_output(readers: &[JoinHandle<()>]) {
+    let started = Instant::now();
+    while readers.iter().any(|reader| !reader.is_finished())
+        && started.elapsed() < Duration::from_millis(500)
+    {
+        std::thread::sleep(Duration::from_millis(10));
+    }
+}
+
+/// Fetches a page's HTML straight from the dev server, and says at which path
+/// it was. Done here so the preview needs no CORS cooperation from the dev
+/// server.
+fn fetch_page_from(port: u16, path: &str) -> Result<(String, String), String> {
+    const REDIRECTS: usize = 5;
+    let mut path = path.to_string();
+    let mut other_slash = false;
+    for _ in 0..REDIRECTS {
+        let response = get(port, &path)?;
+        match response.status.as_str() {
+            status if status.starts_with('2') => return Ok((path, response.body)),
+            status if status.starts_with('3') => {
+                let target = response
+                    .location
+                    .and_then(|to| local_path(port, &path, &to));
+                path = target.ok_or(format!("{path} leads to another site"))?;
+            }
+            // Astro redirects neither way when it's told to insist.
+            "404" if !other_slash && path.len() > 1 => {
+                other_slash = true;
+                path = match path.strip_suffix('/') {
+                    Some(path) => path.to_string(),
+                    None => format!("{path}/"),
+                };
+            }
+            status => return Err(format!("Dev server returned {status} for {path}")),
+        }
+    }
+    Err(format!("{path} keeps redirecting"))
+}
+
+/// Where a redirect from `path` goes on the same server, if it does.
+fn local_path(port: u16, path: &str, location: &str) -> Option<String> {
+    let page = reqwest::Url::parse(&format!("http://localhost:{port}{path}")).ok()?;
+    let target = page.join(location).ok()?;
+    let is_local = matches!(target.host_str(), Some("localhost" | "127.0.0.1"));
+    (is_local && target.port() == Some(port)).then(|| target.path().to_string())
+}
+
+struct Response {
+    status: String,
+    location: Option<String>,
+    body: String,
+}
+
+fn get(port: u16, path: &str) -> Result<Response, String> {
     use std::io::{Read, Write};
     let mut stream = connect_localhost(port).map_err(|e| e.to_string())?;
     stream
         .set_read_timeout(Some(Duration::from_secs(10)))
         .map_err(|e| e.to_string())?;
     let request = format!(
-        "GET {route} HTTP/1.1\r\nHost: localhost:{port}\r\nAccept: text/html\r\nConnection: close\r\n\r\n"
+        "GET {path} HTTP/1.1\r\nHost: localhost:{port}\r\nAccept: text/html\r\nConnection: close\r\n\r\n"
     );
     stream
         .write_all(request.as_bytes())
@@ -463,21 +621,19 @@ fn fetch_page_from(port: u16, route: &str) -> Result<String, String> {
         .position(|w| w == b"\r\n\r\n")
         .ok_or("Malformed HTTP response")?
         + 4;
-    let head = String::from_utf8_lossy(&response[..header_end]).to_lowercase();
-    let status = head
-        .lines()
-        .next()
-        .and_then(|l| l.split_whitespace().nth(1))
-        .unwrap_or("");
-    if !status.starts_with('2') {
-        return Err(format!("Dev server returned {status} for {route}"));
-    }
-    let body = if head.contains("transfer-encoding: chunked") {
+    let head = String::from_utf8_lossy(&response[..header_end]);
+    let chunked = header(&head, "transfer-encoding")
+        .is_some_and(|encoding| encoding.eq_ignore_ascii_case("chunked"));
+    let body = if chunked {
         dechunk(&response[header_end..])
     } else {
         response[header_end..].to_vec()
     };
-    Ok(String::from_utf8_lossy(&body).into_owned())
+    Ok(Response {
+        status: head.split_whitespace().nth(1).unwrap_or("").to_string(),
+        location: header(&head, "location").map(str::to_string),
+        body: String::from_utf8_lossy(&body).into_owned(),
+    })
 }
 
 // Tests that start processes are in tests/devserver.rs: a forked child
@@ -496,12 +652,30 @@ mod tests {
         let error = session
             .start_dev_server(dir.path().to_string_lossy().to_string())
             .unwrap_err();
-        assert!(error.contains("No dev/start script"));
+        assert!(error.contains("doesn't know how to preview this site"));
         assert_eq!(
             session.ping_dev_server().unwrap_err(),
             "No dev server running"
         );
         assert!(session.fetch_page("/".to_string()).is_err());
+    }
+
+    #[test]
+    fn routes_are_inside_the_base_path() {
+        let route = |path| without_base(path, "/docs");
+        assert_eq!(route("/docs/a/"), "/a/");
+        assert_eq!([route("/docs"), route("/docs/")], ["/", "/"]);
+        assert_eq!([route("/"), route("/docsify/")], ["/", "/docsify/"]);
+        assert_eq!(without_base("/docs/a", ""), "/docs/a");
+    }
+
+    #[test]
+    fn redirects_are_followed_on_the_same_server_only() {
+        let to = |location| local_path(4000, "/posts/first", location);
+        assert_eq!(to("first/").as_deref(), Some("/posts/first/"));
+        assert_eq!(to("/a/").as_deref(), Some("/a/"));
+        assert_eq!(to("http://localhost:4000/a").as_deref(), Some("/a"));
+        assert_eq!(to("https://example.org/a"), None);
     }
 
     #[test]

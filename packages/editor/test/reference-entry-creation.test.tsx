@@ -9,7 +9,6 @@ import { FieldEditor, type FieldContext } from "../src/components/FieldEditor";
 const mocks = vi.hoisted(() => ({
   invoke: vi.fn(),
   refreshed: vi.fn(),
-  created: false,
 }));
 
 vi.mock("@posto/ipc", () => ({
@@ -40,7 +39,6 @@ afterEach(() => {
   cleanup();
   mocks.invoke.mockReset();
   mocks.refreshed.mockReset();
-  mocks.created = false;
 });
 
 function Harness() {
@@ -71,8 +69,8 @@ function Harness() {
     listAppend: vi.fn(),
     listRemove: vi.fn(),
     listMove: vi.fn(),
-    onReferenceCreated: async () => {
-      mocks.refreshed();
+    onReferenceCreated: async (_collection, notices) => {
+      mocks.refreshed(notices);
       setGroups([
         {
           label: "Authors",
@@ -81,6 +79,7 @@ function Harness() {
             {
               name: "ada-lovelace.md",
               path: "/repo/src/content/authors/ada-lovelace.md",
+              collection: "authors",
               title: "Ada Lovelace",
               frontmatter: { title: "Ada Lovelace" },
             },
@@ -104,25 +103,23 @@ function Harness() {
 }
 
 test("creates and selects a referenced collection entry from its field label", async () => {
-  mocks.invoke.mockImplementation((command: string) => {
-    if (command === "list_dir_files") {
-      return Promise.resolve(
-        mocks.created
-          ? [
-              {
-                name: "ada-lovelace.md",
-                path: "/repo/src/content/authors/ada-lovelace.md",
-                title: "Ada Lovelace",
-              },
-            ]
-          : [],
-      );
+  const path = "/repo/src/content/authors/ada-lovelace.md";
+  mocks.invoke.mockImplementation((command: string, args: Record<string, unknown>) => {
+    switch (command) {
+      case "reference_options":
+        return Promise.resolve([{ value: path.slice("/repo/".length), label: "Ada Lovelace" }]);
+      case "form_fields": {
+        const { fields } = args.collection as { fields: unknown };
+        return Promise.resolve({ fields, error: null });
+      }
+      case "create_referenced_entry":
+        return Promise.resolve({
+          value: path.slice("/repo/".length),
+          notices: ["Fill in the rest"],
+        });
+      default:
+        throw new Error(`Unexpected command: ${command}`);
     }
-    if (command === "create_text_file") {
-      mocks.created = true;
-      return Promise.resolve(undefined);
-    }
-    throw new Error(`Unexpected command: ${command}`);
   });
 
   render(
@@ -137,12 +134,14 @@ test("creates and selects a referenced collection entry from its field label", a
   fireEvent.click(screen.getByRole("button", { name: "Save" }));
 
   await waitFor(() => {
-    const create = mocks.invoke.mock.calls.find(([command]) => command === "create_text_file");
+    const create = mocks.invoke.mock.calls.find(
+      ([command]) => command === "create_referenced_entry",
+    );
     expect(create?.[1]).toMatchObject({
-      path: "/repo/src/content/authors/ada-lovelace.md",
+      collection: "authors",
+      values: { title: "Ada Lovelace" },
     });
-    expect(String(create?.[1]?.content)).toContain('title: "Ada Lovelace"');
   });
-  await waitFor(() => expect(mocks.refreshed).toHaveBeenCalledOnce());
+  await waitFor(() => expect(mocks.refreshed).toHaveBeenCalledWith(["Fill in the rest"]));
   expect(await screen.findByText("Ada Lovelace")).toBeTruthy();
 });
