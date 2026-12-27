@@ -10,8 +10,9 @@ use super::parse::Parser;
 use super::serialize::{is_empty_paragraph, other_marker, render, Rendering};
 use super::{clear_component_raw, document, extensions, BodySyntax, Style};
 use crate::model::{Attrs, Node, NodeKind};
+use serde_json::Value;
 use std::cell::{OnceCell, RefCell};
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::hash::{DefaultHasher, Hash, Hasher};
 use std::ops::Range;
 use std::sync::Arc;
@@ -715,18 +716,38 @@ impl Original {
             }
             base.extend(self.pieces[piece].nodes.iter().cloned());
         }
-        let theirs = self.render_anew(nodes);
-        let text = merge(&self.render_anew(&base), self.source_of(pieces), &theirs)?;
-        let text = text.trim_matches('\n').to_string();
         let hidden = self.gaps[pieces.start + 1..pieces.end].iter();
-        let whole = hidden.into_iter().all(|gap| text.contains(&gap.hidden));
+        let hidden: Vec<_> = hidden.map(|gap| &gap.hidden).collect();
         // Text below it has to stay out of it, which code without an end takes in.
         let below = Arc::new(Node::text("below", Vec::new()));
         let below = Node::new(NodeKind::Paragraph, Attrs::new(), vec![below]);
         let mut all = nodes.to_vec();
         all.push(Arc::new(below));
-        let ends = || self.reads_as(&format!("{text}\n\nbelow"), &all);
-        (whole && !is_blank(&text) && ends()).then_some(text)
+        let try_merge = |base: &str, theirs: &str| {
+            let text = merge(base, self.source_of(pieces), theirs)?;
+            let text = text.trim_matches('\n').to_string();
+            let whole = hidden.iter().all(|gap| text.contains(gap.as_str()));
+            let ends = || self.reads_as(&format!("{text}\n\nbelow"), &all);
+            (whole && !is_blank(&text) && ends()).then_some(text)
+        };
+        // Components within that weren't edited go as the file has them, so one
+        // that was moved stays the same.
+        let mut sources = HashSet::new();
+        nodes
+            .iter()
+            .for_each(|node| collect_sources(node, &mut sources));
+        let kept = (!sources.is_empty()).then(|| {
+            let with_sources = |nodes: &[Arc<Node>]| {
+                let nodes: Vec<_> = nodes
+                    .iter()
+                    .map(|node| keep_sources(node, &sources))
+                    .collect();
+                self.render(&nodes, None)
+            };
+            try_merge(&with_sources(&base), &with_sources(nodes))
+        });
+        kept.flatten()
+            .or_else(|| try_merge(&self.render_anew(&base), &self.render_anew(nodes)))
     }
 
     /// Whether `text` can be where `pieces` were, with the same around it.
@@ -807,6 +828,38 @@ impl Original {
         let doc = Node::new(NodeKind::Doc, Attrs::new(), nodes.to_vec());
         self.write_doc(&doc, marker)
     }
+}
+
+/// The sources of the outermost components in a node that weren't edited.
+fn collect_sources<'a>(node: &'a Node, sources: &mut HashSet<&'a str>) {
+    let source = node.attrs.get("raw").and_then(Value::as_str);
+    match source.filter(|_| node.kind == NodeKind::MdxComponent) {
+        Some(source) => {
+            sources.insert(source);
+        }
+        None => (node.content.iter()).for_each(|node| collect_sources(node, sources)),
+    }
+}
+
+/// The node with only these sources left on its components.
+fn keep_sources(node: &Arc<Node>, sources: &HashSet<&str>) -> Arc<Node> {
+    let source = node.attrs.get("raw").and_then(Value::as_str);
+    let is_component = node.kind == NodeKind::MdxComponent;
+    if node.content.is_empty() && !is_component
+        || is_component && source.is_some_and(|source| sources.contains(source))
+    {
+        return node.clone();
+    }
+    let mut attrs = node.attrs.clone();
+    if is_component {
+        attrs.insert("raw".into(), Value::Null);
+    }
+    let content = node.content.iter();
+    let content = content.map(|node| keep_sources(node, sources)).collect();
+    let mut kept = Node::new(node.kind, attrs, content);
+    kept.marks = node.marks.clone();
+    kept.text = node.text.clone();
+    Arc::new(kept)
 }
 
 fn empty_paragraph() -> Arc<Node> {

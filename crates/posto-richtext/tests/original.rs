@@ -2,6 +2,7 @@
 
 use posto_core::shortcodes::Content;
 use posto_core::{ComponentSyntax, TemplateSyntax};
+use posto_richtext::commands::media::body_node_move_transaction;
 use posto_richtext::document::LoadedBody;
 use posto_richtext::markdown::{clear_component_raw, parse, serialize_with, BodySyntax};
 use posto_richtext::model::Node;
@@ -156,6 +157,35 @@ fn moved_removed_and_added_blocks() {
     );
     assert_eq!(change(&|blocks| blocks.truncate(1)), "# A\n\n[r]: /u\n");
     assert_eq!(change(&|blocks| blocks.clear()), "");
+}
+
+/// However a component is written, moving it to another place among the others
+/// in its container is all that changes.
+#[test]
+fn a_component_moved_in_its_container_keeps_its_source() {
+    let first = "<Item name=\"One\">\nFirst.\n</Item>";
+    let second = "<Item\n  name=\"Two\"\n  roles={[\n    { title: 'Fellow' },\n  ]}\n>\n  Second,\n  on two lines.\n\n[Link](/two)\n\n</Item>";
+    let third = "<Item name=\"Three\" />";
+    let list = |items: [&str; 3]| {
+        format!(
+            "Before.\n\n<List>\n{}\n</List>\n\nAfter.\n",
+            items.join("\n\n")
+        )
+    };
+    let mut editor = Editor::open(&list([first, second, third]), &BodySyntax::MDX);
+    let doc = editor.state.doc.clone();
+    let start = doc.content[0].node_size() + 2;
+    let items = &doc.content[1].content[0].content;
+    let source = start + items[0].node_size();
+    let moved = body_node_move_transaction(&editor.state, source, start, true).unwrap();
+    let before = editor.state.clone();
+    editor.state = editor.state.apply(moved);
+    assert_eq!(editor.save(), list([second, first, third]));
+    editor.state = before;
+    let end = source + items[1].node_size() + items[2].node_size();
+    let moved = body_node_move_transaction(&editor.state, source, end, true).unwrap();
+    editor.state = editor.state.apply(moved);
+    assert_eq!(editor.save(), list([first, third, second]));
 }
 
 #[test]
