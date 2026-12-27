@@ -111,5 +111,115 @@
     "text-selection": "#cc241d99",
     "text-success": "#98971a",
     "text-warning": "#d65d0e"
+  },
+  "light_look": {
+    "bold": {
+      "color": "#d79921"
+    },
+    "italic": {
+      "color": "#d79921"
+    },
+    "link": {
+      "underline": false
+    },
+    "code": {
+      "color": "#83a598"
+    },
+    "code-block": {
+      "line-height": 1.3
+    },
+    "done-task": {
+      "color": "#50494566"
+    },
+    "table": {
+      "top": {
+        "width": 1.0,
+        "color": "#ebdbb2"
+      },
+      "right": {
+        "width": 1.0,
+        "color": "#ebdbb2"
+      },
+      "bottom": {
+        "width": 1.0,
+        "color": "#ebdbb2"
+      },
+      "left": {
+        "width": 1.0,
+        "color": "#ebdbb2"
+      }
+    },
+    "table-header": {
+      "background": "#bdae9366",
+      "bottom": {
+        "width": 1.0,
+        "color": "#ebdbb2"
+      }
+    },
+    "table-row": {
+      "background": "#ebdbb2b3"
+    },
+    "table-row-alt": {
+      "background": "#ebdbb233"
+    },
+    "checkbox": {
+      "background": "#a89984",
+      "radius": 0.0
+    }
+  },
+  "dark_look": {
+    "bold": {
+      "color": "#d79921"
+    },
+    "italic": {
+      "color": "#d79921"
+    },
+    "link": {
+      "underline": false
+    },
+    "code": {
+      "color": "#83a598"
+    },
+    "code-block": {
+      "line-height": 1.3
+    },
+    "done-task": {
+      "color": "#d5c4a180"
+    },
+    "table": {
+      "top": {
+        "width": 1.0,
+        "color": "#1d2021"
+      },
+      "right": {
+        "width": 1.0,
+        "color": "#1d2021"
+      },
+      "bottom": {
+        "width": 1.0,
+        "color": "#1d2021"
+      },
+      "left": {
+        "width": 1.0,
+        "color": "#1d2021"
+      }
+    },
+    "table-header": {
+      "background": "#28282833",
+      "bottom": {
+        "width": 1.0,
+        "color": "#1d2021"
+      }
+    },
+    "table-row": {
+      "background": "#50494566"
+    },
+    "table-row-alt": {
+      "background": "#50494533"
+    },
+    "checkbox": {
+      "background": "#a89984",
+      "radius": 0.0
+    }
   }
 }

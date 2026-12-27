@@ -2,6 +2,7 @@
 
 use super::manage::labeled;
 use super::problem;
+use crate::ui::ThemedField as _;
 use gpui_kit::component::button::{Button, ButtonVariants as _};
 use gpui_kit::component::input::{Input, InputEvent, InputState};
 use gpui_kit::component::{h_flex, v_flex, Disableable as _, Sizable as _};
@@ -100,12 +101,13 @@ impl Render for CredentialInput {
             )
             .when(form.needs_key_id, |fields| {
                 let label = "Access key ID";
-                let input = Input::new(&self.key_id).aria_label(label);
+                let input = Input::new(&self.key_id).themed(cx).aria_label(label);
                 fields.child(labeled(label, input, None, cx))
             })
             .child(labeled(
                 form.secret_label,
                 Input::new(&self.secret)
+                    .themed(cx)
                     .mask_toggle()
                     .aria_label(form.secret_label),
                 None,
@@ -116,13 +118,9 @@ impl Render for CredentialInput {
                     .justify_end()
                     .gap_2()
                     .child(
-                        Button::new("decline")
-                            .outline()
-                            .small()
-                            .label("Cancel")
-                            .on_click(
-                                cx.listener(|_, _, _, cx| cx.emit(CredentialSubmitted(None))),
-                            ),
+                        Button::new("decline").small().label("Cancel").on_click(
+                            cx.listener(|_, _, _, cx| cx.emit(CredentialSubmitted(None))),
+                        ),
                     )
                     .child(
                         Button::new("submit-credential")

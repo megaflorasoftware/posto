@@ -1,8 +1,10 @@
 //! Gives gpui-kit's components the design system's colors and sizes.
 
-use super::{hsla, RADIUS, RADIUS_LARGE};
+use super::fonts::Defaults;
+use super::{hsla, Palette};
 use gpui_kit::component::ThemeConfig;
-use posto_engine::theme::{Color, ThemeColors, Token};
+use gpui_kit::SharedString;
+use posto_engine::theme::{Color, Part, ThemeColors, Token};
 use serde_json::{json, Map, Value};
 
 /// Which color each of the kit's gets. What isn't here it works out from these.
@@ -118,7 +120,72 @@ const SEEN_IN_MENU: f32 = 1.12;
 /// The same for a button, which the pointer is on.
 const SEEN_ON_BUTTON: f32 = 1.07;
 
-pub fn config(name: &str, dark: bool, colors: &ThemeColors) -> ThemeConfig {
+/// What a theme makes of buttons and text fields, as far as it goes with what the
+/// kit does with them.
+fn controls(palette: &Palette) -> Vec<(&'static str, Color)> {
+    let (colors, look) = (&palette.colors, &palette.look);
+    let page = colors.get(Token::BackgroundPrimary);
+    let mut set = Vec::new();
+    let button = look.get(Part::Button);
+    let text = button.color.unwrap_or(colors.get(Token::TextNormal));
+    let below = button.background.map_or(page, |own| own.over(page));
+    if let Some(background) = button.background {
+        // Under the pointer it's a bit more like its text.
+        let hover = colors.get(Token::InteractiveHover);
+        let hover = match hover.contrast(below) >= SEEN_ON_BUTTON {
+            true if text.over(hover).contrast(hover) >= LEGIBLE => hover,
+            _ => text.faded(0.1).over(below),
+        };
+        set.extend([
+            ("button.background", background),
+            ("button.hover.background", hover),
+            ("button.active.background", text.faded(0.08).over(hover)),
+        ]);
+    }
+    if button.color.is_some() && text.over(below).contrast(below) >= LEGIBLE {
+        set.push(("button.foreground", text));
+    }
+
+    let main = look.get(Part::MainButton);
+    let on_main = main.color.unwrap_or(colors.get(Token::TextOnAccent));
+    if let Some(background) = main.background {
+        let below = background.over(page);
+        set.extend([
+            ("button.primary.background", background),
+            (
+                "button.primary.hover.background",
+                on_main.faded(0.12).over(below),
+            ),
+            (
+                "button.primary.active.background",
+                on_main.faded(0.2).over(below),
+            ),
+        ]);
+    }
+    if main.color.is_some() {
+        set.push(("button.primary.foreground", on_main));
+    }
+
+    // The kit has the same line around both, and it has to show where they are.
+    let line = look.get(Part::Input).bottom;
+    if let Some(line) = line.filter(|line| line.width > 0.) {
+        if line.color.over(page).contrast(page) >= SEEN_ON_BUTTON {
+            set.push(("input.border", line.color));
+        }
+    }
+    set
+}
+
+/// What text on a button has to have to be read.
+const LEGIBLE: f32 = 2.5;
+
+pub(super) fn config(
+    name: &str,
+    dark: bool,
+    palette: &Palette,
+    default_fonts: &Defaults,
+) -> ThemeConfig {
+    let colors = &palette.colors;
     let color = |token: Token| colors.get(token).to_string();
     let mut set: Map<String, Value> = COLORS
         .iter()
@@ -136,6 +203,13 @@ pub fn config(name: &str, dark: bool, colors: &ThemeColors) -> ThemeConfig {
     ] {
         set.insert(key.into(), colors.on(token).to_string().into());
     }
+    for (key, color) in controls(palette) {
+        set.insert(key.into(), color.to_string().into());
+    }
+    let font = |part, default: &SharedString| {
+        let font = palette.fonts.get(&part).unwrap_or(default);
+        font.to_string()
+    };
     let mut syntax: Map<String, Value> = SYNTAX
         .iter()
         .map(|(kind, token)| (kind.to_string(), json!({ "color": color(*token) })))
@@ -148,10 +222,12 @@ pub fn config(name: &str, dark: bool, colors: &ThemeColors) -> ThemeConfig {
     let mut config: ThemeConfig = serde_json::from_value(json!({
         "name": name,
         "mode": if dark { "dark" } else { "light" },
+        "font.family": font(Part::Interface, &default_fonts.text),
         "font.size": 15,
+        "mono_font.family": font(Part::Code, &default_fonts.code),
         "mono_font.size": 12.5,
-        "radius": f32::from(RADIUS) as usize,
-        "radius.lg": f32::from(RADIUS_LARGE) as usize,
+        "radius": f32::from(palette.corners.controls).round() as usize,
+        "radius.lg": f32::from(palette.corners.large).round() as usize,
         "shadow": true,
         "colors": set,
         "highlight": {
@@ -178,16 +254,31 @@ pub fn config(name: &str, dark: bool, colors: &ThemeColors) -> ThemeConfig {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::theme::fonts::Fonts;
     use gpui_kit::component::Theme;
-    use posto_engine::theme::bundled;
+    use gpui_kit::px;
+    use posto_engine::theme::{bundled, Look};
+
+    /// Posto's own theme, with some changes.
+    fn palette(dark: bool, look: &str) -> Palette {
+        let colors = bundled()[0].colors(dark).unwrap();
+        let look: Look = serde_json::from_str(look).unwrap();
+        let look = look.sound(&colors);
+        Palette::new(colors, look, Fonts::new())
+    }
+
+    fn config(palette: &Palette) -> ThemeConfig {
+        let dark = palette.colors.get(Token::BackgroundPrimary) != Color::WHITE;
+        super::config("Test", dark, palette, &Defaults::default())
+    }
 
     /// The kit leaves out names it doesn't know without a word.
     #[test]
     fn the_kit_knows_every_name() {
-        let colors = bundled()[0].colors(true).unwrap();
-        let config = serde_json::to_value(config("Test", true, &colors)).unwrap();
+        let palette = palette(true, "{}");
+        let config = serde_json::to_value(config(&palette)).unwrap();
         for (key, token) in COLORS {
-            let color = colors.get(*token).to_string();
+            let color = palette.colors.get(*token).to_string();
             assert_eq!(config["colors"][key], json!(color), "{key}");
         }
         for (kind, _) in SYNTAX {
@@ -212,14 +303,41 @@ mod tests {
 
     #[test]
     fn components_get_the_colors() {
-        let colors = bundled()[0].colors(false).unwrap();
+        let palette = palette(false, "{}");
+        let colors = &palette.colors;
         let mut theme = Theme::default();
-        theme.apply_config(&config("Test", false, &colors).into());
+        theme.apply_config(&config(&palette).into());
         assert_eq!(theme.primary, hsla(colors.get(Token::InteractiveAccent)));
-        assert_eq!(theme.radius, RADIUS);
+        assert_eq!((theme.radius, theme.radius_lg), (px(6.), px(10.)));
         let style = theme.highlight_theme.style("keyword").unwrap();
         assert_eq!(style.color, Some(hsla(colors.get(Token::CodeKeyword))));
         let bold = theme.highlight_theme.style("emphasis.strong").unwrap();
         assert_eq!(bold.font_weight, Some(gpui_kit::FontWeight::BOLD));
+    }
+
+    #[test]
+    fn a_theme_changes_buttons_and_fields() {
+        let look = r##"{
+            "button": { "background": "#224466", "color": "#ffffff", "radius": 0 },
+            "main-button": { "background": "#aa0000" },
+            "input": { "bottom": { "width": 1, "color": "#ff8800" } },
+            "dialog": { "radius": 99 }
+        }"##;
+        let mut theme = Theme::default();
+        theme.apply_config(&config(&palette(false, look)).into());
+        let color = |hex| hsla(Color::parse(hex).unwrap());
+        assert_eq!(theme.button, color("#224466"));
+        assert_ne!(theme.button_hover, theme.button);
+        assert_eq!(theme.button_foreground, color("#ffffff"));
+        assert_eq!(theme.button_primary, color("#aa0000"));
+        assert_eq!(theme.input, color("#ff8800"));
+        assert_eq!((theme.radius, theme.radius_lg), (px(0.), px(20.)));
+        // What's main elsewhere stays the accent.
+        assert_ne!(theme.primary, theme.button_primary);
+
+        // Buttons are on the page unless they have a color of their own.
+        let look = r##"{ "button": { "color": "#ffffff" } }"##;
+        theme.apply_config(&config(&palette(false, look)).into());
+        assert_ne!(theme.button_foreground, color("#ffffff"));
     }
 }

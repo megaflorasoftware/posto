@@ -1,7 +1,7 @@
 //! Folders and files as cards, as many to a row as fit.
 
 use super::{path_strings, MediaDrag};
-use crate::theme::{ActiveColors as _, Token, RADIUS, RADIUS_SMALL};
+use crate::theme::{ActiveColors as _, Token};
 use crate::ui::Thumbnail;
 use gpui_kit::assets::IconName;
 use gpui_kit::component::{h_flex, v_flex, Icon, Sizable as _};
@@ -355,7 +355,7 @@ impl CardGrid {
             .items_center()
             .justify_center()
             .overflow_hidden()
-            .rounded(RADIUS)
+            .rounded(cx.radius())
             .border_1()
             .border_color(if card.selected { primary } else { border })
             .when(takes && !card.selected, |preview| {
@@ -439,7 +439,7 @@ impl CardGrid {
                     .focusable()
                     .tab_index(0)
                     .cursor_pointer()
-                    .rounded(RADIUS)
+                    .rounded(cx.radius())
                     .focus_visible(|card| card.bg(chosen))
                     .on_click(click)
             })
@@ -604,7 +604,7 @@ impl CardGrid {
                 .flex()
                 .items_center()
                 .justify_center()
-                .rounded(RADIUS_SMALL)
+                .rounded(cx.radius_small())
                 .bg(cx.color(color))
                 .text_color(cx.color_on(color))
                 .shadow_sm()

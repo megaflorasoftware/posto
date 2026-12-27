@@ -209,10 +209,10 @@ def main():
     app.picture("08-deployments")
     app.do('click "label:Themes"', pause=1.5)
     app.picture("08b-themes")
-    app.do('click "label:Import Theme…"', pause=6)
+    app.do('click "label:Install Theme…"', pause=6)
     app.do('type "minimal"', pause=2)
     app.picture("08c-search-themes")
-    app.do('click "label:Import: Minimal"')
+    app.do('click "label:Install: Minimal"')
     imported = []
     for _ in range(20):
         imported = list((root / "app").rglob("kepano.obsidian-minimal.json"))

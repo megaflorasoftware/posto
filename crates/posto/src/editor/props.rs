@@ -4,6 +4,7 @@
 use crate::form::{FieldForm, FormEvent, FormLayout, Hint, ImageRequest, MediaReference};
 use crate::site::SiteSession;
 use crate::theme::{ActiveColors as _, Token};
+use crate::ui::ThemedField as _;
 use gpui_kit::component::input::{InputEvent, Textarea, TextareaState};
 use gpui_kit::component::{v_flex, ActiveTheme as _};
 use gpui_kit::{prelude::*, *};
@@ -298,6 +299,7 @@ impl Render for ChipForm {
         let mono = cx.theme().mono_font_family.clone();
         let area = |area: &Entity<TextareaState>, label: String| {
             Textarea::new(area)
+                .themed(cx)
                 .aria_label(label)
                 .font_family(mono.clone())
         };

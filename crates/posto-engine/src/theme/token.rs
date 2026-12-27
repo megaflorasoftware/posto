@@ -35,6 +35,8 @@ pub(super) enum Role {
     OnAccent,
     /// Has to be read on [`Token::NavItemBackgroundActive`].
     OnActive,
+    /// Has to be told from [`Token::BackgroundModifierActiveHover`].
+    OnChosen,
     /// Lies between the page and text, and may well be transparent.
     Tint,
     /// Lies on or between other things, whatever those are.
@@ -147,7 +149,7 @@ tokens! {
     /// The same under the pointer.
     TextAccentHover = "text-accent-hover", Text, Same(TextAccent);
     /// A button that's turned on.
-    IconColorActive = "icon-color-active", Text, Same(TextAccent);
+    IconColorActive = "icon-color-active", OnChosen, Same(TextAccent);
     /// Something is as it should be.
     TextSuccess = "text-success", Text, Plain(0x08b94eff, 0x44cf6eff);
     /// Something needs a look.
@@ -268,6 +270,14 @@ impl<F: Fn(&str) -> Option<Color>> Resolver<F> {
                 let below = self.get(Token::NavItemBackgroundActive).over(self.page());
                 readable(color, below, self.page())
             }
+            Role::OnChosen => {
+                let chosen = self.get(Token::BackgroundModifierActiveHover);
+                let below = chosen.over(self.page());
+                match color.over(below).contrast(below) >= HARD_TO_READ {
+                    true => color,
+                    false => readable(color, below, self.page()),
+                }
+            }
             _ => color,
         }
     }
@@ -299,7 +309,7 @@ impl<F: Fn(&str) -> Option<Color>> Resolver<F> {
             Role::Outline | Role::Track => self.away_from_page().faded(0.2),
             Role::Surface => self.page(),
             Role::Tint => self.get(Token::InteractiveAccent).faded(0.2),
-            Role::Page | Role::OnAccent | Role::OnActive | Role::Line => color,
+            Role::Page | Role::OnAccent | Role::OnActive | Role::OnChosen | Role::Line => color,
         }
     }
 
@@ -330,7 +340,7 @@ impl<F: Fn(&str) -> Option<Color>> Resolver<F> {
             Role::Tint => readable(Token::TextNormal, COVERED),
             Role::Line => true,
             Role::Text if token == Token::TextNormal => stands_out(HARD_TO_READ),
-            Role::Text => stands_out(INVISIBLE),
+            Role::Text | Role::OnChosen => stands_out(INVISIBLE),
             Role::Outline | Role::Track => stands_out(LOST_OUTLINE),
             Role::OnAccent => color.alpha > 0,
             Role::OnActive => {
@@ -351,6 +361,19 @@ mod tests {
             let (_, value) = set.iter().find(|(name, _)| *name == key)?;
             Color::parse(value)
         })
+    }
+
+    #[test]
+    fn a_chosen_buttons_icon_is_seen() {
+        let colors = resolve(
+            false,
+            &[
+                ("background-modifier-active-hover", "#c04040"),
+                ("icon-color-active", "#c84848"),
+            ],
+        );
+        let below = colors.get(Token::BackgroundModifierActiveHover);
+        assert!(colors.get(Token::IconColorActive).contrast(below) >= UNREADABLE);
     }
 
     #[test]

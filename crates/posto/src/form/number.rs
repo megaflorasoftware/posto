@@ -2,7 +2,8 @@
 //! the arrow keys and the buttons step by one, within the field's `min` and
 //! `max`.
 
-use crate::theme::{ActiveColors as _, Token, RADIUS};
+use crate::theme::{ActiveColors as _, Token};
+use crate::ui::ThemedField as _;
 use gpui_kit::assets::IconName;
 use gpui_kit::base::NumberInput;
 use gpui_kit::component::input::{Input, InputState};
@@ -42,7 +43,7 @@ pub fn number_field(
         .flex_1()
         .input_h(Size::Medium)
         .overflow_hidden()
-        .rounded(RADIUS)
+        .rounded(cx.radius())
         .border_1()
         .border_color(if focused {
             cx.color(Token::BackgroundModifierBorderFocus)
@@ -50,6 +51,7 @@ pub fn number_field(
             cx.color(Token::BackgroundModifierBorderHover)
         })
         .bg(cx.theme().input_background())
+        .themed(cx)
         .when(disabled, |field| field.opacity(0.5))
         .child(
             NumberInput::new(input)

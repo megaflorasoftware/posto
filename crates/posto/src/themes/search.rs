@@ -3,7 +3,8 @@
 use super::import::fetch;
 use super::report;
 use crate::backend::{backend, run};
-use crate::theme::{self, ActiveColors as _, Token, RADIUS_SMALL};
+use crate::theme::{self, ActiveColors as _, Token};
+use crate::ui::ThemedField as _;
 use gpui_kit::assets::IconName;
 use gpui_kit::component::alert::Alert;
 use gpui_kit::component::button::Button;
@@ -20,7 +21,7 @@ use std::future::Future;
 use std::path::PathBuf;
 use std::time::{Duration, Instant};
 
-const TITLE: &str = "Import a theme";
+const TITLE: &str = "Install a theme";
 const PLACEHOLDER: &str = "Search themes, or paste a GitHub repository";
 const NOTHING_FOUND: &str = "No theme found";
 /// How long the list waits for how often each was downloaded.
@@ -56,7 +57,7 @@ struct ThemeSearch {
     found: Vec<usize>,
     /// A repository that was asked for and isn't in the list.
     unlisted: Option<CommunityTheme>,
-    /// The repository being imported.
+    /// The repository being installed.
     importing: Option<String>,
     error: Option<SharedString>,
     scroll: UniformListScrollHandle,
@@ -148,8 +149,8 @@ impl ThemeSearch {
             this.update_in(cx, |this, window, cx| {
                 this.importing = None;
                 match result {
-                    Ok(theme) => {
-                        let saved = theme::import(theme, cx);
+                    Ok((theme, fonts)) => {
+                        let saved = theme::import(theme, fonts, cx);
                         report(saved, window, cx);
                         // Another may have opened over it.
                         if let Some(id) = this.dialog {
@@ -157,7 +158,7 @@ impl ThemeSearch {
                         }
                     }
                     Err(error) => {
-                        let message = format!("Could not import {}. {error}", theme.name);
+                        let message = format!("Could not install {}. {error}", theme.name);
                         this.error = Some(message.into());
                     }
                 }
@@ -198,11 +199,10 @@ impl ThemeSearch {
             );
         let (label, included) = match here {
             Some(here) if !theme::is_imported(&here.id) => ("Included", true),
-            Some(_) => ("Import Again", false),
-            None => ("Import", false),
+            Some(_) => ("Install Again", false),
+            None => ("Install", false),
         };
-        let button = Button::new(("import", index))
-            .outline()
+        let button = Button::new(("install", index))
             .small()
             .flex_none()
             .label(label)
@@ -260,7 +260,6 @@ impl ThemeSearch {
                 .child(Alert::error("list-error", error.clone()))
                 .child(
                     Button::new("retry")
-                        .outline()
                         .label("Try Again")
                         .on_click(cx.listener(|this, _, _, cx| this.load(cx))),
                 )
@@ -291,8 +290,8 @@ impl Render for ThemeSearch {
         v_flex()
             .w_full()
             .gap_3()
-            .child(Input::new(&self.query).aria_label(PLACEHOLDER))
-            .children(error.map(|error| Alert::error("import-error", error)))
+            .child(Input::new(&self.query).themed(cx).aria_label(PLACEHOLDER))
+            .children(error.map(|error| Alert::error("install-error", error)))
             .child(div().w_full().h(LIST_HEIGHT).child(self.render_list(cx)))
     }
 }
@@ -345,7 +344,7 @@ impl RenderOnce for Picture {
             .w(px(104.))
             .h(px(64.))
             .overflow_hidden()
-            .rounded(RADIUS_SMALL)
+            .rounded(cx.radius_small())
             .border_1()
             .border_color(cx.color(Token::BackgroundModifierBorder))
             .bg(cx.color(Token::BackgroundPrimaryAlt))

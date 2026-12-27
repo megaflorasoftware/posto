@@ -23,10 +23,22 @@ const FORBIDDEN: &[(&str, &str)] = &[
         "text_size(rems(",
         "text_xs, text_sm, text_base, text_lg or text_2xl",
     ),
-    (".rounded(px(", "RADIUS_SMALL, RADIUS or RADIUS_LARGE"),
-    (".rounded_sm(", "RADIUS_SMALL, RADIUS or RADIUS_LARGE"),
-    (".rounded_md(", "RADIUS_SMALL, RADIUS or RADIUS_LARGE"),
-    (".rounded_lg(", "RADIUS_SMALL, RADIUS or RADIUS_LARGE"),
+    (
+        ".rounded(px(",
+        "cx.radius_small(), cx.radius(), cx.radius_row() or cx.radius_large()",
+    ),
+    (
+        ".rounded_sm(",
+        "cx.radius_small(), cx.radius(), cx.radius_row() or cx.radius_large()",
+    ),
+    (
+        ".rounded_md(",
+        "cx.radius_small(), cx.radius(), cx.radius_row() or cx.radius_large()",
+    ),
+    (
+        ".rounded_lg(",
+        "cx.radius_small(), cx.radius(), cx.radius_row() or cx.radius_large()",
+    ),
 ];
 
 /// All that's for the app to take from gpui-kit's theme. The rest are colors

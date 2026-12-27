@@ -1,7 +1,7 @@
 //! Fields that repeat: rows to add, remove and drag into order.
 
 use super::fields::FieldForm;
-use crate::theme::{ActiveColors as _, Token, RADIUS, RADIUS_SMALL};
+use crate::theme::{ActiveColors as _, Token};
 use crate::ui::Thumbnail;
 use gpui_kit::assets::IconName;
 use gpui_kit::component::button::{Button, ButtonVariants as _};
@@ -28,7 +28,7 @@ impl Render for DraggedRow {
             .px_2()
             .py_1()
             .max_w(px(260.))
-            .rounded(RADIUS)
+            .rounded(cx.radius())
             .border_1()
             .border_color(cx.color(Token::InteractiveAccent))
             .bg(cx.color(Token::ModalBackground))
@@ -61,7 +61,6 @@ impl FieldForm {
             .child(
                 h_flex().child(
                     Button::new(SharedString::from(format!("add-{id}")))
-                        .outline()
                         .small()
                         .label("Add item")
                         .disabled(!list.can_add)
@@ -94,7 +93,7 @@ impl FieldForm {
                             .size(px(32.))
                             .flex_none()
                             .overflow_hidden()
-                            .rounded(RADIUS_SMALL)
+                            .rounded(cx.radius_small())
                             .bg(cx.color(Token::BackgroundPrimaryAlt))
                             .child(Thumbnail::new(item.thumbnail.clone(), 96)),
                     )
@@ -176,7 +175,7 @@ impl FieldForm {
             .py(if summarized { px(4.) } else { px(7.) })
             .border_1()
             .border_color(cx.color(Token::BackgroundModifierBorder))
-            .rounded(RADIUS)
+            .rounded(cx.radius())
             .can_drop({
                 let same_list = same_list.clone();
                 move |row, _, _| row.downcast_ref().is_some_and(&same_list)

@@ -1,5 +1,6 @@
 //! Turns an Obsidian theme on GitHub into one of Posto's.
 
+use super::packed::unpack;
 use posto_backend::{block_on, themes};
 use posto_engine::theme::community::{license_urls, manifest_url, stylesheet_urls, CommunityTheme};
 use posto_engine::theme::reader::{read_theme, sides, Sides};
@@ -7,9 +8,10 @@ use posto_engine::theme::ThemeFile;
 
 const NO_THEME: &str = "There's no Obsidian theme in this repository.";
 
-/// Gets the theme and works out its colors. `listed` tells whether it's from
-/// Obsidian's list, which knows what the theme is made for. This blocks.
-pub fn fetch(theme: &CommunityTheme, listed: bool) -> Result<ThemeFile, String> {
+/// Gets the theme and works out what it looks like, and the fonts that come with
+/// it. `listed` tells whether it's from Obsidian's list, which knows what the theme
+/// is made for. This blocks.
+pub fn fetch(theme: &CommunityTheme, listed: bool) -> Result<(ThemeFile, Vec<Vec<u8>>), String> {
     // Without it another version might be taken, so it has to be known.
     let manifest = match manifest_url(&theme.repo) {
         Some(url) => block_on(themes::download(url))?,
@@ -24,12 +26,11 @@ pub fn fetch(theme: &CommunityTheme, listed: bool) -> Result<ThemeFile, String> 
         },
         false => sides(&css).ok_or(NO_THEME)?,
     };
-    let read = read_theme(&css, made_for, &theme.repo, &theme.name, &theme.author);
-    Ok(ThemeFile {
-        // It's asked for again when someone wants to see it.
-        license: fetch_license(&theme.repo).ok(),
-        ..read
-    })
+    let mut read = read_theme(&css, made_for, &theme.repo, &theme.name, &theme.author);
+    let fonts = unpack(&css, &mut read);
+    // It's asked for again when someone wants to see it.
+    read.license = fetch_license(&theme.repo).ok();
+    Ok((read, fonts))
 }
 
 /// Gets the license in a repository, or nothing if there is none for sure. This

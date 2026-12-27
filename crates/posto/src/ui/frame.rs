@@ -1,6 +1,6 @@
 //! The frame each of the window's main panes has: a border and a toolbar.
 
-use crate::theme::{ActiveColors as _, Token, RADIUS_LARGE};
+use crate::theme::{ActiveColors as _, Token};
 use gpui_kit::component::{h_flex, v_flex};
 use gpui_kit::{prelude::*, *};
 
@@ -21,8 +21,8 @@ pub fn pane_frame(
     v_flex()
         .relative()
         .size_full()
-        .rounded_t(RADIUS_LARGE)
-        .when(round_bottom, |frame| frame.rounded_b(RADIUS_LARGE))
+        .rounded_t(cx.radius_large())
+        .when(round_bottom, |frame| frame.rounded_b(cx.radius_large()))
         .border_1()
         .border_color(border)
         .bg(cx.color(Token::BackgroundPrimary))
@@ -35,13 +35,15 @@ pub fn pane_frame(
                 .overflow_hidden()
                 .child(content),
         )
-        .when(round_bottom, |frame| frame.child(corners(backdrop, border)))
+        .when(round_bottom, |frame| {
+            frame.child(corners(backdrop, border, cx.radius_large()))
+        })
 }
 
 /// The content is a rectangle whatever it's in, so the corners go over it.
-fn corners(backdrop: Hsla, border: Hsla) -> impl IntoElement {
+fn corners(backdrop: Hsla, border: Hsla, radius: Pixels) -> impl IntoElement {
     // As wide as the corners are round, so nothing of them is left uncovered.
-    let around = RADIUS_LARGE;
+    let around = radius;
     div()
         .absolute()
         // Over the frame's border as well.
@@ -51,7 +53,7 @@ fn corners(backdrop: Hsla, border: Hsla) -> impl IntoElement {
             div()
                 .absolute()
                 .inset(-around)
-                .rounded(RADIUS_LARGE + around)
+                .rounded(radius + around)
                 .border(around)
                 .border_color(backdrop),
         )
@@ -59,10 +61,15 @@ fn corners(backdrop: Hsla, border: Hsla) -> impl IntoElement {
             div()
                 .absolute()
                 .inset_0()
-                .rounded(RADIUS_LARGE)
+                .rounded(radius)
                 .border_1()
                 .border_color(border),
         )
+}
+
+/// Of what's inside a border around it, which is a pixel wide.
+pub fn inner_radius(cx: &App) -> Pixels {
+    (cx.radius_large() - px(1.)).max(px(0.))
 }
 
 /// A frame's toolbar, with `middle` centered between what's at the two ends.
@@ -80,7 +87,7 @@ pub fn pane_toolbar(
         .w_full()
         .px_2()
         .gap_2()
-        .rounded_t(RADIUS_LARGE - px(1.))
+        .rounded_t(inner_radius(cx))
         .border_b_1()
         .border_color(cx.color(Token::BackgroundModifierBorder))
         .bg(cx.color(Token::BackgroundPrimaryAlt))

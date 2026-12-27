@@ -3,7 +3,7 @@
 use super::body::{BodyEditor, BodyEvent};
 use super::column;
 use crate::theme::{ActiveColors as _, Token};
-use crate::ui::icon_toggle;
+use crate::ui::{icon_toggle, ThemedField as _};
 use gpui_kit::assets::IconName;
 use gpui_kit::component::button::{Button, ButtonVariants as _};
 use gpui_kit::component::input::Input;
@@ -182,12 +182,12 @@ impl BodyEditor {
                 }
             })
             .trigger(icon_toggle("link", IconName::Link, "Link", active.link, cx))
-            .content(move |_, _, _| {
+            .content(move |_, _, cx| {
                 let editor = editor.clone();
                 h_flex()
                     .gap_2()
                     .w(px(320.))
-                    .child(Input::new(&input).aria_label("Link address"))
+                    .child(Input::new(&input).themed(cx).aria_label("Link address"))
                     .child(Button::new("save-link").primary().label("Save").on_click(
                         move |_, window, cx| {
                             editor

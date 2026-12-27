@@ -7,8 +7,8 @@ use super::tabs::tabs;
 use super::{choose_files, media_changed, path_strings, problem, MediaContext};
 use crate::backend::run;
 use crate::form::{FieldForm, FormEvent};
-use crate::theme::{ActiveColors as _, Token, RADIUS};
-use crate::ui::notify_error;
+use crate::theme::{ActiveColors as _, Token};
+use crate::ui::{notify_error, ThemedField as _};
 use gpui_kit::assets::IconName;
 use gpui_kit::component::alert::Alert;
 use gpui_kit::component::button::{Button, ButtonVariants as _};
@@ -639,7 +639,7 @@ impl ImportDialog {
             .h(px(220.))
             .justify_center()
             .gap_8()
-            .rounded(RADIUS)
+            .rounded(cx.radius())
             .border_2()
             .border_dashed()
             .border_color(cx.color(Token::BackgroundModifierBorder))
@@ -778,7 +778,7 @@ impl ImportDialog {
             "" => "Importing at the library root".to_string(),
             folder => format!("Importing into {folder}"),
         };
-        let filename = Input::new(&self.filename).suffix(
+        let filename = Input::new(&self.filename).themed(cx).suffix(
             div()
                 .text_xs()
                 .text_color(muted)
@@ -796,7 +796,6 @@ impl ImportDialog {
                     let extension = *extension;
                     let name = extension_name(extension);
                     Button::new(name)
-                        .outline()
                         .small()
                         .label(name)
                         .selected(chosen == Some(extension))

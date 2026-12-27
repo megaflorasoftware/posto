@@ -84,7 +84,6 @@ impl DeploymentPanel {
             )
             .children(live.map(|url| {
                 Button::new("open-site")
-                    .outline()
                     .icon(IconName::Globe)
                     .label("Open Site")
                     .on_click(move |_, _, cx| cx.open_url(&url))
@@ -123,7 +122,6 @@ impl Render for DeploymentPanel {
             )
             .when(signed_in, |panel| {
                 let view_actions = Button::new("view-actions")
-                    .outline()
                     .flex_none()
                     .w_full()
                     .label("View on GitHub Actions")

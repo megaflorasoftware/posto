@@ -3,7 +3,8 @@
 
 use super::{labeled, save_error, OnSaved};
 use crate::backend::run;
-use crate::theme::{ActiveColors as _, Token, RADIUS, RADIUS_SMALL};
+use crate::theme::{ActiveColors as _, Token};
+use crate::ui::ThemedField as _;
 use gpui_kit::assets::IconName;
 use gpui_kit::component::button::{Button, ButtonVariants as _};
 use gpui_kit::component::input::{Input, InputEvent, InputState};
@@ -276,7 +277,7 @@ impl CollectionSettingsDialog {
                 .pl_2()
                 .pr_0p5()
                 .h(px(22.))
-                .rounded(RADIUS)
+                .rounded(cx.radius())
                 .bg(cx.color(Token::InteractiveNormal))
                 .text_xs()
                 .child(name.clone())
@@ -287,7 +288,7 @@ impl CollectionSettingsDialog {
                         .aria_label(remove.clone())
                         .size(px(16.))
                         .justify_center()
-                        .rounded(RADIUS_SMALL)
+                        .rounded(cx.radius_small())
                         .text_color(cx.color(Token::TextMuted))
                         .hover(|style| style.text_color(cx.color(Token::TextNormal)))
                         .child(Icon::new(IconName::X).size(px(11.)))
@@ -304,6 +305,7 @@ impl CollectionSettingsDialog {
             })
             .child(
                 Select::new(&self.pin)
+                    .themed(cx)
                     .accessibility_label("Pin a file")
                     .placeholder("Pin a file")
                     .empty(|_, cx| {
@@ -329,19 +331,24 @@ impl Render for CollectionSettingsDialog {
             .child(labeled(
                 "Display name",
                 Some("Shown as the collection's heading"),
-                Input::new(&self.display_name).aria_label("Display name"),
+                Input::new(&self.display_name)
+                    .themed(cx)
+                    .aria_label("Display name"),
                 cx,
             ))
             .child(labeled(
                 "Entry label",
                 Some("Template over frontmatter for each entry's label"),
-                Input::new(&self.entry_name).aria_label("Entry label"),
+                Input::new(&self.entry_name)
+                    .themed(cx)
+                    .aria_label("Entry label"),
                 cx,
             ))
             .child(labeled(
                 "Sort entries by",
                 None,
                 Select::new(&self.sort_by)
+                    .themed(cx)
                     .accessibility_label("Sort entries by")
                     .cleanable(true),
                 cx,
@@ -350,7 +357,9 @@ impl Render for CollectionSettingsDialog {
                 form.child(labeled(
                     "Direction",
                     None,
-                    Select::new(&self.direction).accessibility_label("Direction"),
+                    Select::new(&self.direction)
+                        .themed(cx)
+                        .accessibility_label("Direction"),
                     cx,
                 ))
             })

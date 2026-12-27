@@ -4,6 +4,7 @@
 //! writes in the document's own spelling.
 
 use crate::theme::{ActiveColors as _, Token};
+use crate::ui::ThemedField as _;
 use gpui_kit::assets::IconName;
 use gpui_kit::component::button::{Button, ButtonVariants as _};
 use gpui_kit::component::calendar::{Calendar, CalendarEvent, CalendarState, Date};
@@ -260,6 +261,7 @@ impl Render for DateField {
                     }))
             });
         Input::new(&self.input)
+            .themed(cx)
             .aria_label(self.label.clone())
             .disabled(disabled)
             .suffix(h_flex().gap_0p5().children(clear).child(picker))

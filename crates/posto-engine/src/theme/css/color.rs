@@ -35,8 +35,16 @@ struct Value {
     alpha: Option<f64>,
 }
 
-pub fn read(pieces: &[Piece], dark: bool) -> Option<Color> {
-    read_value(pieces, dark, 0).map(to_color)
+/// What a color can depend on.
+#[derive(Clone, Copy, Debug)]
+pub struct Around {
+    pub dark: bool,
+    /// The color of the text it's for, where that's known.
+    pub current: Option<Color>,
+}
+
+pub fn read(pieces: &[Piece], around: Around) -> Option<Color> {
+    read_value(pieces, around, 0).map(to_color)
 }
 
 fn to_color(value: Value) -> Color {
@@ -51,7 +59,7 @@ fn to_color(value: Value) -> Color {
     }
 }
 
-fn read_value(pieces: &[Piece], dark: bool, depth: usize) -> Option<Value> {
+fn read_value(pieces: &[Piece], around: Around, depth: usize) -> Option<Value> {
     if depth > DEEPEST {
         return None;
     }
@@ -59,25 +67,27 @@ fn read_value(pieces: &[Piece], dark: bool, depth: usize) -> Option<Value> {
         [Piece::Hash(hex)] => Color::parse(&format!("#{hex}")).map(solid),
         [Piece::Ident(name)] => {
             let name = name.to_ascii_lowercase();
-            if name == "transparent" {
-                return Some(solid(Color::rgba(0)));
+            match name.as_str() {
+                "transparent" => return Some(solid(Color::rgba(0))),
+                "currentcolor" => return around.current.map(solid),
+                _ => {}
             }
             named(&name).map(|hex| solid(Color::rgba(hex << 8 | 0xff)))
         }
         pieces @ [Piece::Function(name), ..] if end_of(pieces, 0) == pieces.len() => {
             let content = inside(pieces, 0);
             match name.to_ascii_lowercase().as_str() {
-                "rgb" | "rgba" => read_parts(Space::Srgb, content, dark, depth),
-                "hsl" | "hsla" => read_parts(Space::Hsl, content, dark, depth),
-                "hwb" => read_parts(Space::Hwb, content, dark, depth),
-                "lab" => read_parts(Space::Lab, content, dark, depth),
-                "lch" => read_parts(Space::Lch, content, dark, depth),
-                "oklab" => read_parts(Space::Oklab, content, dark, depth),
-                "oklch" => read_parts(Space::Oklch, content, dark, depth),
-                "color" => read_in_space(content, dark, depth),
-                "color-mix" => mix(content, dark, depth),
+                "rgb" | "rgba" => read_parts(Space::Srgb, content, around, depth),
+                "hsl" | "hsla" => read_parts(Space::Hsl, content, around, depth),
+                "hwb" => read_parts(Space::Hwb, content, around, depth),
+                "lab" => read_parts(Space::Lab, content, around, depth),
+                "lch" => read_parts(Space::Lch, content, around, depth),
+                "oklab" => read_parts(Space::Oklab, content, around, depth),
+                "oklch" => read_parts(Space::Oklch, content, around, depth),
+                "color" => read_in_space(content, around, depth),
+                "color-mix" => mix(content, around, depth),
                 "contrast-color" => {
-                    let below = to_color(read_value(content, dark, depth + 1)?);
+                    let below = to_color(read_value(content, around, depth + 1)?);
                     let below = below.over(Color::WHITE);
                     Some(solid(
                         match Color::WHITE.contrast(below) >= Color::BLACK.contrast(below) {
@@ -89,9 +99,9 @@ fn read_value(pieces: &[Piece], dark: bool, depth: usize) -> Option<Value> {
                 "light-dark" => match parts(content, ',')[..] {
                     [light, other] => {
                         // Both have to be colors.
-                        let light = read_value(light, dark, depth + 1)?;
-                        let other = read_value(other, dark, depth + 1)?;
-                        Some(if dark { other } else { light })
+                        let light = read_value(light, around, depth + 1)?;
+                        let other = read_value(other, around, depth + 1)?;
+                        Some(if around.dark { other } else { light })
                     }
                     _ => None,
                 },
@@ -112,8 +122,8 @@ fn solid(color: Color) -> Value {
 }
 
 /// Reads what's in `rgb()`, `hsl()` and so on.
-fn read_parts(space: Space, content: &[Piece], dark: bool, depth: usize) -> Option<Value> {
-    let (origin, content) = read_origin(content, dark, depth)?;
+fn read_parts(space: Space, content: &[Piece], around: Around, depth: usize) -> Option<Value> {
+    let (origin, content) = read_origin(content, around, depth)?;
     let by_commas = parts(content, ',');
     if by_commas.len() > 1 {
         let old = matches!(space, Space::Srgb | Space::Hsl) && origin.is_none();
@@ -124,12 +134,16 @@ fn read_parts(space: Space, content: &[Piece], dark: bool, depth: usize) -> Opti
 }
 
 /// Reads `from` and the color after it, if it starts with that.
-fn read_origin(content: &[Piece], dark: bool, depth: usize) -> Option<(Option<Value>, &[Piece])> {
+fn read_origin(
+    content: &[Piece],
+    around: Around,
+    depth: usize,
+) -> Option<(Option<Value>, &[Piece])> {
     match content {
         [Piece::Ident(from), rest @ ..] if from.eq_ignore_ascii_case("from") => {
             let rest = trim(rest);
             let end = end_of(rest, 0).min(rest.len());
-            let origin = read_value(&rest[..end], dark, depth + 1)?;
+            let origin = read_value(&rest[..end], around, depth + 1)?;
             Some((Some(origin), trim(&rest[end..])))
         }
         _ => Some((None, content)),
@@ -137,8 +151,8 @@ fn read_origin(content: &[Piece], dark: bool, depth: usize) -> Option<(Option<Va
 }
 
 /// `color(display-p3 1 0 0)`
-fn read_in_space(content: &[Piece], dark: bool, depth: usize) -> Option<Value> {
-    let (origin, content) = read_origin(content, dark, depth)?;
+fn read_in_space(content: &[Piece], around: Around, depth: usize) -> Option<Value> {
+    let (origin, content) = read_origin(content, around, depth)?;
     let [Piece::Ident(name), rest @ ..] = content else {
         return None;
     };
@@ -250,7 +264,7 @@ fn read_alpha((number, kind): Number) -> Option<f64> {
     match kind {
         Kind::Plain => Some(number.clamp(0., 1.)),
         Kind::Percent => Some((number / 100.).clamp(0., 1.)),
-        Kind::Angle => None,
+        Kind::Angle | Kind::Length => None,
     }
 }
 
@@ -299,7 +313,7 @@ fn scaled(space: Space, index: usize, (number, kind): Number, in_color: bool) ->
     let number = match kind {
         Kind::Percent => number / 100. * whole,
         Kind::Plain => number / unit,
-        Kind::Angle => return None,
+        Kind::Angle | Kind::Length => return None,
     };
     Some(match (space, index) {
         (Space::Srgb, _) if !in_color => number.clamp(0., 1.),
@@ -313,7 +327,7 @@ fn scaled(space: Space, index: usize, (number, kind): Number, in_color: bool) ->
 }
 
 /// `color-mix(in oklch, red 20%, blue)`
-fn mix(content: &[Piece], dark: bool, depth: usize) -> Option<Value> {
+fn mix(content: &[Piece], around: Around, depth: usize) -> Option<Value> {
     let all = parts(content, ',');
     let (how, colors) = match &all[..] {
         [[Piece::Ident(word), how @ ..], colors @ ..] if word.eq_ignore_ascii_case("in") => {
@@ -345,8 +359,8 @@ fn mix(content: &[Piece], dark: bool, depth: usize) -> Option<Value> {
         Some("xyz-d50") => Space::XyzD50,
         Some(_) => return None,
     };
-    let (one, first) = read_share(one, dark, depth)?;
-    let (two, second) = read_share(two, dark, depth)?;
+    let (one, first) = read_share(one, around, depth)?;
+    let (two, second) = read_share(two, around, depth)?;
     let (first, second) = match (first, second) {
         (None, None) => (50., 50.),
         (Some(first), None) => (first, 100. - first),
@@ -370,12 +384,12 @@ fn mix(content: &[Piece], dark: bool, depth: usize) -> Option<Value> {
 }
 
 /// A color with how much of it to take, which may be on either side.
-fn read_share(pieces: &[Piece], dark: bool, depth: usize) -> Option<(Value, Option<f64>)> {
+fn read_share(pieces: &[Piece], around: Around, depth: usize) -> Option<(Value, Option<f64>)> {
     let share = |pieces: &[Piece]| match number::read(pieces, &[]) {
         Some((share, Kind::Percent)) if (0. ..=100.).contains(&share) => Some(share),
         _ => None,
     };
-    if let Some(color) = read_value(pieces, dark, depth + 1) {
+    if let Some(color) = read_value(pieces, around, depth + 1) {
         return Some((color, None));
     }
     let mut ends = Vec::new();
@@ -386,10 +400,13 @@ fn read_share(pieces: &[Piece], dark: bool, depth: usize) -> Option<(Value, Opti
     }
     let first = *ends.first()?;
     if let Some(share) = share(&pieces[..first]) {
-        return Some((read_value(&pieces[first..], dark, depth + 1)?, Some(share)));
+        return Some((
+            read_value(&pieces[first..], around, depth + 1)?,
+            Some(share),
+        ));
     }
     let last = ends.len().checked_sub(2).map(|index| ends[index])?;
-    let color = read_value(&pieces[..last], dark, depth + 1)?;
+    let color = read_value(&pieces[..last], around, depth + 1)?;
     Some((color, Some(share(&pieces[last..])?)))
 }
 

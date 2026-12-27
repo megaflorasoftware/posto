@@ -1,15 +1,16 @@
 //! Turning the document tree into elements.
 
 use super::drop::NodeBoxes;
+use super::look::{self, TextStyle};
 use super::node_ids::{NodeId, NodeIds};
 use super::nodes::NodeHost;
 use super::spelling::Misspellings;
-use super::text_block::{Decorations, InlineContent, TextBlock, TextBoxes, TextMetrics};
+use super::text_block::{Decorations, InlineContent, TextBlock, TextBoxes};
 use super::view::RichText;
-use crate::theme::{ActiveColors as _, Token, RADIUS};
+use crate::theme::{hsla, ActiveColors as _, Part, Token};
 use gpui_kit::assets::IconName;
 use gpui_kit::component::checkbox::Checkbox;
-use gpui_kit::component::{h_flex, v_flex, ActiveTheme as _, Icon, Sizable as _};
+use gpui_kit::component::{h_flex, v_flex, Icon, Sizable as _};
 use gpui_kit::{prelude::*, *};
 use posto_richtext::model::{MarkKind, Node, NodeKind};
 use posto_richtext::state::{gap_valid, Selection};
@@ -19,12 +20,6 @@ use std::ops::Range;
 use std::rc::Rc;
 use std::sync::Arc;
 
-const BODY: TextMetrics = TextMetrics {
-    font_size: px(15.),
-    line_height: px(24.),
-};
-/// Space between top-level blocks.
-const BLOCK_GAP: Pixels = px(14.);
 const LIST_INDENT: Pixels = px(26.);
 
 /// What a frame draws besides the document itself.
@@ -53,23 +48,16 @@ pub struct Frame<'a> {
     pub blur: Pixels,
 }
 
-#[derive(Clone)]
-pub(super) struct TextStyle {
-    metrics: TextMetrics,
-    font: Font,
-    color: Hsla,
-}
-
 pub fn render_document(frame: &Frame, window: &mut Window, cx: &mut App) -> Div {
     let doc = frame.doc;
-    let style = TextStyle {
-        metrics: BODY,
-        font: font(cx.theme().font_family.clone()),
-        color: cx.color(Token::TextNormal),
-    };
+    let style = look::body(cx);
     let empty = matches!(&doc.content[..], [only] if only.kind == NodeKind::Paragraph && only.content.is_empty());
     let placeholder = empty.then_some("Start writing…");
-    frame.blocks(doc, 0, &style, BLOCK_GAP, placeholder, window, cx)
+    let gap = look::block_gap(cx);
+    let page = frame.blocks(doc, 0, &style, gap, placeholder, window, cx);
+    page.when_some(look::page_width(cx), |page, width| {
+        page.max_w(width).mx_auto()
+    })
 }
 
 impl Frame<'_> {
@@ -97,7 +85,7 @@ impl Frame<'_> {
         for (index, node) in parent.content.iter().enumerate() {
             let height = match node.kind {
                 _ if index == 0 => px(0.),
-                NodeKind::Heading => gap + px(8.),
+                NodeKind::Heading => look::heading_gap(node, gap, cx),
                 _ => gap,
             };
             let valid = self.takes_gap(position);
@@ -129,39 +117,20 @@ impl Frame<'_> {
         let start = position + 1;
         match node.kind {
             NodeKind::Heading => {
-                let mut style = style.clone();
-                let (metrics, color) = heading_style(node);
-                style.metrics = metrics;
-                style.color = cx.color(color);
-                style.font.weight = FontWeight::BOLD;
-                self.text(node, start, &style, None, window, cx)
-                    .into_any_element()
+                let style = look::heading(node, style, cx);
+                let text = self.text(node, start, &style, None, window, cx);
+                look::heading_frame(node, text, cx).into_any_element()
             }
             NodeKind::CodeBlock => {
-                let mut style = style.clone();
-                style.metrics = TextMetrics {
-                    font_size: px(13.),
-                    line_height: px(20.),
-                };
-                style.font = font(cx.theme().mono_font_family.clone());
-                style.color = cx.color(Token::CodeNormal);
+                let style = look::code_block(style, cx);
                 let text = self.text(node, start, &style, None, window, cx);
-                div()
-                    .w_full()
-                    .px_3()
-                    .py_2()
-                    .rounded(RADIUS)
-                    .bg(cx.color(Token::CodeBackground))
-                    .child(text)
-                    .into_any_element()
+                look::code_block_frame(cx).child(text).into_any_element()
             }
-            NodeKind::Blockquote => div()
-                .w_full()
-                .pl_4()
-                .border_l(px(3.))
-                .border_color(cx.color(Token::BackgroundModifierBorder))
-                .child(self.blocks(node, start, style, BLOCK_GAP, None, window, cx))
-                .into_any_element(),
+            NodeKind::Blockquote => {
+                let (style, gap) = (look::quote(style, cx), look::block_gap(cx));
+                let content = self.blocks(node, start, &style, gap, None, window, cx);
+                look::quote_frame(cx).child(content).into_any_element()
+            }
             NodeKind::BulletList | NodeKind::OrderedList => {
                 self.list(node, start, style, window, cx).into_any_element()
             }
@@ -170,7 +139,7 @@ impl Frame<'_> {
                 .into_any_element(),
             // A container without its own look, or a block this editor can't show.
             _ if !node.content.is_empty() => self
-                .blocks(node, start, style, BLOCK_GAP, None, window, cx)
+                .blocks(node, start, style, look::block_gap(cx), None, window, cx)
                 .into_any_element(),
             _ => unknown_block(node, cx).into_any_element(),
         }
@@ -185,7 +154,7 @@ impl Frame<'_> {
         window: &mut Window,
         cx: &mut App,
     ) -> Div {
-        self.blocks(slot, start, style, BLOCK_GAP, None, window, cx)
+        self.blocks(slot, start, style, look::block_gap(cx), None, window, cx)
     }
 
     fn list(
@@ -216,11 +185,20 @@ impl Frame<'_> {
                 NodeKind::OrderedList => format!("{number}."),
                 _ => "•".to_string(),
             };
-            let marker = match item.attrs.get("checked").and_then(Value::as_bool) {
+            let checked = item.attrs.get("checked").and_then(Value::as_bool);
+            let done = cx
+                .look(Part::DoneTask)
+                .color
+                .filter(|_| checked == Some(true));
+            let item_style = TextStyle {
+                color: done.map_or(style.color, hsla),
+                ..style.clone()
+            };
+            let marker = match checked {
                 Some(checked) => h_flex()
                     .h(style.metrics.line_height)
                     .justify_end()
-                    .child(self.checkbox(checked, position))
+                    .child(self.checkbox(checked, position, cx))
                     .into_any_element(),
                 None => marker.into_any_element(),
             };
@@ -236,13 +214,14 @@ impl Frame<'_> {
                             .text_right()
                             .text_size(style.metrics.font_size)
                             .line_height(style.metrics.line_height)
-                            .text_color(cx.color(Token::TextMuted))
+                            .font_family(style.font.family.clone())
+                            .text_color(look::marker_color(cx))
                             .child(marker),
                     )
                     .child(div().flex_1().min_w_0().child(self.blocks(
                         item,
                         position + 1,
-                        style,
+                        &item_style,
                         px(4.),
                         None,
                         window,
@@ -255,17 +234,53 @@ impl Frame<'_> {
     }
 
     /// A task's checkbox, in place of its bullet or number.
-    fn checkbox(&self, checked: bool, position: usize) -> Checkbox {
+    fn checkbox(&self, checked: bool, position: usize, cx: &App) -> AnyElement {
         let editor = self.editor.clone();
-        Checkbox::new(("task", position))
-            .checked(checked)
-            .tab_stop(false)
+        let check = move |checked: bool, cx: &mut App| {
+            editor
+                .update(cx, |editor, cx| editor.check_task(position, checked, cx))
+                .ok();
+        };
+        let look = cx.look(Part::Checkbox);
+        if look.radius.is_none() && look.background.is_none() {
+            return Checkbox::new(("task", position))
+                .checked(checked)
+                .tab_stop(false)
+                .aria_label("Done")
+                .on_click(move |checked, _, cx| check(*checked, cx))
+                .into_any_element();
+        }
+        // The kit's own takes neither of these from a theme.
+        let accent = cx.color(Token::InteractiveAccent);
+        let filled = look.background.map_or(accent, hsla);
+        div()
+            .id(("task", position))
+            .role(Role::CheckBox)
             .aria_label("Done")
-            .on_click(move |checked, _, cx| {
-                editor
-                    .update(cx, |editor, cx| editor.check_task(position, *checked, cx))
-                    .ok();
+            .aria_toggled(checked.into())
+            .size(px(16.))
+            .flex_none()
+            .flex()
+            .items_center()
+            .justify_center()
+            .rounded(
+                look.radius
+                    .map_or(cx.radius_small(), |radius| px(radius.min(8.))),
+            )
+            .border_1()
+            .border_color(cx.color(Token::TextFaint))
+            .when(checked, |mark| {
+                mark.bg(filled)
+                    .border_color(filled)
+                    .text_color(cx.color(Token::TextOnAccent))
+                    .child(Icon::new(IconName::Check).with_size(px(12.)))
             })
+            .on_mouse_down(MouseButton::Left, |_, window, cx| {
+                window.prevent_default();
+                cx.stop_propagation();
+            })
+            .on_click(move |_, _, cx| check(!checked, cx))
+            .into_any_element()
     }
 
     fn text(
@@ -277,12 +292,15 @@ impl Frame<'_> {
         window: &mut Window,
         cx: &mut App,
     ) -> TextBlock {
-        let (link, muted) = (cx.color(Token::LinkColor), cx.color(Token::TextMuted));
+        let muted = cx.color(Token::TextMuted);
+        let (code_color, code_radius, code_line) = look::code_pill(cx);
         let end = start + node.content_size();
         let mut decorations = Decorations {
             selection_color: cx.color(Token::TextSelection),
             caret_color: cx.color(Token::CaretColor),
-            code_color: cx.color(Token::CodeBackground),
+            code_color,
+            code_radius,
+            code_line,
             ..Decorations::default()
         };
         if self.selection.is_gap() || self.selection.is_node() {
@@ -318,7 +336,6 @@ impl Frame<'_> {
             .map(|range| range.start - start..range.end - start)
             .collect();
         decorations.misspelled_color = cx.color(Token::TextError);
-        let mono = font(cx.theme().mono_font_family.clone());
         let run = |font: Font, color: Hsla, len: usize| TextRun {
             len,
             font,
@@ -337,37 +354,34 @@ impl Frame<'_> {
         for child in &node.content {
             let size = child.node_size();
             if let Some(text) = &child.text {
-                let mut run = run(style.font.clone(), style.color, text.len());
-                let mut font_size = style.metrics.font_size;
-                for mark in &child.marks {
-                    match mark.kind {
-                        MarkKind::Bold => run.font.weight = FontWeight::BOLD,
-                        MarkKind::Italic => run.font.style = FontStyle::Italic,
-                        MarkKind::Strike => {
-                            run.strikethrough = Some(StrikethroughStyle {
-                                thickness: px(1.),
-                                color: None,
-                            })
-                        }
-                        MarkKind::Code => {
-                            run.font.family = mono.family.clone();
-                            // Monospaced letters look larger than the text around them.
-                            font_size = style.metrics.font_size * 0.9;
-                            let from = position - start;
-                            match decorations.code.last_mut() {
-                                // One pill, even when only part of the code is also bold.
-                                Some(last) if last.end == from => last.end = from + size,
-                                _ => decorations.code.push(from..from + size),
-                            }
-                        }
-                        MarkKind::Link => {
-                            run.color = link;
-                            run.underline = Some(UnderlineStyle {
-                                thickness: px(1.),
-                                color: Some(link.opacity(0.4)),
-                                wavy: false,
-                            });
-                        }
+                let has = |kind| child.marks.iter().any(|mark| mark.kind == kind);
+                let marks = look::Marked {
+                    bold: has(MarkKind::Bold),
+                    italic: has(MarkKind::Italic),
+                    code: has(MarkKind::Code),
+                    link: has(MarkKind::Link),
+                };
+                let (font, color, font_size) = look::marked(&marks, style, cx);
+                let mut run = run(font, color, text.len());
+                if has(MarkKind::Strike) {
+                    run.strikethrough = Some(StrikethroughStyle {
+                        thickness: px(1.),
+                        color: None,
+                    });
+                }
+                if marks.link && look::underlines_links(cx) {
+                    run.underline = Some(UnderlineStyle {
+                        thickness: px(1.),
+                        color: Some(color.opacity(0.4)),
+                        wavy: false,
+                    });
+                }
+                if marks.code {
+                    let from = position - start;
+                    match decorations.code.last_mut() {
+                        // One pill, even when only part of the code is also bold.
+                        Some(last) if last.end == from => last.end = from + size,
+                        _ => decorations.code.push(from..from + size),
                     }
                 }
                 self.push_text(text, position, run, font_size, &mut content);
@@ -381,7 +395,15 @@ impl Frame<'_> {
             }
             position += size;
         }
-        TextBlock::new(start, style.metrics, content, decorations, self.boxes).blurred(self.blur)
+        TextBlock::new(
+            start,
+            style.metrics,
+            style.font.clone(),
+            content,
+            decorations,
+            self.boxes,
+        )
+        .blurred(self.blur)
     }
 
     /// Adds text, underlining the part still being composed.
@@ -449,38 +471,11 @@ impl Frame<'_> {
 /// How strongly what was found is marked, beside the one the search is at.
 const OTHER_MATCHES: f32 = 0.4;
 
-fn heading_style(node: &Node) -> (TextMetrics, Token) {
-    let level = node
-        .attrs
-        .get("level")
-        .and_then(|level| level.as_u64())
-        .unwrap_or(1);
-    let (font_size, line_height) = match level {
-        1 => (22., 30.),
-        2 => (19., 26.),
-        3 => (16.5, 24.),
-        _ => (15., 22.),
-    };
-    let color = match level {
-        1 => Token::H1Color,
-        2 => Token::H2Color,
-        3 => Token::H3Color,
-        4 => Token::H4Color,
-        5 => Token::H5Color,
-        _ => Token::H6Color,
-    };
-    let metrics = TextMetrics {
-        font_size: px(font_size),
-        line_height: px(line_height),
-    };
-    (metrics, color)
-}
-
 fn unknown_block(node: &Node, cx: &App) -> Div {
     h_flex()
         .gap_1()
         .px_2()
-        .rounded(RADIUS)
+        .rounded(cx.radius())
         .border_1()
         .border_color(cx.color(Token::BackgroundModifierBorder))
         .text_xs()

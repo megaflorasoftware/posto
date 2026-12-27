@@ -510,11 +510,23 @@ impl TextLayout {
         })
     }
 
-    pub fn paint(&self, origin: Point<Pixels>, window: &mut Window, cx: &mut App) {
+    /// `baseline` is how far below the top of a row of a height text is to stand.
+    pub fn paint(
+        &self,
+        origin: Point<Pixels>,
+        baseline: impl Fn(Pixels) -> Pixels,
+        window: &mut Window,
+        cx: &mut App,
+    ) {
         for row in &self.rows {
             for piece in &row.pieces {
                 if let PieceKind::Text(line) = &piece.kind {
-                    let at = origin + point(piece.x, row.top);
+                    // Text of another size or font would be in the middle of the row
+                    // on its own, and not stand where the words beside it do.
+                    let own = (row.height + line.ascent - line.descent) / 2.;
+                    let off = baseline(row.height) - own;
+                    let off = if off.abs() > px(1.) { off } else { px(0.) };
+                    let at = origin + point(piece.x, row.top + off);
                     line.paint(at, row.height, TextAlign::Left, None, window, cx)
                         .ok();
                 }

@@ -1,6 +1,7 @@
 //! Small controls shared by every screen.
 
 pub mod dialog;
+mod field;
 mod frame;
 mod glide;
 mod header;
@@ -12,6 +13,7 @@ mod split;
 mod sticky;
 mod thumbnail;
 
+pub use field::ThemedField;
 pub use frame::{pane_frame, pane_toolbar};
 #[cfg(test)]
 pub use glide::GLIDE;

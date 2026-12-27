@@ -1,12 +1,13 @@
-use super::{Color, ThemeColors};
+use super::{Color, Look, ThemeColors};
 use serde::{Deserialize, Serialize};
 use std::collections::BTreeMap;
 
 /// Colors by the names of their variables.
 pub type ColorSet = BTreeMap<String, String>;
 
-/// A theme as Posto keeps it: its colors in light, in dark or in both. An
-/// Obsidian theme becomes one by reading what its stylesheet comes down to.
+/// A theme as Posto keeps it: its colors in light, in dark or in both, and what
+/// else it changes. An Obsidian theme becomes one by reading what its stylesheet
+/// comes down to.
 #[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
 pub struct ThemeFile {
     /// Its repository, `owner/name`, or one word for those that come with Posto.
@@ -28,6 +29,23 @@ pub struct ThemeFile {
     pub light: Option<ColorSet>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub dark: Option<ColorSet>,
+    /// What else it changes.
+    #[serde(default, skip_serializing_if = "Look::is_empty")]
+    pub light_look: Look,
+    #[serde(default, skip_serializing_if = "Look::is_empty")]
+    pub dark_look: Look,
+    /// The fonts it came with, which are kept beside it.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub fonts: Vec<PackedFont>,
+}
+
+/// A font family that came with a theme.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub struct PackedFont {
+    /// What the theme calls it.
+    pub name: String,
+    /// What it's called here, which is like no other font there may be.
+    pub family: String,
 }
 
 impl ThemeFile {
@@ -87,6 +105,16 @@ impl ThemeFile {
             set.get(key).and_then(|value| Color::parse(value))
         }))
     }
+
+    /// What else it changes in light or in dark, as far as it goes with these
+    /// colors.
+    pub fn look(&self, dark: bool, colors: &ThemeColors) -> Look {
+        let look = match dark {
+            true => &self.dark_look,
+            false => &self.light_look,
+        };
+        look.clone().sound(colors)
+    }
 }
 
 /// What Posto looks like without any other theme, and with one that's gone.
@@ -102,10 +130,10 @@ pub fn bundled() -> Vec<ThemeFile> {
         include_str!("../../themes/posto.json"),
         include_str!("../../themes/catppuccin.json"),
         include_str!("../../themes/flexoki.json"),
-        include_str!("../../themes/github.json"),
         include_str!("../../themes/gruvbox.json"),
         include_str!("../../themes/nord.json"),
         include_str!("../../themes/rose-pine.json"),
+        include_str!("../../themes/wasp.json"),
     ]
     .map(|text| serde_json::from_str(text).expect("bundled themes are valid"))
     .into()

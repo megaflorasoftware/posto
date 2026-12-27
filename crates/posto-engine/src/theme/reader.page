@@ -1,0 +1,101 @@
+# The parts of Obsidian that Posto has something like, in the elements Obsidian
+# has them in. CLASS is theme-light or theme-dark.
+html
+  head
+  body.CLASS.obsidian-app.is-focused.show-inline-title = body
+    div.app-container
+      div.horizontal-main-container
+        div.workspace
+          div.workspace-split.mod-vertical.mod-left-split
+            div.workspace-leaf
+              div.workspace-leaf-content[data-type=file-explorer]
+                div.nav-files-container
+                  div.tree-item.nav-file
+                    div.tree-item-self.nav-file-title.tappable.is-clickable = row
+                  div.tree-item.nav-file
+                    div.tree-item-self.nav-file-title.tappable.is-clickable.is-active = open-row
+          div.workspace-split.mod-vertical.mod-root
+            div.workspace-tabs.mod-active.mod-top
+              div.workspace-tab-container
+                div.workspace-leaf.mod-active
+                  div.workspace-leaf-content[data-type=markdown][data-mode=preview]
+                    div.view-content
+                      div.markdown-reading-view
+                        div.markdown-preview-view.markdown-rendered.node-insert-event.is-readable-line-width.allow-fold-headings.show-indentation-guide.allow-fold-lists = page
+                          div.markdown-preview-sizer.markdown-preview-section = text
+                            div.el-p
+                              p[dir=auto]
+                            div.el-h1
+                              h1[data-heading=x][dir=auto] = h1
+                            div.el-p
+                              p[dir=auto]
+                            div.el-h2
+                              h2[data-heading=x][dir=auto] = h2
+                            div.el-p
+                              p[dir=auto]
+                            div.el-h3
+                              h3[data-heading=x][dir=auto] = h3
+                            div.el-p
+                              p[dir=auto]
+                            div.el-h4
+                              h4[data-heading=x][dir=auto] = h4
+                            div.el-p
+                              p[dir=auto]
+                            div.el-h5
+                              h5[data-heading=x][dir=auto] = h5
+                            div.el-p
+                              p[dir=auto]
+                            div.el-h6
+                              h6[data-heading=x][dir=auto] = h6
+                            div.el-p
+                              p[dir=auto] = paragraph
+                                strong = bold
+                                em = italic
+                                code = code
+                                a.external-link[href=https://a.example][rel=noopener nofollow][target=_blank] = link
+                            div.el-blockquote
+                              blockquote[dir=auto] = quote
+                                p[dir=auto] = quote-text
+                            div.el-pre
+                              pre.language-js[tabindex=0] = code-block
+                                code.language-js.is-loaded = code-block-text
+                            div.el-ul
+                              ul.has-list-bullet = list
+                                li[data-line=0][dir=auto] = item
+                                  span.list-bullet
+                                li.task-list-item.is-checked[data-line=1][data-task=x][dir=auto] = done-task
+                                  input.task-list-item-checkbox[type=checkbox][data-line=1][checked] = checkbox
+                            div.el-hr
+                              hr = rule
+                            div.el-table
+                              table = table
+                                thead
+                                  tr = header-row
+                                    th[dir=auto] = header-cell
+                                    th
+                                tbody
+                                  tr = first-row
+                                    td[dir=auto] = cell
+                                    td
+                                  tr = second-row
+                                    td = second-cell
+                                    td
+                            div.el-p
+                              p[dir=auto]
+                                span.internal-embed.media-embed.image-embed.is-loaded
+                                  img[src=x] = image
+    div.modal-container.mod-dim
+      div.modal-bg
+      div.modal = dialog
+        div.modal-close-button
+        div.modal-title
+        div.modal-content
+          div.setting-item
+            div.setting-item-control
+              button = button
+              button.mod-cta = main-button
+              input[type=text] = input
+    div.menu = menu
+      div.menu-scroll
+        div.menu-group
+          div.menu-item.tappable

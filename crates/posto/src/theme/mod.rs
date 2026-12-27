@@ -1,25 +1,30 @@
-//! Posto's design system: its colors, which a theme sets, and its sizes, which
-//! are always the same. `docs/design-system.md` says when to use which.
+//! Posto's design system: its colors, corners, fonts and what else a theme sets,
+//! and its sizes, which are always the same. `docs/design-system.md` says when to
+//! use which.
 //!
-//! Every color drawn is a [`Token`], from [`ActiveColors::color`]. gpui-kit has
-//! its own names for colors, which its components use; [`kit`] gives those the
-//! same colors.
+//! Every color drawn is a [`Token`], from [`ActiveColors::color`]. gpui-kit has its
+//! own names for colors, which its components use; [`kit`] gives those the same
+//! colors.
 
+mod fonts;
 mod kit;
 #[cfg(test)]
 mod usage;
 
 use crate::backend::{backend, run};
 use crate::preview::WebPreview;
+use fonts::{Defaults, Fonts, Installed};
 use gpui_kit::component::{Theme, ThemeMode};
-use gpui_kit::{px, Anchor, App, Global, Hsla, Pixels, Rgba, Task, Window, WindowAppearance};
+use gpui_kit::{
+    px, Anchor, App, Global, Hsla, Pixels, Rgba, SharedString, Task, Window, WindowAppearance,
+};
 use posto_backend::settings::{self, Appearance, ThemeChoice};
 use posto_backend::{themes, Backend};
-use posto_engine::theme::{bundled, Color, ThemeColors, ThemeFile, DEFAULT_THEME};
-use std::collections::BTreeMap;
+use posto_engine::theme::{bundled, Color, Look, ThemeColors, ThemeFile, DEFAULT_THEME};
+use std::collections::{BTreeMap, HashSet};
 use std::sync::{Arc, Mutex, OnceLock, PoisonError};
 
-pub use posto_engine::theme::Token;
+pub use posto_engine::theme::{Align, Line, Part, Style, Token};
 
 /// Height of every pane's header row. The leftmost one holds the traffic lights.
 pub const HEADER_HEIGHT: Pixels = px(44.);
@@ -35,12 +40,45 @@ pub const TRAFFIC_LIGHT_INSET: Pixels = if cfg!(target_os = "macos") {
     px(8.)
 };
 
-/// Corners of what's inside a control or a row: badges, small buttons, pictures.
-pub const RADIUS_SMALL: Pixels = px(4.);
-/// Corners of controls and rows.
-pub const RADIUS: Pixels = px(6.);
-/// Corners of what holds those: panes, cards, menus and dialogs.
-pub const RADIUS_LARGE: Pixels = px(10.);
+/// How round corners are.
+#[derive(Clone, Copy, Debug, PartialEq)]
+struct Corners {
+    small: Pixels,
+    controls: Pixels,
+    rows: Pixels,
+    large: Pixels,
+}
+
+impl Corners {
+    const OWN: Self = Self {
+        small: px(4.),
+        controls: px(6.),
+        rows: px(6.),
+        large: px(10.),
+    };
+    /// Beyond these, what's in a corner would be cut off.
+    const MOST: Self = Self {
+        small: px(4.),
+        controls: px(14.),
+        rows: px(14.),
+        large: px(20.),
+    };
+
+    fn new(look: &Look) -> Self {
+        let first = |parts: [Part; 2], own: Pixels, most: Pixels| {
+            let mut set = parts.iter().filter_map(|part| look.get(*part).radius);
+            set.next().map_or(own, |radius| px(radius).min(most))
+        };
+        let (own, most) = (Self::OWN, Self::MOST);
+        let controls = first([Part::Button, Part::Input], own.controls, most.controls);
+        Self {
+            small: controls.min(most.small),
+            controls,
+            rows: first([Part::Row, Part::Row], own.rows, most.rows),
+            large: first([Part::Dialog, Part::Menu], own.large, most.large),
+        }
+    }
+}
 
 /// The themes there are, and the colors of the one in use. gpui-kit knows which
 /// of light and dark it is now.
@@ -51,6 +89,10 @@ struct Themes {
     system_dark: bool,
     light: Palette,
     dark: Palette,
+    installed_fonts: Installed,
+    default_fonts: Defaults,
+    /// Families that came with themes and were given to GPUI, which keeps them.
+    loaded_fonts: HashSet<String>,
 }
 
 impl Global for Themes {}
@@ -60,16 +102,32 @@ impl Global for Themes {}
 #[derive(Default)]
 struct ToSave {
     choice: Option<ThemeChoice>,
-    /// Imported themes by their IDs, or `None` for one that was removed.
-    files: BTreeMap<String, Option<String>>,
+    /// What changed of imported themes, by their IDs.
+    files: BTreeMap<String, Change>,
+}
+
+enum Change {
+    /// The theme's file, and its fonts if those changed as well.
+    Kept(String, Option<Vec<Vec<u8>>>),
+    Removed,
 }
 
 impl ToSave {
+    fn add(&mut self, id: String, change: Change) {
+        let change = match (self.files.remove(&id), change) {
+            // Its fonts are still to be saved.
+            (Some(Change::Kept(_, fonts)), Change::Kept(theme, None)) => Change::Kept(theme, fonts),
+            (_, change) => change,
+        };
+        self.files.insert(id, change);
+    }
+
     fn save(&mut self, backend: &Backend) -> Result<(), String> {
         for (id, theme) in std::mem::take(&mut self.files) {
             match theme {
-                Some(theme) => themes::save(backend, &id, &theme)?,
-                None => themes::remove(backend, &id)?,
+                Change::Kept(theme, Some(fonts)) => themes::save(backend, &id, &theme, &fonts)?,
+                Change::Kept(theme, None) => themes::update(backend, &id, &theme)?,
+                Change::Removed => themes::remove(backend, &id)?,
             }
         }
         match self.choice.take() {
@@ -79,18 +137,25 @@ impl ToSave {
     }
 }
 
-/// Colors as GPUI takes them, in the order of [`Token::ALL`].
+/// What a theme makes of the app, in light or in dark.
 struct Palette {
     colors: ThemeColors,
+    /// The colors as GPUI takes them, in the order of [`Token::ALL`].
     ready: Vec<Hsla>,
+    look: Look,
+    corners: Corners,
+    fonts: Fonts,
 }
 
 impl Palette {
-    fn new(colors: ThemeColors) -> Self {
+    fn new(colors: ThemeColors, look: Look, fonts: Fonts) -> Self {
         let ready = Token::ALL.iter().map(|token| hsla(colors.get(*token)));
         Self {
             ready: ready.collect(),
             colors,
+            corners: Corners::new(&look),
+            look,
+            fonts,
         }
     }
 }
@@ -116,6 +181,25 @@ pub trait ActiveColors {
     fn color_on(&self, token: Token) -> Hsla {
         hsla(self.palette().on(token))
     }
+
+    /// What the theme changes of a part, beside its [`Token`]s.
+    fn look(&self, part: Part) -> &Style;
+
+    /// The font the theme has for a part. A page always has one.
+    fn font(&self, part: Part) -> Option<SharedString>;
+
+    /// Corners of what's inside a control or a row: badges, small buttons,
+    /// pictures.
+    fn radius_small(&self) -> Pixels;
+
+    /// Corners of controls, and of boxes like them.
+    fn radius(&self) -> Pixels;
+
+    /// Corners of rows to choose from.
+    fn radius_row(&self) -> Pixels;
+
+    /// Corners of what holds those: panes, cards, menus and dialogs.
+    fn radius_large(&self) -> Pixels;
 }
 
 impl ActiveColors for App {
@@ -126,13 +210,42 @@ impl ActiveColors for App {
     fn color(&self, token: Token) -> Hsla {
         active(self).ready[token as usize]
     }
+
+    fn look(&self, part: Part) -> &Style {
+        active(self).look.get(part)
+    }
+
+    fn font(&self, part: Part) -> Option<SharedString> {
+        active(self).fonts.get(&part).cloned()
+    }
+
+    fn radius_small(&self) -> Pixels {
+        active(self).corners.small
+    }
+
+    fn radius(&self) -> Pixels {
+        active(self).corners.controls
+    }
+
+    fn radius_row(&self) -> Pixels {
+        active(self).corners.rows
+    }
+
+    fn radius_large(&self) -> Pixels {
+        active(self).corners.large
+    }
 }
 
 /// Tests may draw something without any of the app around it.
 fn active(cx: &App) -> &Palette {
     static PLAIN: OnceLock<Palette> = OnceLock::new();
     cx.try_global::<Themes>().map_or_else(
-        || PLAIN.get_or_init(|| Palette::new(ThemeColors::resolve(false, |_| None))),
+        || {
+            PLAIN.get_or_init(|| {
+                let colors = ThemeColors::resolve(false, |_| None);
+                Palette::new(colors, Look::default(), Fonts::new())
+            })
+        },
         |themes| match Theme::global(cx).is_dark() {
             true => &themes.dark,
             false => &themes.light,
@@ -151,7 +264,18 @@ pub fn init(cx: &mut App) {
         .collect();
     sort(&mut saved);
     list.extend(saved);
-    let own = |dark| Palette::new(list[0].colors(dark).expect("Posto's own theme has both"));
+    let own = |dark| {
+        let colors = list[0].colors(dark).expect("Posto's own theme has both");
+        Palette::new(colors, Look::default(), Fonts::new())
+    };
+    // A theme may be in use already, and what's there is that theme's then.
+    let default_fonts = match cx.try_global::<Themes>() {
+        Some(themes) => themes.default_fonts.clone(),
+        None => Defaults {
+            text: Theme::global(cx).font_family.clone(),
+            code: Theme::global(cx).mono_font_family.clone(),
+        },
+    };
     cx.set_global(Themes {
         choice: settings::get_theme(&backend),
         to_save: Arc::default(),
@@ -159,6 +283,9 @@ pub fn init(cx: &mut App) {
         light: own(false),
         dark: own(true),
         list,
+        installed_fonts: Installed::new(cx),
+        default_fonts,
+        loaded_fonts: HashSet::new(),
     });
     apply(cx);
     Theme::sync_scrollbar_appearance(cx);
@@ -194,15 +321,47 @@ pub fn follow_system(window: &mut Window, cx: &mut App) {
     window.observe_window_appearance(follow).detach();
 }
 
+/// Makes the fonts that came with a theme known. `fonts` are at hand when it was
+/// just imported.
+fn load_fonts(theme: &ThemeFile, fonts: Option<&[Vec<u8>]>, cx: &mut App) {
+    let loaded = &cx.global::<Themes>().loaded_fonts;
+    if theme.fonts.iter().all(|font| loaded.contains(&font.family)) {
+        return;
+    }
+    let fonts = match fonts {
+        Some(fonts) => fonts.to_vec(),
+        None => themes::load_fonts(&backend(cx), &theme.id),
+    };
+    for font in fonts {
+        // One that's broken shouldn't keep the others from being used.
+        if let Err(error) = cx.text_system().add_fonts(vec![font.into()]) {
+            log::warn!("A font of {} can't be used: {error}", theme.name);
+        }
+    }
+    let families = theme.fonts.iter().map(|font| font.family.clone());
+    cx.global_mut::<Themes>().loaded_fonts.extend(families);
+}
+
 /// Draws every window in the theme that's to be used now.
 fn apply(cx: &mut App) {
+    let theme = chosen(cx).clone();
+    load_fonts(&theme, None, cx);
+    let packed = fonts::packed(&theme, cx);
     for dark in [false, true] {
-        let theme = chosen(cx);
         // A side it doesn't have isn't shown, but gpui-kit wants both.
         let colors = theme.colors(dark).or_else(|| own(cx).colors(dark));
         let colors = colors.expect("Posto's own theme has both sides");
-        let config = kit::config(&theme.name, dark, &colors).into();
-        let (themes, palette) = (cx.global_mut::<Themes>(), Palette::new(colors));
+        let look = theme.look(dark, &colors);
+        let themes = cx.global::<Themes>();
+        let fonts = fonts::find(
+            &look,
+            &packed,
+            &themes.installed_fonts,
+            &themes.default_fonts,
+        );
+        let palette = Palette::new(colors, look, fonts);
+        let config = kit::config(&theme.name, dark, &palette, &themes.default_fonts).into();
+        let themes = cx.global_mut::<Themes>();
         match dark {
             true => themes.dark = palette,
             false => themes.light = palette,
@@ -255,6 +414,15 @@ fn own(cx: &App) -> &ThemeFile {
         .expect("Posto's own theme comes with it")
 }
 
+/// What text is in without any theme's font.
+pub fn default_font(cx: &App) -> SharedString {
+    let themes = cx.try_global::<Themes>();
+    themes.map_or_else(
+        || Theme::global(cx).font_family.clone(),
+        |themes| themes.default_fonts.text.clone(),
+    )
+}
+
 pub fn appearance(cx: &App) -> Appearance {
     cx.global::<Themes>().choice.appearance
 }
@@ -274,7 +442,7 @@ pub fn from_repository<'a>(repo: &str, cx: &'a App) -> Option<&'a ThemeFile> {
 /// of a theme that came or went.
 fn change(
     cx: &mut App,
-    file: Option<(String, Option<String>)>,
+    file: Option<(String, Change)>,
     change: impl FnOnce(&mut ThemeChoice),
 ) -> Task<Result<(), String>> {
     change(&mut cx.global_mut::<Themes>().choice);
@@ -282,13 +450,15 @@ fn change(
     save(cx, file)
 }
 
-fn save(cx: &App, file: Option<(String, Option<String>)>) -> Task<Result<(), String>> {
+fn save(cx: &App, file: Option<(String, Change)>) -> Task<Result<(), String>> {
     let themes = cx.global::<Themes>();
     let to_save = themes.to_save.clone();
     {
         let mut to_save = to_save.lock().unwrap_or_else(PoisonError::into_inner);
         to_save.choice = Some(themes.choice.clone());
-        to_save.files.extend(file);
+        if let Some((id, change)) = file {
+            to_save.add(id, change);
+        }
     }
     run(cx, move |backend| {
         let mut to_save = to_save.lock().unwrap_or_else(PoisonError::into_inner);
@@ -304,8 +474,9 @@ pub fn choose(id: String, cx: &mut App) -> Task<Result<(), String>> {
     change(cx, None, |choice| choice.id = Some(id))
 }
 
-/// Keeps an imported theme and uses it.
-pub fn import(theme: ThemeFile, cx: &mut App) -> Task<Result<(), String>> {
+/// Keeps an imported theme with its fonts, and uses it.
+pub fn import(theme: ThemeFile, fonts: Vec<Vec<u8>>, cx: &mut App) -> Task<Result<(), String>> {
+    load_fonts(&theme, Some(&fonts), cx);
     let list = &mut cx.global_mut::<Themes>().list;
     list.retain(|known| !known.id.eq_ignore_ascii_case(&theme.id));
     list.push(theme.clone());
@@ -314,9 +485,8 @@ pub fn import(theme: ThemeFile, cx: &mut App) -> Task<Result<(), String>> {
     sort(&mut list[come_with_posto..]);
     let text = as_text(&theme);
     let id = theme.id.clone();
-    change(cx, Some((theme.id, Some(text))), |choice| {
-        choice.id = Some(id)
-    })
+    let file = (theme.id, Change::Kept(text, Some(fonts)));
+    change(cx, Some(file), |choice| choice.id = Some(id))
 }
 
 fn as_text(theme: &ThemeFile) -> String {
@@ -330,7 +500,7 @@ pub fn set_license(id: &str, license: String, cx: &mut App) -> Task<Result<(), S
         return Task::ready(Ok(()));
     };
     theme.license = Some(license);
-    let file = (theme.id.clone(), Some(as_text(theme)));
+    let file = (theme.id.clone(), Change::Kept(as_text(theme), None));
     save(cx, Some(file))
 }
 
@@ -338,7 +508,7 @@ pub fn set_license(id: &str, license: String, cx: &mut App) -> Task<Result<(), S
 pub fn remove(id: String, cx: &mut App) -> Task<Result<(), String>> {
     let list = &mut cx.global_mut::<Themes>().list;
     list.retain(|theme| theme.id != id);
-    change(cx, Some((id.clone(), None)), |choice| {
+    change(cx, Some((id.clone(), Change::Removed)), |choice| {
         if choice.id.as_ref() == Some(&id) {
             choice.id = None;
         }
@@ -387,7 +557,7 @@ mod tests {
         cx.update(|cx| set_appearance(Appearance::Light, cx))
             .await
             .unwrap();
-        cx.update(|cx| import(dark_only("someone/night"), cx))
+        cx.update(|cx| import(dark_only("someone/night"), Vec::new(), cx))
             .await
             .unwrap();
         assert_eq!(page(cx), "#1e1e2e");

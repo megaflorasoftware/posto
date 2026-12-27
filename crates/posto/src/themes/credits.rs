@@ -83,7 +83,6 @@ impl Credits {
             return vec![
                 Alert::error("license-error", error.clone()).into_any_element(),
                 Button::new("retry-license")
-                    .outline()
                     .small()
                     .label("Try Again")
                     .on_click(retry)

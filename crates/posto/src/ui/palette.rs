@@ -1,4 +1,5 @@
-use crate::theme::{ActiveColors as _, Token, RADIUS_LARGE};
+use super::frame::inner_radius;
+use crate::theme::{ActiveColors as _, Token};
 use gpui_kit::assets::IconName;
 use gpui_kit::component::command::{Command, CommandItem, CommandState};
 use gpui_kit::component::spinner::Spinner;
@@ -206,7 +207,7 @@ impl<T: 'static> Render for Palette<T> {
             )
             // Its background would show past the dialog's corners. They are
             // rounder than this by the width of the dialog's border.
-            .rounded(RADIUS_LARGE - px(1.))
+            .rounded(inner_radius(cx))
             .max_h(px(420.))
             .empty(move |_, _, cx| {
                 let empty = div().p_4().text_sm().text_color(cx.color(Token::TextMuted));

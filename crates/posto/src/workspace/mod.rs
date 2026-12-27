@@ -24,8 +24,7 @@ use crate::seo::SeoSite;
 use crate::sidebar::{FilesSidebar, SidebarView};
 use crate::site::{self, Site, SiteData, SiteEvent, SiteSession};
 use crate::theme::{
-    ActiveColors as _, Token, GUTTER, HEADER_HEIGHT, RADIUS, TRAFFIC_LIGHT_INSET,
-    WINDOW_HEADER_HEIGHT,
+    ActiveColors as _, Token, GUTTER, HEADER_HEIGHT, TRAFFIC_LIGHT_INSET, WINDOW_HEADER_HEIGHT,
 };
 use crate::themes::ThemesPanel;
 use crate::ui::notify_error;
@@ -811,7 +810,7 @@ impl Workspace {
                     .px_3()
                     .py_2p5()
                     .gap_2()
-                    .rounded(RADIUS)
+                    .rounded(cx.radius())
                     .border_1()
                     .border_color(cx.color(Token::BackgroundModifierBorder))
                     .hover(|row| row.bg(cx.color(Token::BackgroundModifierHover)))
