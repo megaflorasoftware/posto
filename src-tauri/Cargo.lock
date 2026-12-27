@@ -3645,7 +3645,7 @@ dependencies = [
 
 [[package]]
 name = "posto"
-version = "0.11.0"
+version = "0.11.1"
 dependencies = [
  "objc2",
  "objc2-foundation",
@@ -3661,7 +3661,7 @@ dependencies = [
 
 [[package]]
 name = "posto-backend"
-version = "0.11.0"
+version = "0.11.1"
 dependencies = [
  "android-native-keyring-store",
  "apple-native-keyring-store",
@@ -3687,7 +3687,7 @@ dependencies = [
 
 [[package]]
 name = "posto-core"
-version = "0.11.0"
+version = "0.11.1"
 dependencies = [
  "chrono",
  "fancy-regex",
@@ -3709,7 +3709,7 @@ dependencies = [
 
 [[package]]
 name = "posto-engine"
-version = "0.11.0"
+version = "0.11.1"
 dependencies = [
  "chrono",
  "posto-backend",
@@ -3723,7 +3723,7 @@ dependencies = [
 
 [[package]]
 name = "posto-images"
-version = "0.11.0"
+version = "0.11.1"
 dependencies = [
  "base64 0.22.1",
  "fast_image_resize",
@@ -3733,7 +3733,7 @@ dependencies = [
 
 [[package]]
 name = "posto-richtext"
-version = "0.11.0"
+version = "0.11.1"
 dependencies = [
  "dom_query 0.30.0",
  "fancy-regex",
