@@ -3,12 +3,13 @@
 //! or Fetch Changes button.
 
 use super::controller::SiteGit;
+use crate::theme::{ActiveColors as _, Token};
 use crate::ui::{icon_button, plain_button, strip_button, Palette, ICON};
 use gpui_kit::assets::IconName;
 use gpui_kit::component::button::{Button, ButtonVariants as _};
 use gpui_kit::component::progress::ProgressCircle;
 use gpui_kit::component::spinner::Spinner;
-use gpui_kit::component::{ActiveTheme as _, ColorName, Disableable as _, Icon, Sizable as _};
+use gpui_kit::component::{Disableable as _, Icon, Sizable as _};
 use gpui_kit::{prelude::*, IntoElement, *};
 use posto_backend::git::BranchInfo;
 use posto_core::github::deployment::DeploymentRing;
@@ -22,13 +23,12 @@ use posto_engine::spotlight::SpotlightItem;
 
 /// A ring color as the theme draws it.
 pub fn ring_hsla(color: RingColor, cx: &App) -> Hsla {
-    let scale = if cx.theme().is_dark() { 400 } else { 600 };
-    match color {
-        RingColor::Blue => ColorName::Blue.scale(scale),
-        RingColor::Gray => ColorName::Gray.scale(scale),
-        RingColor::Teal => ColorName::Teal.scale(scale),
-        RingColor::Red => ColorName::Red.scale(scale),
-    }
+    cx.color(match color {
+        RingColor::Blue => Token::TextAccent,
+        RingColor::Gray => Token::TextFaint,
+        RingColor::Teal => Token::TextSuccess,
+        RingColor::Red => Token::TextError,
+    })
 }
 
 /// The check or cross inside a finished ring.
@@ -201,8 +201,8 @@ impl Render for GitAction {
             // Filled teal, as the old app's; the kit's success button is a tint.
             HeaderAction::FetchChanges { .. } => button
                 .success()
-                .bg(cx.theme().success)
-                .text_color(cx.theme().success_foreground)
+                .bg(cx.color(Token::BackgroundModifierSuccess))
+                .text_color(cx.color_on(Token::BackgroundModifierSuccess))
                 .on_click(cx.listener(|this, _, window, cx| {
                     this.git.update(cx, |git, cx| git.fetch_changes(window, cx))
                 })),

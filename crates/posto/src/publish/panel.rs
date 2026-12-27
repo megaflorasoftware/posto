@@ -4,11 +4,12 @@
 use super::controller::SiteGit;
 use super::header::{ring_hsla, ring_mark};
 use crate::github::{self, GitHub, SignInPanel};
+use crate::theme::{ActiveColors as _, Token};
 use gpui_kit::assets::IconName;
 use gpui_kit::component::alert::Alert;
 use gpui_kit::component::button::Button;
 use gpui_kit::component::progress::ProgressCircle;
-use gpui_kit::component::{v_flex, ActiveTheme as _, Disableable as _};
+use gpui_kit::component::{v_flex, Disableable as _};
 use gpui_kit::{prelude::*, IntoElement, *};
 use posto_core::github::deployment::DeploymentState;
 use posto_engine::publish::deployment::{ring_color, ring_percent, status_text, DRAWER_TITLE};
@@ -77,13 +78,12 @@ impl DeploymentPanel {
                     .child(
                         div()
                             .text_sm()
-                            .text_color(cx.theme().muted_foreground)
+                            .text_color(cx.color(Token::TextMuted))
                             .child(format!("{}/{} · {branch}", slug.owner, slug.name)),
                     ),
             )
             .children(live.map(|url| {
                 Button::new("open-site")
-                    .outline()
                     .icon(IconName::Globe)
                     .label("Open Site")
                     .on_click(move |_, _, cx| cx.open_url(&url))
@@ -122,7 +122,6 @@ impl Render for DeploymentPanel {
             )
             .when(signed_in, |panel| {
                 let view_actions = Button::new("view-actions")
-                    .outline()
                     .flex_none()
                     .w_full()
                     .label("View on GitHub Actions")

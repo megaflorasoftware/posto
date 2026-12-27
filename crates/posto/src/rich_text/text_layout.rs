@@ -65,6 +65,8 @@ pub struct Row {
     pub height: Pixels,
     /// More of the same line follows on the next row.
     wraps: bool,
+    /// Where its content starts.
+    left: Pixels,
     pieces: Vec<Piece>,
 }
 
@@ -237,6 +239,7 @@ impl Paragraph {
                     top,
                     height,
                     wraps: !last,
+                    left: px(0.),
                     pieces,
                 });
                 top += height;
@@ -373,10 +376,11 @@ impl Row {
         }
     }
 
+    /// Where its content ends.
     fn width(&self) -> Pixels {
         self.pieces
             .last()
-            .map_or(px(0.), |piece| piece.x + piece.width)
+            .map_or(self.left, |piece| piece.x + piece.width)
     }
 
     fn closest(&self, x: Pixels) -> usize {
@@ -419,6 +423,20 @@ impl Row {
 }
 
 impl TextLayout {
+    /// Moves every row to the right by this share of the room it leaves: half of it
+    /// for the middle.
+    pub fn aligned(mut self, share: f32) -> Self {
+        for row in &mut self.rows {
+            // The space a row broke at doesn't show.
+            let end = row.x_for(row.last_offset());
+            row.left = ((self.size.width - end) * share).max(px(0.));
+            for piece in &mut row.pieces {
+                piece.x += row.left;
+            }
+        }
+        self
+    }
+
     pub fn len(&self) -> usize {
         self.len
     }
@@ -510,11 +528,23 @@ impl TextLayout {
         })
     }
 
-    pub fn paint(&self, origin: Point<Pixels>, window: &mut Window, cx: &mut App) {
+    /// `baseline` is how far below the top of a row of a height text is to stand.
+    pub fn paint(
+        &self,
+        origin: Point<Pixels>,
+        baseline: impl Fn(Pixels) -> Pixels,
+        window: &mut Window,
+        cx: &mut App,
+    ) {
         for row in &self.rows {
             for piece in &row.pieces {
                 if let PieceKind::Text(line) = &piece.kind {
-                    let at = origin + point(piece.x, row.top);
+                    // Text of another size or font would be in the middle of the row
+                    // on its own, and not stand where the words beside it do.
+                    let own = (row.height + line.ascent - line.descent) / 2.;
+                    let off = baseline(row.height) - own;
+                    let off = if off.abs() > px(1.) { off } else { px(0.) };
+                    let at = origin + point(piece.x, row.top + off);
                     line.paint(at, row.height, TextAlign::Left, None, window, cx)
                         .ok();
                 }
@@ -527,8 +557,8 @@ impl TextLayout {
 mod tests {
     use super::{Inline, Paragraph, TextLayout};
     use gpui_kit::{
-        black, div, font, point, px, size, Bounds, Context, IntoElement, Render, TestAppContext,
-        TextRun, VisualTestContext, Window,
+        div, font, point, px, size, Bounds, Context, IntoElement, Render, TestAppContext, TextRun,
+        VisualTestContext, Window,
     };
 
     struct Blank;
@@ -545,7 +575,7 @@ mod tests {
             TextRun {
                 len: text.len(),
                 font: font(".SystemUIFont"),
-                color: black(),
+                color: gpui_kit::Hsla::default(),
                 background_color: None,
                 underline: None,
                 strikethrough: None,
@@ -648,5 +678,28 @@ mod tests {
         assert_eq!(layout.rects(0..4, px(5.)).len(), 3);
         assert_eq!(layout.rects(0..1, px(5.)).len(), 1);
         assert!(layout.rects(2..2, px(5.)).is_empty());
+    }
+
+    #[gpui_kit::test]
+    fn rows_stand_in_the_middle(cx: &mut TestAppContext) {
+        let shaped = paragraph(vec![text("aa bbbb cc"), Inline::Break, Inline::Break], cx);
+        let width = shaped.natural_width() * 0.6;
+        let plain = shaped.wrap(Some(width));
+        let layout = shaped.wrap(Some(width)).aligned(0.5);
+        assert!(layout.rows.len() >= 4);
+        for (row, plain) in layout.rows.iter().zip(&plain.rows) {
+            let start = layout.caret(row.range.start).left();
+            let end = layout.caret(row.last_offset()).left();
+            // As much room on one side as on the other.
+            assert!((start - (width - end)).abs() < px(0.01));
+            let wide = plain.x_for(plain.last_offset());
+            assert!((end - start - wide).abs() < px(0.01));
+            // Beside it, the nearest place is at its end or start.
+            let row = layout.row_of(row.range.start);
+            assert_eq!(
+                layout.closest_on_row(row, px(0.)),
+                layout.rows[row].range.start
+            );
+        }
     }
 }

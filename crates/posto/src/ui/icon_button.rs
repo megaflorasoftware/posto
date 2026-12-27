@@ -1,6 +1,7 @@
+use crate::theme::{ActiveColors as _, Token};
 use gpui_kit::assets::IconName;
 use gpui_kit::component::button::{Button, ButtonVariants as _};
-use gpui_kit::component::{ActiveTheme as _, Icon, Selectable as _, Sizable as _};
+use gpui_kit::component::{Icon, Selectable as _, Sizable as _};
 use gpui_kit::{prelude::*, *};
 
 /// A borderless icon button with a tooltip that also names it for VoiceOver.
@@ -46,12 +47,12 @@ pub fn icon_toggle(
 fn tinted(button: Button, on: bool, cx: &App) -> Button {
     button.selected(on).toggled(on).when(on, |button| {
         button
-            .bg(cx.theme().primary.opacity(0.14))
-            .text_color(cx.theme().link)
+            .bg(cx.color(Token::BackgroundModifierActiveHover))
+            .text_color(cx.color(Token::IconColorActive))
     })
 }
 
 /// A button of the strips at the window's edges: muted unless it's `on`.
 pub fn strip_button(button: Button, on: bool, cx: &App) -> Button {
-    tinted(button.text_color(cx.theme().muted_foreground), on, cx)
+    tinted(button.text_color(cx.color(Token::TextMuted)), on, cx)
 }

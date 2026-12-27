@@ -3,6 +3,7 @@
 
 use super::{AddComponent, RichText, RichTextEvent};
 use crate::rich_text::keys::Press;
+use crate::theme::{ActiveColors as _, Token};
 use gpui_kit::assets::IconName;
 use gpui_kit::component::{h_flex, v_flex, ActiveTheme as _, Icon, Sizable as _};
 use gpui_kit::{prelude::*, *};
@@ -250,8 +251,7 @@ impl RichText {
         // Above the line when there's no room below, never over it.
         let height = (ROW * items.len() as f32 + px(10.)).min(HIGHEST);
         let above = at.bottom() + GAP + height > window.viewport_size().height - px(8.);
-        let theme = cx.theme();
-        let (accent, muted) = (theme.accent, theme.muted_foreground);
+        let (accent, muted) = (cx.theme().accent, cx.color(Token::TextMuted));
         let rows = items.into_iter().enumerate().map(|(index, item)| {
             let picked = item.clone();
             h_flex()
@@ -260,7 +260,7 @@ impl RichText {
                 .h(ROW)
                 .px_2()
                 .gap_2()
-                .rounded(theme.radius)
+                .rounded(cx.radius())
                 .role(Role::MenuItem)
                 .aria_label(item.label.clone())
                 .aria_selected(index == slash.chosen)
@@ -281,12 +281,12 @@ impl RichText {
             .overflow_y_scroll()
             .track_scroll(&slash.scroll)
             .p_1()
-            .bg(theme.popover)
-            .text_color(theme.popover_foreground)
+            .bg(cx.color(Token::ModalBackground))
+            .text_color(cx.color(Token::TextNormal))
             .text_sm()
             .border_1()
-            .border_color(theme.border)
-            .rounded(theme.radius)
+            .border_color(cx.color(Token::BackgroundModifierBorder))
+            .rounded(cx.radius())
             .shadow_md()
             .occlude()
             .cursor_default()

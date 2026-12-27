@@ -3,12 +3,12 @@
 
 use super::{labeled, save_error, OnSaved};
 use crate::backend::run;
+use crate::theme::{ActiveColors as _, Token};
+use crate::ui::ThemedField as _;
 use gpui_kit::component::button::{Button, ButtonCustomVariant, ButtonVariants as _};
 use gpui_kit::component::input::{InputEvent, InputState, NumberInput, Textarea, TextareaState};
 use gpui_kit::component::radio::Radio;
-use gpui_kit::component::{
-    h_flex, v_flex, ActiveTheme as _, Disableable as _, Sizable as _, WindowExt as _,
-};
+use gpui_kit::component::{h_flex, v_flex, Disableable as _, Sizable as _, WindowExt as _};
 use gpui_kit::{prelude::*, *};
 use posto_core::{FieldTemplateSchema, TemplateEditBehavior};
 use posto_engine::field_templates::{
@@ -183,16 +183,21 @@ impl TemplateDialog {
         cx: &mut Context<Self>,
     ) -> impl IntoElement {
         let checked = self.draft.edit_behavior == behavior;
-        let theme = cx.theme();
         Radio::new(("edit-behavior", index))
             .checked(checked)
             .accessibility_label(format!("{label}: {description}"))
             .w_full()
             .p_3()
-            .rounded(theme.radius)
+            .rounded(cx.radius())
             .border_1()
-            .border_color(if checked { theme.primary } else { theme.border })
-            .when(checked, |card| card.bg(theme.primary.opacity(0.1)))
+            .border_color(if checked {
+                cx.color(Token::InteractiveAccent)
+            } else {
+                cx.color(Token::BackgroundModifierBorder)
+            })
+            .when(checked, |card| {
+                card.bg(cx.color(Token::BackgroundModifierActiveHover))
+            })
             .child(
                 v_flex()
                     .child(
@@ -204,7 +209,7 @@ impl TemplateDialog {
                     .child(
                         div()
                             .text_xs()
-                            .text_color(theme.muted_foreground)
+                            .text_color(cx.color(Token::TextMuted))
                             .child(description),
                     ),
             )
@@ -233,12 +238,15 @@ impl Render for TemplateDialog {
                 labeled(
                     "Template",
                     Some("Use {fields.x} for a raw field value or {fields.x|slug} for a slug."),
-                    Textarea::new(&self.input).aria_label("Template"),
+                    Textarea::new(&self.input).themed(cx).aria_label("Template"),
                     cx,
                 )
-                .children(
-                    error.map(|error| div().text_xs().text_color(cx.theme().danger).child(error)),
-                ),
+                .children(error.map(|error| {
+                    div()
+                        .text_xs()
+                        .text_color(cx.color(Token::TextError))
+                        .child(error)
+                })),
             )
             .child(labeled(
                 "Edit behavior",
@@ -276,7 +284,7 @@ impl Render for TemplateDialog {
 
 /// Red text on no background until hovered, as Mantine's subtle red.
 fn subtle_danger(cx: &App) -> ButtonCustomVariant {
-    let danger = cx.theme().danger;
+    let danger = cx.color(Token::TextError);
     ButtonCustomVariant::new(cx)
         .color(transparent_black())
         .foreground(danger)

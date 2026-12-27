@@ -9,9 +9,10 @@ use super::manage::{
 use super::tabs::tabs;
 use super::{choose_files, media_changed, LibraryPane, MediaContext, Wanted};
 use crate::backend::run;
+use crate::theme::{ActiveColors as _, Token};
 use gpui_kit::assets::IconName;
 use gpui_kit::component::button::{Button, ButtonVariants as _};
-use gpui_kit::component::{h_flex, v_flex, ActiveTheme as _, Disableable as _, Sizable as _};
+use gpui_kit::component::{h_flex, v_flex, Disableable as _, Sizable as _};
 use gpui_kit::{prelude::*, *};
 use posto_backend::devserver::DevServerSession;
 use posto_core::project::layout::StaticFolder;
@@ -402,7 +403,7 @@ impl MediaSidebar {
         let button =
             |id: &'static str, label: &'static str| Button::new(id).small().w_full().label(label);
         let buttons = if selecting {
-            let move_items = button("move-items", "Move items").outline().on_click({
+            let move_items = button("move-items", "Move items").on_click({
                 let (context, browser, place) =
                     (self.context.clone(), browser.clone(), place.clone());
                 move |_, window, cx| {
@@ -430,7 +431,7 @@ impl MediaSidebar {
                 h_flex()
                     .gap_2()
                     .when(in_library, |row| {
-                        let validate = button("validate-items", "Validate items").outline();
+                        let validate = button("validate-items", "Validate items");
                         row.child(div().flex_1().child(validate.on_click(cx.listener(
                             move |this, _, window, cx| this.validate(&browser, window, cx),
                         ))))
@@ -441,7 +442,6 @@ impl MediaSidebar {
             ]
         } else {
             let folder = button("new-folder", "New folder")
-                .outline()
                 .icon(IconName::FolderPlus)
                 .on_click({
                     let (context, browser) = (self.context.clone(), browser.clone());
@@ -488,7 +488,7 @@ impl MediaSidebar {
                 .py_2()
                 .gap_2()
                 .border_t_1()
-                .border_color(cx.theme().border)
+                .border_color(cx.color(Token::BackgroundModifierBorder))
                 .children(select_all)
                 .children(buttons),
         )
@@ -503,7 +503,7 @@ impl Render for MediaSidebar {
         let this = cx.weak_entity();
         let footer = self.render_footer(&browser, cx);
         let takes_files = browser.read(cx).takes_files();
-        let highlight = cx.theme().primary.opacity(0.08);
+        let highlight = cx.color(Token::BackgroundModifierActiveHover);
         v_flex()
             .id("media-pane")
             .size_full()

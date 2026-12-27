@@ -6,6 +6,7 @@
 //! so they redraw when it changes.
 
 use super::GitHub;
+use crate::theme::{ActiveColors as _, Token};
 use gpui_kit::assets::IconName;
 use gpui_kit::component::alert::Alert;
 use gpui_kit::component::avatar::Avatar;
@@ -86,9 +87,9 @@ fn badge(icon: IconName, cx: &App) -> Div {
         .flex()
         .items_center()
         .justify_center()
-        .rounded(cx.theme().radius_lg)
-        .bg(cx.theme().primary.opacity(0.12))
-        .text_color(cx.theme().link)
+        .rounded(cx.radius_large())
+        .bg(cx.color(Token::BackgroundModifierActiveHover))
+        .text_color(cx.color(Token::IconColorActive))
         .child(Icon::new(icon).with_size(px(30.)))
 }
 
@@ -113,7 +114,7 @@ fn sign_in(github: &Entity<GitHub>, cx: &App) -> impl IntoElement {
                     div()
                         .text_sm()
                         .text_center()
-                        .text_color(cx.theme().muted_foreground)
+                        .text_color(cx.color(Token::TextMuted))
                         .child("Sign in to watch this site's deployments as they run."),
                 ),
         )
@@ -131,18 +132,18 @@ fn requesting(cx: &App) -> impl IntoElement {
         .mt_8()
         .gap_5()
         .items_center()
-        .child(Spinner::new().large().color(cx.theme().link))
+        .child(Spinner::new().large().color(cx.color(Token::TextAccent)))
         .child(
             div()
                 .text_sm()
-                .text_color(cx.theme().muted_foreground)
+                .text_color(cx.color(Token::TextMuted))
                 .child("Requesting a one-time sign-in code…"),
         )
 }
 
 fn enter_code(github: &Entity<GitHub>, code: &str, copied: bool, cx: &App) -> impl IntoElement {
     let (copy, open) = (github.clone(), github.clone());
-    let link = cx.theme().link;
+    let link = cx.color(Token::TextAccent);
     let copy_icon = if copied {
         IconName::Check
     } else {
@@ -178,9 +179,9 @@ fn enter_code(github: &Entity<GitHub>, code: &str, copied: bool, cx: &App) -> im
                 .justify_center()
                 .border_1()
                 .border_color(link)
-                .rounded(cx.theme().radius)
-                .bg(cx.theme().primary.opacity(0.1))
-                .text_color(link)
+                .rounded(cx.radius())
+                .bg(cx.color(Token::BackgroundModifierActiveHover))
+                .text_color(cx.color(Token::IconColorActive))
                 .cursor_pointer()
                 .child(
                     div()
@@ -204,7 +205,7 @@ fn enter_code(github: &Entity<GitHub>, code: &str, copied: bool, cx: &App) -> im
             div()
                 .text_sm()
                 .text_center()
-                .text_color(cx.theme().muted_foreground)
+                .text_color(cx.color(Token::TextMuted))
                 .child("Posto continues automatically after you approve access."),
         )
 }
@@ -228,7 +229,7 @@ impl RenderOnce for Account {
             return div().into_any_element();
         };
         let entity = self.github.clone();
-        let muted = cx.theme().muted_foreground;
+        let muted = cx.color(Token::TextMuted);
         h_flex()
             .flex_wrap()
             .gap_2()
@@ -265,7 +266,6 @@ impl RenderOnce for Account {
             }))
             .child(
                 Button::new("sign-out")
-                    .outline()
                     .small()
                     .label("Sign out")
                     .on_click(move |_, _, cx| entity.update(cx, GitHub::sign_out)),

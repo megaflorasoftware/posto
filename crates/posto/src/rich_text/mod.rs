@@ -6,6 +6,7 @@ mod drop;
 mod find;
 mod input_context;
 mod keys;
+mod look;
 mod movement;
 mod node_ids;
 mod nodes;

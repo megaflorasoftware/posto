@@ -2,12 +2,13 @@
 
 use super::body::{BodyEditor, BodyEvent};
 use super::column;
-use crate::ui::icon_toggle;
+use crate::theme::{ActiveColors as _, Token};
+use crate::ui::{icon_toggle, ThemedField as _};
 use gpui_kit::assets::IconName;
 use gpui_kit::component::button::{Button, ButtonVariants as _};
 use gpui_kit::component::input::Input;
 use gpui_kit::component::popover::Popover;
-use gpui_kit::component::{h_flex, ActiveTheme as _, Disableable as _};
+use gpui_kit::component::{h_flex, Disableable as _};
 use gpui_kit::{prelude::*, *};
 use posto_richtext::commands::active::{active_state, ActiveState};
 use posto_richtext::commands::Command;
@@ -135,9 +136,9 @@ impl BodyEditor {
         div()
             .h(TOOLBAR_HEIGHT)
             .w_full()
-            .bg(cx.theme().background)
+            .bg(cx.color(Token::BackgroundPrimary))
             .border_b_1()
-            .border_color(cx.theme().border)
+            .border_color(cx.color(Token::BackgroundModifierBorder))
             // Clicks here must not reach the text underneath, but scrolling must:
             // the page moves under the pointer until this is what it's on.
             .block_mouse_except_scroll()
@@ -181,12 +182,12 @@ impl BodyEditor {
                 }
             })
             .trigger(icon_toggle("link", IconName::Link, "Link", active.link, cx))
-            .content(move |_, _, _| {
+            .content(move |_, _, cx| {
                 let editor = editor.clone();
                 h_flex()
                     .gap_2()
                     .w(px(320.))
-                    .child(Input::new(&input).aria_label("Link address"))
+                    .child(Input::new(&input).themed(cx).aria_label("Link address"))
                     .child(Button::new("save-link").primary().label("Save").on_click(
                         move |_, window, cx| {
                             editor

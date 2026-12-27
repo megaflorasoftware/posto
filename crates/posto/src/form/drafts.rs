@@ -2,10 +2,9 @@
 
 use super::fields::{FieldForm, FormEvent, FormLayout};
 use crate::site::SiteSession;
+use crate::theme::{ActiveColors as _, Token};
 use gpui_kit::component::button::{Button, ButtonVariants as _};
-use gpui_kit::component::{
-    h_flex, v_flex, ActiveTheme as _, Disableable as _, Sizable as _, WindowExt as _,
-};
+use gpui_kit::component::{h_flex, v_flex, Disableable as _, Sizable as _, WindowExt as _};
 use gpui_kit::{prelude::*, *};
 use posto_core::{Collection, EntryType, Field, ValuePath};
 use posto_engine::form::{Form, FormContext};
@@ -139,7 +138,12 @@ impl Render for ReferenceDraft {
         let error = self.error.clone();
         v_flex()
             .gap_4()
-            .children(error.map(|error| div().text_sm().text_color(cx.theme().danger).child(error)))
+            .children(error.map(|error| {
+                div()
+                    .text_sm()
+                    .text_color(cx.color(Token::TextError))
+                    .child(error)
+            }))
             .child(
                 div()
                     .id("draft-fields")

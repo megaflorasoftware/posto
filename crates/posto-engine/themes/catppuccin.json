@@ -1,0 +1,263 @@
+{
+  "id": "catppuccin",
+  "name": "Catppuccin",
+  "author": "Catppuccin",
+  "source": "catppuccin/obsidian",
+  "copyright": "Copyright (c) 2021 Catppuccin",
+  "light": {
+    "background-modifier-active-hover": "#ccd0da",
+    "background-modifier-border": "#ccd0da",
+    "background-modifier-border-focus": "#9ca0b0",
+    "background-modifier-border-hover": "#acb0be",
+    "background-modifier-cover": "#dce0e8e6",
+    "background-modifier-error": "#d20f39e6",
+    "background-modifier-hover": "#ccd0da",
+    "background-modifier-message": "#000000e6",
+    "background-modifier-success": "#40a02be6",
+    "background-primary": "#eff1f5",
+    "background-primary-alt": "#e6e9ef",
+    "background-secondary": "#e6e9ef",
+    "background-secondary-alt": "#dce0e8",
+    "caret-color": "#4c4f69",
+    "code-background": "#e6e9ef",
+    "code-comment": "#5c5f77",
+    "code-function": "#df8e1d",
+    "code-important": "#fe640b",
+    "code-keyword": "#ea76cb",
+    "code-normal": "#6c6f85",
+    "code-operator": "#d20f39",
+    "code-property": "#04a5e5",
+    "code-punctuation": "#6c6f85",
+    "code-string": "#40a02b",
+    "code-tag": "#d20f39",
+    "code-value": "#7287fd",
+    "h1-color": "#7287fd",
+    "h2-color": "#7287fd",
+    "h3-color": "#7287fd",
+    "h4-color": "#7287fd",
+    "h5-color": "#7287fd",
+    "h6-color": "#7287fd",
+    "highlight-background": "#dc8a78",
+    "icon-color-active": "#333d72",
+    "interactive-accent": "#7287fd",
+    "interactive-accent-hover": "#7287fd",
+    "interactive-hover": "#bcc0cc",
+    "interactive-normal": "#ccd0da",
+    "link-color": "#179299",
+    "modal-background": "#eff1f5",
+    "nav-item-background-active": "#7287fd",
+    "nav-item-color-active": "#ffffff",
+    "scrollbar-thumb-bg": "#4c4f691a",
+    "text-accent": "#333d72",
+    "text-accent-hover": "#333d72",
+    "text-error": "#d20f39",
+    "text-faint": "#8c8fa1",
+    "text-muted": "#6c6f85",
+    "text-normal": "#4c4f69",
+    "text-on-accent": "#ffffff",
+    "text-selection": "#7c7f934d",
+    "text-success": "#40a02b",
+    "text-warning": "#fe640b"
+  },
+  "dark": {
+    "background-modifier-active-hover": "#313244",
+    "background-modifier-border": "#313244",
+    "background-modifier-border-focus": "#6c7086",
+    "background-modifier-border-hover": "#585b70",
+    "background-modifier-cover": "#11111be6",
+    "background-modifier-error": "#f38ba8e6",
+    "background-modifier-hover": "#313244",
+    "background-modifier-message": "#000000e6",
+    "background-modifier-success": "#a6e3a1e6",
+    "background-primary": "#1e1e2e",
+    "background-primary-alt": "#181825",
+    "background-secondary": "#181825",
+    "background-secondary-alt": "#11111b",
+    "caret-color": "#cdd6f4",
+    "code-background": "#181825",
+    "code-comment": "#9399b2",
+    "code-function": "#f9e2af",
+    "code-important": "#fab387",
+    "code-keyword": "#f5c2e7",
+    "code-normal": "#a6adc8",
+    "code-operator": "#f38ba8",
+    "code-property": "#89dceb",
+    "code-punctuation": "#a6adc8",
+    "code-string": "#a6e3a1",
+    "code-tag": "#f38ba8",
+    "code-value": "#b4befe",
+    "h1-color": "#b4befe",
+    "h2-color": "#b4befe",
+    "h3-color": "#b4befe",
+    "h4-color": "#b4befe",
+    "h5-color": "#b4befe",
+    "h6-color": "#b4befe",
+    "highlight-background": "#f5e0dc",
+    "icon-color-active": "#b4befe",
+    "interactive-accent": "#b4befe",
+    "interactive-accent-hover": "#b4befe",
+    "interactive-hover": "#45475a",
+    "interactive-normal": "#313244",
+    "link-color": "#94e2d5",
+    "modal-background": "#1e1e2e",
+    "nav-item-background-active": "#b4befe",
+    "nav-item-color-active": "#181825",
+    "scrollbar-thumb-bg": "#cdd6f41a",
+    "text-accent": "#b4befe",
+    "text-accent-hover": "#b4befe",
+    "text-error": "#f38ba8",
+    "text-faint": "#7f849c",
+    "text-muted": "#a6adc8",
+    "text-normal": "#cdd6f4",
+    "text-on-accent": "#181825",
+    "text-selection": "#9399b24d",
+    "text-success": "#a6e3a1",
+    "text-warning": "#fab387"
+  },
+  "light_look": {
+    "h1": {
+      "size": 2.0,
+      "weight": 700.0,
+      "line-height": 1.5
+    },
+    "h2": {
+      "size": 1.6,
+      "weight": 600.0,
+      "line-height": 1.5
+    },
+    "h3": {
+      "size": 1.37,
+      "weight": 600.0,
+      "line-height": 1.5
+    },
+    "h4": {
+      "size": 1.25,
+      "weight": 600.0,
+      "line-height": 1.5
+    },
+    "h5": {
+      "size": 1.12,
+      "weight": 600.0
+    },
+    "h6": {
+      "size": 1.12,
+      "weight": 600.0
+    },
+    "bold": {
+      "color": "#209fb5"
+    },
+    "italic": {
+      "color": "#40a02b"
+    },
+    "link": {
+      "underline": false
+    },
+    "code": {
+      "color": "#7430cb"
+    },
+    "quote": {
+      "color": "#dc8a78"
+    },
+    "marker": {
+      "color": "#209fb5"
+    },
+    "done-task": {
+      "color": "#40a02b"
+    },
+    "rule": {
+      "top": {
+        "width": 2.0,
+        "color": "#1e66f5"
+      }
+    },
+    "table-header": {
+      "color": "#6c6f85",
+      "weight": 400.0
+    },
+    "button": {
+      "background": "#ccd0da"
+    },
+    "checkbox": {
+      "background": "#40a02b"
+    },
+    "input": {
+      "background": "#dce0e84d"
+    },
+    "dialog": {
+      "radius": 10.0
+    }
+  },
+  "dark_look": {
+    "h1": {
+      "size": 2.0,
+      "weight": 700.0,
+      "line-height": 1.5
+    },
+    "h2": {
+      "size": 1.6,
+      "weight": 600.0,
+      "line-height": 1.5
+    },
+    "h3": {
+      "size": 1.37,
+      "weight": 600.0,
+      "line-height": 1.5
+    },
+    "h4": {
+      "size": 1.25,
+      "weight": 600.0,
+      "line-height": 1.5
+    },
+    "h5": {
+      "size": 1.12,
+      "weight": 600.0
+    },
+    "h6": {
+      "size": 1.12,
+      "weight": 600.0
+    },
+    "bold": {
+      "color": "#74c7ec"
+    },
+    "italic": {
+      "color": "#a6e3a1"
+    },
+    "link": {
+      "underline": false
+    },
+    "code": {
+      "color": "#cba6f7"
+    },
+    "quote": {
+      "color": "#f5e0dc"
+    },
+    "marker": {
+      "color": "#74c7ec"
+    },
+    "done-task": {
+      "color": "#a6e3a1"
+    },
+    "rule": {
+      "top": {
+        "width": 2.0,
+        "color": "#89b4fa"
+      }
+    },
+    "table-header": {
+      "color": "#a6adc8",
+      "weight": 400.0
+    },
+    "button": {
+      "background": "#313244"
+    },
+    "checkbox": {
+      "background": "#a6e3a1"
+    },
+    "input": {
+      "background": "#11111b4d"
+    },
+    "dialog": {
+      "radius": 10.0
+    }
+  }
+}

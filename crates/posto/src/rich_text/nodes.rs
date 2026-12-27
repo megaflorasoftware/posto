@@ -1,12 +1,14 @@
 //! The parts of a document that aren't text: images, components and HTML.
 
 use super::components::Facts;
-use super::document::{Frame, TextStyle};
+use super::document::Frame;
+use super::look::{self, TextStyle};
 use super::node_ids::NodeId;
 use super::text_block::InlineContent;
 use super::view::slash::SlashItem;
 use super::view::{RichText, RichTextEvent};
 use crate::media::MediaDrag;
+use crate::theme::{hsla, ActiveColors as _, Line, Part, Token};
 use crate::ui::ImagePreview;
 use gpui_kit::assets::IconName;
 use gpui_kit::component::button::{Button, ButtonVariants as _};
@@ -86,16 +88,15 @@ pub struct DraggedNode {
 /// The label that follows the pointer.
 impl Render for DraggedNode {
     fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
-        let theme = cx.theme();
         h_flex()
             .gap_1p5()
             .px_2()
             .py_1()
-            .rounded(theme.radius)
+            .rounded(cx.radius())
             .border_1()
-            .border_color(theme.border)
-            .bg(theme.popover)
-            .text_color(theme.popover_foreground)
+            .border_color(cx.color(Token::BackgroundModifierBorder))
+            .bg(cx.color(Token::ModalBackground))
+            .text_color(cx.color(Token::TextNormal))
             .shadow_md()
             .text_sm()
             .child(Icon::new(IconName::Blocks).small())
@@ -141,7 +142,7 @@ impl Frame<'_> {
                 .flex()
                 .child(self.chip(node, position, cx))
                 .into_any_element(),
-            NodeKind::MarkdownBlock => self.markdown_block(node, position, cx),
+            NodeKind::MarkdownBlock => self.markdown_block(node, position, style, cx),
             NodeKind::RawBlock => self.raw_block(node, position, cx),
             NodeKind::MdxImport => {
                 let statement = attr(node, "statement").to_string();
@@ -164,7 +165,7 @@ impl Frame<'_> {
                 .selectable(("rule", position), position, cx)
                 .w_full()
                 .py_2()
-                .child(div().h(px(1.)).w_full().bg(cx.theme().border))
+                .child(look::rule(cx))
                 .into_any_element(),
             _ => return None,
         };
@@ -197,7 +198,7 @@ impl Frame<'_> {
     fn selectable(&self, id: impl Into<ElementId>, position: usize, cx: &App) -> Stateful<Div> {
         let selected = self.selection.is_node() && self.selection.from() == position;
         let editor = self.editor.clone();
-        let ring = cx.theme().ring;
+        let ring = cx.color(Token::BackgroundModifierBorderFocus);
         div()
             .id(id)
             .relative()
@@ -213,7 +214,7 @@ impl Frame<'_> {
                     div()
                         .absolute()
                         .inset(px(-2.))
-                        .rounded(px(6.))
+                        .rounded(cx.radius())
                         .border_2()
                         .border_color(ring),
                 )
@@ -236,51 +237,49 @@ impl Frame<'_> {
             .w_full()
             .px_3()
             .py_2()
-            .rounded(cx.theme().radius)
+            .rounded(cx.radius())
             .border_1()
             .border_dashed()
-            .border_color(cx.theme().border)
+            .border_color(cx.color(Token::BackgroundModifierBorder))
             .font_family(cx.theme().mono_font_family.clone())
             .text_xs()
-            .text_color(cx.theme().muted_foreground)
+            .text_color(cx.color(Token::TextMuted))
             .child(source)
             .into_any_element()
     }
 
     /// A table to look at, or other Markdown as it is. It's edited in the Raw
     /// tab.
-    fn markdown_block(&self, node: &Node, position: usize, cx: &App) -> AnyElement {
+    fn markdown_block(
+        &self,
+        node: &Node,
+        position: usize,
+        style: &TextStyle,
+        cx: &App,
+    ) -> AnyElement {
         let source = attr(node, "source");
-        let border = cx.theme().border;
         let selectable = self
             .selectable(("table", position), position, cx)
             .w_full()
-            .rounded(cx.theme().radius)
-            .border_1()
-            .border_color(border)
-            .text_sm();
+            .border_color(cx.color(Token::BackgroundModifierBorder));
         let Some(table) = read_table(source) else {
             return selectable
+                .rounded(cx.radius())
+                .border_1()
                 .px_3()
                 .py_2()
                 .font_family(cx.theme().mono_font_family.clone())
                 .text_xs()
-                .text_color(cx.theme().muted_foreground)
+                .text_color(cx.color(Token::TextMuted))
                 .child(source.to_string())
                 .into_any_element();
         };
-        let row = |cells: &[String]| {
+        let look = TableLook::new(cx);
+        let row = |cells: &[String], index: Option<usize>| {
             let cells = table.columns.iter().zip(cells).enumerate();
-            h_flex()
-                .w_full()
-                .items_stretch()
-                .children(cells.map(|(index, (align, text))| {
-                    div()
-                        .flex_1()
-                        .min_w_0()
-                        .px_2()
-                        .py_1()
-                        .when(index > 0, |cell| cell.border_l_1().border_color(border))
+            look.row(index, table.rows.len())
+                .children(cells.map(|(column, (align, text))| {
+                    look.cell(column, table.columns.len())
                         .map(|cell| match align {
                             ColumnAlign::Left => cell,
                             ColumnAlign::Center => cell.text_center(),
@@ -289,14 +288,14 @@ impl Frame<'_> {
                         .child(text.clone())
                 }))
         };
-        let header = row(&table.header)
-            .font_weight(FontWeight::MEDIUM)
-            .bg(cx.theme().muted);
-        let rows = table
-            .rows
-            .iter()
-            .map(|cells| row(cells).border_t_1().border_color(border));
-        selectable.child(header).children(rows).into_any_element()
+        let rows = table.rows.iter().enumerate();
+        look.frame(selectable)
+            .font(style.font.clone())
+            .text_size(style.metrics.font_size * TABLE_SIZE)
+            .text_color(style.color)
+            .child(row(&table.header, None))
+            .children(rows.map(|(index, cells)| row(cells, Some(index))))
+            .into_any_element()
     }
 
     pub(super) fn reference(&self, position: usize) -> NodeRef {
@@ -330,12 +329,12 @@ impl Frame<'_> {
                     .gap_2()
                     .px_3()
                     .py_2()
-                    .rounded(cx.theme().radius)
+                    .rounded(cx.radius())
                     .border_1()
                     .border_dashed()
-                    .border_color(cx.theme().border)
+                    .border_color(cx.color(Token::BackgroundModifierBorder))
                     .text_sm()
-                    .text_color(cx.theme().muted_foreground)
+                    .text_color(cx.color(Token::TextMuted))
                     .child(Icon::new(icon).small())
                     .child(label.clone())
             }
@@ -357,12 +356,16 @@ impl Frame<'_> {
             ImagePreview::Ready(_) | ImagePreview::Missing => {}
         }
         let shrinks = picture.is_some();
+        let look = cx.look(Part::Image);
+        let rounded = px(look.radius.unwrap_or(0.).min(24.));
+        let line = look.top.filter(|line| line.width > 0.);
         let group = SharedString::from(format!("image-{}", target.id.0));
         let action = |id: &'static str, icon, label: &'static str| {
             Button::new(SharedString::from(format!("{id}-{}", target.id.0)))
                 .icon(icon)
                 .small()
-                .bg(cx.theme().popover)
+                .bg(cx.color(Token::ModalBackground))
+                .text_color(cx.color(Token::TextNormal))
                 .tooltip(label)
                 .accessibility_label(label)
                 .tab_stop(false)
@@ -385,7 +388,17 @@ impl Frame<'_> {
                     .w(natural.width)
                     .max_w_full()
                     .aspect_ratio(natural.width / natural.height)
-                    .child(img(source).size_full()),
+                    .child(img(source).size_full().rounded(rounded))
+                    .when_some(line, |frame, line| {
+                        frame.child(
+                            div()
+                                .absolute()
+                                .inset_0()
+                                .rounded(rounded)
+                                .border(px(line.width))
+                                .border_color(hsla(line.color)),
+                        )
+                    }),
                 None => frame.child(stand_in(icon, cx)),
             })
             .child(
@@ -451,9 +464,8 @@ impl Frame<'_> {
             image: None,
         };
         let trigger = Button::new(("chip-button", target.id.0))
-            .outline()
             .xsmall()
-            .rounded(px(999.))
+            .rounded_full()
             .icon(icon)
             .label(label)
             .tooltip(source)
@@ -507,7 +519,7 @@ impl Frame<'_> {
     pub(super) fn gap_strip(&self, position: usize, height: Pixels, cx: &App) -> Div {
         let editor = self.editor.clone();
         let here = self.selection.is_gap() && self.selection.head == position;
-        let caret = cx.theme().caret;
+        let caret = cx.color(Token::CaretColor);
         div()
             .absolute()
             .left_0()
@@ -537,6 +549,104 @@ impl Frame<'_> {
     }
 }
 
+/// A table's text, times that of the page.
+const TABLE_SIZE: f32 = 0.875;
+
+/// The lines and colors of a table.
+struct TableLook {
+    /// Around it, between columns, between rows, and below the header.
+    around: Line,
+    columns: Line,
+    rows: Line,
+    header: Line,
+    radius: Pixels,
+    header_background: Hsla,
+    header_color: Option<Hsla>,
+    header_weight: FontWeight,
+    /// The first row's, and every other's.
+    backgrounds: [Option<Hsla>; 2],
+}
+
+impl TableLook {
+    fn new(cx: &App) -> Self {
+        let table = cx.look(Part::Table);
+        let header = cx.look(Part::TableHeader);
+        let own = Line {
+            width: 1.,
+            dashed: false,
+            color: cx.palette().get(Token::BackgroundModifierBorder),
+        };
+        let rows = table.bottom.unwrap_or(own);
+        let background = |part| cx.look(part).background.map(hsla);
+        Self {
+            // Obsidian's tables have no line but those of their cells.
+            around: table.top.or(table.right).unwrap_or(own),
+            columns: table.right.unwrap_or(own),
+            rows,
+            header: header.bottom.unwrap_or(rows),
+            radius: table
+                .radius
+                .map_or(cx.radius(), |radius| px(radius.min(16.))),
+            header_background: background(Part::TableHeader)
+                .unwrap_or(cx.color(Token::BackgroundPrimaryAlt)),
+            header_color: header.color.map(hsla),
+            header_weight: header.weight.map_or(FontWeight::MEDIUM, FontWeight),
+            backgrounds: [Part::TableRow, Part::TableRowAlt].map(background),
+        }
+    }
+
+    fn frame(&self, table: Stateful<Div>) -> Stateful<Div> {
+        table
+            .when(self.around.width > 0., |table| {
+                table
+                    .border(px(self.around.width))
+                    .border_color(hsla(self.around.color))
+            })
+            .rounded(self.radius)
+    }
+
+    /// The header, or a row by its place.
+    fn row(&self, index: Option<usize>, count: usize) -> Div {
+        let line = match index {
+            None => self.header,
+            Some(_) => self.rows,
+        };
+        let is_last = index.map_or(0, |index| index + 1) == count;
+        // What's behind a row stays within the table's corners.
+        let corner = (self.radius - px(self.around.width)).max(px(0.));
+        let row = h_flex()
+            .w_full()
+            .items_stretch()
+            .when(index.is_none(), |row| row.rounded_t(corner))
+            .when(is_last, |row| row.rounded_b(corner));
+        let row = match index {
+            None => row
+                .font_weight(self.header_weight)
+                .bg(self.header_background)
+                .when_some(self.header_color, |row, color| row.text_color(color)),
+            Some(index) => row.when_some(self.backgrounds[index % 2], |row, color| row.bg(color)),
+        };
+        row.when(!is_last && line.width > 0., |row| {
+            row.border_b(px(line.width))
+                .border_color(hsla(line.color))
+                .when(line.dashed, |row| row.border_dashed())
+        })
+    }
+
+    fn cell(&self, column: usize, count: usize) -> Div {
+        let line = self.columns;
+        let is_last = column + 1 == count;
+        div()
+            .flex_1()
+            .min_w_0()
+            .px_2()
+            .py_1()
+            .when(!is_last && line.width > 0., |cell| {
+                cell.border_r(px(line.width)).border_color(hsla(line.color))
+            })
+    }
+}
+
 /// How a node looks where it was while it is dragged.
 fn faded<E: Styled>(element: E) -> E {
     element.opacity(0.45)
@@ -544,10 +654,9 @@ fn faded<E: Styled>(element: E) -> E {
 
 /// Tells whether a component's form shows all of its props, and if not, why.
 fn fields_status(id: NodeId, unknown: Option<SharedString>, cx: &App) -> impl IntoElement {
-    let theme = cx.theme();
     let (icon, color) = match unknown {
-        None => (IconName::Check, theme.success),
-        Some(_) => (IconName::CircleSlash, theme.muted_foreground),
+        None => (IconName::Check, cx.color(Token::TextSuccess)),
+        Some(_) => (IconName::CircleSlash, cx.color(Token::TextMuted)),
     };
     let hint = unknown.unwrap_or(KNOWN_FIELDS.into());
     div()
@@ -578,13 +687,13 @@ fn pill(icon: IconName, label: String, cx: &App) -> Div {
         .py_0p5()
         .rounded_full()
         .border_1()
-        .border_color(cx.theme().border)
+        .border_color(cx.color(Token::BackgroundModifierBorder))
         .text_xs()
         .font_family(cx.theme().mono_font_family.clone())
         .child(
             Icon::new(icon)
                 .xsmall()
-                .text_color(cx.theme().muted_foreground),
+                .text_color(cx.color(Token::TextMuted)),
         )
         .child(label)
 }

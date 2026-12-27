@@ -15,9 +15,9 @@ use super::spelling::{self, IgnoreSpelling, Misspellings};
 use super::text_block::{TextBoxes, Vertical};
 use crate::preview::WebPreview;
 use crate::spelling::Spelling;
+use crate::theme::{ActiveColors as _, Token};
 use gpui_kit::base::input::{self, CorrectSpelling, LearnSpelling};
 use gpui_kit::component::native_menu::NativeMenu;
-use gpui_kit::component::ActiveTheme as _;
 use gpui_kit::{prelude::*, *};
 use posto_core::project::adapter::ComponentRef;
 use posto_richtext::clipboard;
@@ -1135,7 +1135,7 @@ impl Render for RichText {
             {
                 let focus = self.focus.clone();
                 let selecting = self.dragging.is_some();
-                let primary = cx.theme().primary;
+                let primary = cx.color(Token::InteractiveAccent);
                 move |bounds, _, window, cx| {
                     if let Some(into) = drop_into {
                         let border = outline(into, primary.opacity(0.35), BorderStyle::Solid);

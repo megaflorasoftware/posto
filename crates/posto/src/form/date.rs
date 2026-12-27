@@ -3,13 +3,15 @@
 //! value (`YYYY-MM-DD`, or `YYYY-MM-DDTHH:MM:SS` with a time), which the form
 //! writes in the document's own spelling.
 
+use crate::theme::{ActiveColors as _, Token};
+use crate::ui::ThemedField as _;
 use gpui_kit::assets::IconName;
 use gpui_kit::component::button::{Button, ButtonVariants as _};
 use gpui_kit::component::calendar::{Calendar, CalendarEvent, CalendarState, Date};
 use gpui_kit::component::input::{Input, InputEvent, InputState};
 use gpui_kit::component::popover::Popover;
 use gpui_kit::component::time_field::{TimeField, TimeFieldEvent, TimeFieldState, TimePrecision};
-use gpui_kit::component::{h_flex, v_flex, ActiveTheme as _, Disableable as _, Sizable as _};
+use gpui_kit::component::{h_flex, v_flex, Disableable as _, Sizable as _};
 use gpui_kit::{prelude::*, IntoElement, *};
 use jiff::civil;
 use posto_engine::date_values::{date_field_text, typed_date_control};
@@ -243,7 +245,7 @@ impl Render for DateField {
                     .accessibility_label(pick),
             )
             .content(move |_, _, cx| {
-                let muted = cx.theme().muted_foreground;
+                let muted = cx.color(Token::TextMuted);
                 v_flex()
                     .gap_2()
                     .child(Calendar::new(&calendar).small().w(px(196.)))
@@ -253,12 +255,13 @@ impl Render for DateField {
                             .gap_3()
                             .justify_between()
                             .border_t_1()
-                            .border_color(cx.theme().border)
+                            .border_color(cx.color(Token::BackgroundModifierBorder))
                             .child(div().text_xs().text_color(muted).child("Time"))
                             .child(TimeField::new(clock).small())
                     }))
             });
         Input::new(&self.input)
+            .themed(cx)
             .aria_label(self.label.clone())
             .disabled(disabled)
             .suffix(h_flex().gap_0p5().children(clear).child(picker))

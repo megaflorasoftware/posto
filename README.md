@@ -21,3 +21,4 @@ A fast and simple desktop editor for static, markdown-based personal websites. P
 - Works with [Hugo](https://gohugo.io/), [Eleventy](https://www.11ty.dev/), [Jekyll](https://jekyllrb.com/), [Zola](https://www.getzola.org/) and plain HTML sites too, by their own folder conventions
 - Easy site publish flow, making site updates simple for everyone
 - SEO and social previews
+- Light and dark themes, with a thousand more to install from [Obsidian](https://community.obsidian.md/themes)'s community

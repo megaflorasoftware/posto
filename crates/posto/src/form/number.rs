@@ -2,6 +2,8 @@
 //! the arrow keys and the buttons step by one, within the field's `min` and
 //! `max`.
 
+use crate::theme::{hsla, ActiveColors as _, Part, Token};
+use crate::ui::ThemedField as _;
 use gpui_kit::assets::IconName;
 use gpui_kit::base::NumberInput;
 use gpui_kit::component::input::{Input, InputState};
@@ -16,13 +18,17 @@ pub fn number_field(
     window: &Window,
     cx: &App,
 ) -> impl IntoElement {
-    let theme = cx.theme();
     let focused = input.focus_handle(cx).is_focused(window) && !disabled;
-    let (hover, pressed) = (theme.input.opacity(0.4), theme.input.opacity(0.6));
-    let (foreground, faded) = (
-        theme.secondary_foreground,
-        theme.muted_foreground.opacity(0.5),
+    let (hover, pressed) = (
+        cx.color(Token::BackgroundModifierBorderHover).opacity(0.4),
+        cx.color(Token::BackgroundModifierBorderHover).opacity(0.6),
     );
+    let own = cx.look(Part::Input).color;
+    let foreground = own.map_or(cx.color(Token::TextNormal), hsla);
+    let faded = match own {
+        Some(_) => foreground.opacity(0.5),
+        None => cx.color(Token::TextFaint),
+    };
     let step = move |icon: IconName, label: &'static str| {
         move |button: gpui_kit::base::Button| {
             button
@@ -42,10 +48,15 @@ pub fn number_field(
         .flex_1()
         .input_h(Size::Medium)
         .overflow_hidden()
-        .rounded(theme.radius)
+        .rounded(cx.radius())
         .border_1()
-        .border_color(if focused { theme.ring } else { theme.input })
-        .bg(theme.input_background())
+        .border_color(if focused {
+            cx.color(Token::BackgroundModifierBorderFocus)
+        } else {
+            cx.theme().input
+        })
+        .bg(cx.theme().input_background())
+        .themed(cx)
         .when(disabled, |field| field.opacity(0.5))
         .child(
             NumberInput::new(input)
@@ -59,6 +70,7 @@ pub fn number_field(
                     Input::new(input)
                         .appearance(false)
                         .disabled(disabled)
+                        .text_color(foreground)
                         .h_full(),
                 ),
         )

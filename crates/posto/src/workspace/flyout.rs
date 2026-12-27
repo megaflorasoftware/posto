@@ -3,9 +3,10 @@
 
 use super::Workspace;
 use crate::sidebar::SidebarView;
-use crate::theme::GUTTER;
+use crate::theme::{ActiveColors as _, Token, GUTTER};
+use crate::ui::{row_muted, RowStates as _};
 use gpui_kit::assets::IconName;
-use gpui_kit::component::{h_flex, v_flex, ActiveTheme as _, Icon, Sizable as _};
+use gpui_kit::component::{h_flex, v_flex, Icon, Sizable as _};
 use gpui_kit::{prelude::*, *};
 use posto_engine::sidebar_tree::MenuRow;
 use std::time::Duration;
@@ -160,7 +161,7 @@ impl Workspace {
             SidebarView::Files => self.file_columns(below, cx),
             SidebarView::Media => vec![self.media_column(cx)],
         };
-        let border = cx.theme().border;
+        let border = cx.color(Token::BackgroundModifierBorder);
         let menu = h_flex()
             .id("flyout")
             .role(Role::Menu)
@@ -170,11 +171,11 @@ impl Workspace {
             })
             .max_w(window_size.width - GUTTER * 2.)
             .items_start()
-            .rounded(cx.theme().radius_lg)
+            .rounded(cx.radius_large())
             .border_1()
             .border_color(border)
-            .bg(cx.theme().popover)
-            .text_color(cx.theme().popover_foreground)
+            .bg(cx.color(Token::ModalBackground))
+            .text_color(cx.color(Token::TextNormal))
             .shadow_lg()
             .overflow_hidden()
             .occlude()
@@ -211,7 +212,7 @@ impl Workspace {
         let build = |(column, rows): (usize, Vec<MenuRow>)| {
             if rows.is_empty() {
                 return row(("empty", column), None, "No files".into(), false, cx)
-                    .text_color(cx.theme().muted_foreground)
+                    .text_color(cx.color(Token::TextMuted))
                     .into_any_element();
             }
             let count = rows.len();
@@ -256,7 +257,7 @@ impl Workspace {
                 .child(
                     Icon::new(IconName::ChevronRight)
                         .with_size(px(13.))
-                        .text_color(cx.theme().muted_foreground),
+                        .text_color(row_muted(shown == folder, cx)),
                 )
                 .on_hover(
                     cx.listener(move |this, on: &bool, _, cx| {
@@ -321,8 +322,6 @@ fn row(
     on: bool,
     cx: &App,
 ) -> Stateful<Div> {
-    let theme = cx.theme();
-    let (hover, selected) = (theme.list_hover, theme.sidebar_accent);
     h_flex()
         .id(id)
         .role(Role::MenuItem)
@@ -331,17 +330,14 @@ fn row(
         .h(ROW_HEIGHT)
         .px_2()
         .gap_1p5()
-        .rounded(theme.radius)
-        .text_size(px(13.))
+        .rounded(cx.radius())
+        .text_sm()
         .cursor_pointer()
-        .map(|row| match on {
-            true => row.bg(selected),
-            false => row.hover(move |row| row.bg(hover)),
-        })
+        .row_states(on, cx)
         .children(icon.map(|icon| {
             Icon::new(icon)
                 .with_size(px(14.))
-                .text_color(theme.muted_foreground)
+                .text_color(row_muted(on, cx))
         }))
         .child(div().flex_1().min_w_0().truncate().child(label))
 }

@@ -6,7 +6,8 @@ use super::number::number_field;
 use crate::media::MediaDrag;
 use crate::site::{SiteEvent, SiteSession};
 use crate::spelling;
-use crate::ui::Thumbnail;
+use crate::theme::{ActiveColors as _, Token};
+use crate::ui::{ThemedField as _, Thumbnail};
 use gpui_kit::assets::IconName;
 use gpui_kit::component::button::{Button, ButtonVariants as _};
 use gpui_kit::component::input::{Input, InputState, Textarea};
@@ -332,7 +333,6 @@ impl FieldForm {
             return property(row, self.is_needed(row), control, actions, cx);
         }
         let shown = self.showing.take_if(|(key, _)| *key == row.key);
-        let theme = cx.theme();
         v_flex()
             .gap_1()
             .when_some(shown, |shell, (_, scroll)| {
@@ -348,10 +348,15 @@ impl FieldForm {
                             .flex_1()
                             .text_xs()
                             .font_weight(FontWeight::MEDIUM)
-                            .text_color(theme.muted_foreground)
+                            .text_color(cx.color(Token::TextMuted))
                             .child(label)
                             .when(row.required, |label| {
-                                label.child(div().pl_0p5().text_color(theme.danger).child("*"))
+                                label.child(
+                                    div()
+                                        .pl_0p5()
+                                        .text_color(cx.color(Token::TextError))
+                                        .child("*"),
+                                )
                             }),
                     )
                     .children(open.flatten())
@@ -365,16 +370,17 @@ impl FieldForm {
                     .map(|text| {
                         div()
                             .text_xs()
-                            .text_color(theme.muted_foreground)
+                            .text_color(cx.color(Token::TextMuted))
                             .child(text.clone())
                     }),
             )
             .children(error_text(row, cx))
-            .children(
-                row.hint
-                    .clone()
-                    .map(|hint| div().text_xs().text_color(theme.warning).child(hint)),
-            )
+            .children(row.hint.clone().map(|hint| {
+                div()
+                    .text_xs()
+                    .text_color(cx.color(Token::TextWarning))
+                    .child(hint)
+            }))
             .into_any_element()
     }
 
@@ -503,7 +509,10 @@ impl FieldForm {
                     .map(|template| self.regenerate_button(&label, slot, template, cx));
                 if *rows > 1 {
                     let area = self.area(slot, value, Some(*rows), placeholder, window, cx);
-                    let area = Textarea::new(&area).aria_label(label).disabled(*disabled);
+                    let area = Textarea::new(&area)
+                        .themed(cx)
+                        .aria_label(label)
+                        .disabled(*disabled);
                     return h_flex()
                         .items_start()
                         .gap_1()
@@ -514,13 +523,14 @@ impl FieldForm {
                 let hint = self.hints.get(&row.key).cloned().unwrap_or_default();
                 let input = self.text(slot, value, hint.placeholder.or(placeholder), window, cx);
                 Input::new(&input)
+                    .themed(cx)
                     .aria_label(label)
                     .disabled(*disabled || hint.read_only)
                     .when(hint.expression, |input| {
                         input.prefix(
                             div()
                                 .text_xs()
-                                .text_color(cx.theme().muted_foreground)
+                                .text_color(cx.color(Token::TextMuted))
                                 .font_family(cx.theme().mono_font_family.clone())
                                 .child("{}"),
                         )
@@ -530,7 +540,10 @@ impl FieldForm {
             }
             Control::LongText { value } => {
                 let area = self.area(slot, value, None, placeholder, window, cx);
-                Textarea::new(&area).aria_label(label).into_any_element()
+                Textarea::new(&area)
+                    .themed(cx)
+                    .aria_label(label)
+                    .into_any_element()
             }
             Control::Number {
                 text,
@@ -553,6 +566,7 @@ impl FieldForm {
             } => {
                 let input = self.text(slot, value, None, window, cx);
                 Input::new(&input)
+                    .themed(cx)
                     .aria_label(label)
                     .disabled(*disabled)
                     .into_any_element()
@@ -622,21 +636,20 @@ impl FieldForm {
                         group
                             .p_2p5()
                             .border_1()
-                            .border_color(cx.theme().border)
-                            .rounded(cx.theme().radius)
+                            .border_color(cx.color(Token::BackgroundModifierBorder))
+                            .rounded(cx.radius())
                     })
                     .children(children)
                     .into_any_element()
             }
             Control::List(list) => self.list(row, id, list, window, cx),
             Control::Unsupported { value } => {
-                let theme = cx.theme();
                 let lines = value.lines().map(|line| div().child(line.to_string()));
                 v_flex()
                     .w_full()
                     .gap_1()
                     .text_xs()
-                    .text_color(theme.muted_foreground)
+                    .text_color(cx.color(Token::TextMuted))
                     .when(!value.is_empty(), |shown| {
                         shown.child(
                             v_flex()
@@ -644,9 +657,9 @@ impl FieldForm {
                                 .p_2()
                                 .max_h(px(160.))
                                 .overflow_y_scroll()
-                                .bg(theme.muted)
-                                .rounded(theme.radius)
-                                .font_family(theme.mono_font_family.clone())
+                                .bg(cx.color(Token::BackgroundPrimaryAlt))
+                                .rounded(cx.radius())
+                                .font_family(cx.theme().mono_font_family.clone())
                                 .children(lines),
                         )
                     })
@@ -676,6 +689,7 @@ impl FieldForm {
     ) -> AnyElement {
         let state = self.select(slot, value.as_deref(), options, window, cx);
         Select::new(&state)
+            .themed(cx)
             .accessibility_label(label)
             .placeholder(placeholder.unwrap_or_default())
             .cleanable(clearable)
@@ -684,7 +698,7 @@ impl FieldForm {
                 div()
                     .p_2()
                     .text_sm()
-                    .text_color(cx.theme().muted_foreground)
+                    .text_color(cx.color(Token::TextMuted))
                     .child("No matches")
             })
             .into_any_element()
@@ -731,7 +745,6 @@ impl FieldForm {
                 "suggestion-{}-{index}",
                 slot.id
             )))
-            .outline()
             .xsmall()
             .track_focus(stop)
             .label(label.clone())
@@ -741,7 +754,6 @@ impl FieldForm {
                 input.focus(window, cx);
             }))
         });
-        let theme = cx.theme();
         // Over the page: it would move otherwise, also under a click on it,
         // which ends the suggestions.
         let menu = shown.then(|| {
@@ -755,10 +767,10 @@ impl FieldForm {
                 .flex_wrap()
                 .gap_1()
                 .occlude()
-                .bg(theme.popover)
+                .bg(cx.color(Token::ModalBackground))
                 .border_1()
-                .border_color(theme.border)
-                .rounded(theme.radius)
+                .border_color(cx.color(Token::BackgroundModifierBorder))
+                .rounded(cx.radius())
                 .shadow_md()
                 .children(choices);
             deferred(menu)
@@ -950,7 +962,7 @@ impl FieldForm {
             .map(|row| self.row(row, row.key.clone(), window, cx))
             .collect();
         self.previous.clear();
-        let muted = cx.theme().muted_foreground;
+        let muted = cx.color(Token::TextMuted);
         let add = (!hidden.is_empty()).then(|| {
             h_flex()
                 .flex_wrap()
@@ -960,7 +972,6 @@ impl FieldForm {
                     let key = row.key.clone();
                     let label = field_label(row).to_string();
                     Button::new(SharedString::from(format!("reveal-{key}")))
-                        .outline()
                         .xsmall()
                         .icon(IconName::Plus)
                         .accessibility_label(format!("Add {label}"))
@@ -1001,7 +1012,7 @@ fn error_text(row: &FieldRow, cx: &App) -> Option<Div> {
         true => format!("Not saved: {error}"),
         false => error,
     };
-    let danger = cx.theme().danger;
+    let danger = cx.color(Token::TextError);
     Some(div().text_xs().text_color(danger).child(error))
 }
 
@@ -1013,11 +1024,10 @@ fn property(
     actions: Vec<Button>,
     cx: &App,
 ) -> AnyElement {
-    let theme = cx.theme();
     let notes = [
-        (&row.inherited, theme.muted_foreground),
-        (&row.description, theme.muted_foreground),
-        (&row.hint, theme.warning),
+        (&row.inherited, cx.color(Token::TextMuted)),
+        (&row.description, cx.color(Token::TextMuted)),
+        (&row.hint, cx.color(Token::TextWarning)),
     ];
     let notes = notes.into_iter().filter_map(|(note, color)| {
         let note = note.clone()?;
@@ -1033,7 +1043,7 @@ fn property(
                 .w(LABEL)
                 .min_h(px(32.))
                 .text_xs()
-                .text_color(theme.muted_foreground)
+                .text_color(cx.color(Token::TextMuted))
                 .child(
                     div()
                         .min_w_0()
@@ -1041,7 +1051,12 @@ fn property(
                         .child(field_label(row).to_string()),
                 )
                 .when(needed, |label| {
-                    label.child(div().pl_0p5().text_color(theme.danger).child("*"))
+                    label.child(
+                        div()
+                            .pl_0p5()
+                            .text_color(cx.color(Token::TextError))
+                            .child("*"),
+                    )
                 }),
         )
         .child(

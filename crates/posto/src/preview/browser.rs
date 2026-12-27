@@ -1,7 +1,8 @@
 //! The toolbar over the previewed page, after Safari's.
 
+use crate::theme::{ActiveColors as _, Token};
 use crate::ui::pane_toolbar;
-use gpui_kit::component::{h_flex, ActiveTheme as _};
+use gpui_kit::component::h_flex;
 use gpui_kit::{prelude::*, *};
 
 const URL_WIDTH: Pixels = px(420.);
@@ -32,13 +33,13 @@ impl BrowserToolbar {
                     .h(px(26.))
                     .px_2()
                     .justify_center()
-                    .rounded(cx.theme().radius)
-                    .bg(cx.theme().foreground.opacity(0.07))
+                    .rounded(cx.radius())
+                    .bg(cx.color(Token::BackgroundModifierHover))
                     .text_sm()
                     .children(self.host.map(|host| {
                         div()
                             .flex_none()
-                            .text_color(cx.theme().muted_foreground)
+                            .text_color(cx.color(Token::TextMuted))
                             .child(host)
                     }))
                     .child(div().min_w_0().truncate().child(self.route)),

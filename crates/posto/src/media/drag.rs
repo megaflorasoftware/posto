@@ -1,5 +1,6 @@
+use crate::theme::{ActiveColors as _, Token};
 use gpui_kit::assets::IconName;
-use gpui_kit::component::{h_flex, ActiveTheme as _, Icon, Sizable as _};
+use gpui_kit::component::{h_flex, Icon, Sizable as _};
 use gpui_kit::{prelude::*, *};
 use posto_engine::media::media_browser::{MarkdownMediaPick, MediaDragItem, MediaDragSelection};
 use posto_richtext::markdown::media::MediaKind;
@@ -74,17 +75,16 @@ impl Render for MediaDrag {
 }
 
 fn drag_label(icon: IconName, label: impl Into<SharedString>, cx: &App) -> impl IntoElement {
-    let theme = cx.theme();
     h_flex()
         .max_w(px(240.))
         .gap_1p5()
         .px_2p5()
         .py_1p5()
-        .rounded(theme.radius)
+        .rounded(cx.radius())
         .border_1()
-        .border_color(theme.primary)
-        .bg(theme.popover)
-        .text_color(theme.popover_foreground)
+        .border_color(cx.color(Token::InteractiveAccent))
+        .bg(cx.color(Token::ModalBackground))
+        .text_color(cx.color(Token::TextNormal))
         .shadow_md()
         .text_sm()
         .font_weight(FontWeight::MEDIUM)

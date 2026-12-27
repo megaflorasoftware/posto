@@ -4,11 +4,12 @@
 use super::fields::{FieldForm, FormEvent, FormLayout, ImageRequest, ImageTarget};
 use crate::media::MediaIndex;
 use crate::site::SiteSession;
+use crate::theme::{ActiveColors as _, Token};
 use crate::ui::Thumbnail;
 use gpui_kit::component::alert::Alert;
 use gpui_kit::component::button::Button;
 use gpui_kit::component::notification::Notification;
-use gpui_kit::component::{h_flex, v_flex, ActiveTheme as _, Sizable as _, WindowExt as _};
+use gpui_kit::component::{h_flex, v_flex, Sizable as _, WindowExt as _};
 use gpui_kit::{prelude::*, *};
 use posto_core::project::media_library::ImageLibraryAsset;
 use posto_core::{MediaLibrary, ValuePath};
@@ -213,7 +214,7 @@ impl LibraryField {
             }
         };
         let thumbnail = super::image::takes_image(thumbnail, accepts, dropped, cx);
-        let muted = cx.theme().muted_foreground;
+        let muted = cx.color(Token::TextMuted);
         let line = |text: SharedString| div().truncate().text_xs().text_color(muted).child(text);
         let status = match (missing, alt) {
             (true, _) => Some("The selected image entry is missing.".to_string()),
@@ -232,7 +233,6 @@ impl LibraryField {
                 .child(
                     h_flex().child(
                         Button::new("replace-image")
-                            .outline()
                             .xsmall()
                             .label(if empty { "Choose…" } else { "Replace…" })
                             .on_click(cx.listener(|this, _, _, cx| this.choose(cx))),

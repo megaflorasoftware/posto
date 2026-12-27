@@ -1,7 +1,9 @@
+use super::frame::inner_radius;
+use crate::theme::{ActiveColors as _, Token};
 use gpui_kit::assets::IconName;
 use gpui_kit::component::command::{Command, CommandItem, CommandState};
 use gpui_kit::component::spinner::Spinner;
-use gpui_kit::component::{h_flex, v_flex, ActiveTheme as _, Icon, Sizable as _, WindowExt as _};
+use gpui_kit::component::{h_flex, v_flex, Icon, Sizable as _, WindowExt as _};
 use gpui_kit::{prelude::*, *};
 use posto_engine::spotlight::{highlight_ranges, spotlight_filter, SpotlightItem};
 use std::rc::Rc;
@@ -111,7 +113,7 @@ impl<T: 'static> PaletteBuilder<T> {
             Rc::new(move |_, cx| {
                 Icon::new(icon)
                     .small()
-                    .text_color(cx.theme().muted_foreground)
+                    .text_color(cx.color(Token::TextMuted))
                     .into_any_element()
             })
         })
@@ -164,9 +166,9 @@ impl<T: 'static> Render for Palette<T> {
             CommandItem::new()
                 .label(item.label.clone())
                 .child(move |window, cx| {
-                    let muted = cx.theme().muted_foreground;
+                    let muted = cx.color(Token::TextMuted);
                     let mark = HighlightStyle {
-                        background_color: Some(cx.theme().yellow.opacity(0.35)),
+                        background_color: Some(cx.color(Token::HighlightBackground).opacity(0.6)),
                         ..HighlightStyle::default()
                     };
                     let label = StyledText::new(label.clone())
@@ -205,13 +207,10 @@ impl<T: 'static> Render for Palette<T> {
             )
             // Its background would show past the dialog's corners. They are
             // rounder than this by the width of the dialog's border.
-            .rounded(cx.theme().radius_lg - px(1.))
+            .rounded(inner_radius(cx))
             .max_h(px(420.))
             .empty(move |_, _, cx| {
-                let empty = div()
-                    .p_4()
-                    .text_sm()
-                    .text_color(cx.theme().muted_foreground);
+                let empty = div().p_4().text_sm().text_color(cx.color(Token::TextMuted));
                 match loading {
                     true => empty.child(Spinner::new().small()),
                     false => empty.child(nothing_found.clone()),

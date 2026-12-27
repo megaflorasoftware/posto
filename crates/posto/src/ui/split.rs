@@ -1,4 +1,4 @@
-use gpui_kit::component::ActiveTheme as _;
+use crate::theme::{ActiveColors as _, Token};
 use gpui_kit::{prelude::*, *};
 
 /// A divider position stored as a share of its container, so panes keep their
@@ -90,11 +90,11 @@ pub const DIVIDER: Pixels = px(1.);
 pub fn divider(id: &'static str, split: &Entity<Split>, color: Hsla, cx: &App) -> impl IntoElement {
     let dragging = split.read(cx).dragging;
     let color = if dragging {
-        cx.theme().drag_border
+        cx.color(Token::InteractiveAccent)
     } else {
         color
     };
-    let active = cx.theme().drag_border;
+    let active = cx.color(Token::InteractiveAccent);
     div()
         .relative()
         .flex_none()
@@ -153,8 +153,11 @@ pub fn split_handle(
 /// A short bar in the middle of a strip as high as its parent, to drag
 /// sideways. The caller gives it its place and width.
 pub fn grip(id: &'static str, dragging: bool, cx: &App) -> Stateful<Div> {
-    let active = cx.theme().drag_border;
-    let color = if dragging { active } else { cx.theme().input };
+    let active = cx.color(Token::InteractiveAccent);
+    let color = match dragging {
+        true => active,
+        false => cx.color(Token::BackgroundModifierBorderHover),
+    };
     div()
         .id(id)
         .group(id)

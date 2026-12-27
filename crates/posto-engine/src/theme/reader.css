@@ -1,0 +1,598 @@
+/* What Obsidian 1.16 gives the variables a theme builds on. A theme often sets
+   only some of these, and the rest has to follow. Each is where Obsidian has it,
+   on the body or on one of its two classes, because that decides whether a
+   theme's own rule wins. */
+body {
+  --accent-h: 258;
+  --accent-s: 88%;
+  --accent-l: 66%;
+  --color-accent-hsl: var(--accent-h), var(--accent-s), var(--accent-l);
+  --color-accent: hsl(var(--accent-h), var(--accent-s), var(--accent-l));
+  --background-primary: var(--color-base-00);
+  --background-primary-alt: var(--color-base-10);
+  --background-secondary: var(--color-base-20);
+  --modal-background: var(--background-primary);
+  --background-modifier-hover: color-mix(in oklch, var(--mono-100) 6.7%, transparent);
+  --background-modifier-active-hover: color-mix(
+    in oklch,
+    var(--interactive-accent) 10%,
+    transparent
+  );
+  --background-modifier-border: var(--color-base-30);
+  --background-modifier-border-hover: var(--color-base-35);
+  --background-modifier-border-focus: var(--color-base-40);
+  --background-modifier-error-rgb: var(--color-red-rgb);
+  --background-modifier-error: var(--color-red);
+  --background-modifier-success-rgb: var(--color-green-rgb);
+  --background-modifier-success: var(--color-green);
+  --background-modifier-message: color-mix(in oklch, black 90%, transparent);
+  --interactive-accent-hsl: var(--color-accent-hsl);
+  --text-normal: var(--color-base-100);
+  --text-muted: var(--color-base-70);
+  --text-faint: var(--color-base-50);
+  --text-on-accent: white;
+  --text-on-accent-inverted: black;
+  --text-success: var(--color-green);
+  --text-warning: var(--color-orange);
+  --text-error: var(--color-red);
+  --text-accent: var(--color-accent);
+  --text-accent-hover: var(--color-accent-2);
+  --text-highlight-bg-rgb: 255, 208, 0;
+  /* The old name, which most themes still set. */
+  --text-highlight-bg: color-mix(in oklch, var(--color-yellow) 30%, transparent);
+  --icon-color-active: var(--text-accent);
+  --caret-color: var(--text-normal);
+  --link-color: var(--text-accent);
+  --code-background: var(--background-primary-alt);
+  --code-normal: var(--text-normal);
+  --code-comment: var(--text-faint);
+  --code-function: var(--color-yellow);
+  --code-important: var(--color-orange);
+  --code-keyword: var(--color-pink);
+  --code-operator: var(--color-red);
+  --code-property: var(--color-cyan);
+  --code-punctuation: var(--text-muted);
+  --code-string: var(--color-green);
+  --code-tag: var(--color-red);
+  --code-value: var(--color-purple);
+  --scrollbar-thumb-bg: color-mix(in oklch, var(--mono-100) 10%, transparent);
+  --interactive-normal: var(--color-base-00);
+  --interactive-hover: var(--color-base-10);
+  --interactive-accent: var(--color-accent-1);
+  --interactive-accent-hover: var(--color-accent-2);
+  --text-selection: color-mix(in oklch, var(--interactive-accent) 20%, transparent);
+  --highlight-background: var(--text-highlight-bg);
+
+  /* What isn't about colors. */
+  --font-default: sans-serif;
+  --font-interface-override: "??";
+  --font-interface-theme: "??";
+  --default-font: "??";
+  --font-interface:
+    var(--font-interface-override), var(--font-interface-theme), var(--default-font, "??"),
+    var(--font-default);
+  --font-text-override: "??";
+  --font-text-theme: "??";
+  --font-text: var(--font-text-override), var(--font-text-theme), var(--font-default);
+  --font-monospace-override: "??";
+  --font-monospace-theme: "??";
+  --font-monospace-default: monospace;
+  --font-monospace:
+    var(--font-monospace-override), var(--font-monospace-theme), var(--font-monospace-default);
+  --font-text-size: 16px;
+  --font-preferred-size: var(--font-text-size);
+  --font-smallest: 0.8em;
+  --font-smaller: 0.875em;
+  --font-small: 0.933em;
+  --font-ui-smaller: 12px;
+  --font-ui-small: 13px;
+  --font-ui-medium: 15px;
+  --font-ui-large: 20px;
+  --font-thin: 100;
+  --font-extralight: 200;
+  --font-light: 300;
+  --font-normal: 400;
+  --font-medium: 500;
+  --font-semibold: 600;
+  --font-bold: 700;
+  --font-extrabold: 800;
+  --font-black: 900;
+  --font-weight: var(--font-normal);
+  --line-height-normal: 1.5;
+  --line-height-tight: 1.3;
+  --p-spacing: 1rem;
+  --heading-spacing: calc(var(--p-spacing) * 2.5);
+  --file-line-width: 700px;
+  --bold-modifier: 200;
+  --bold-weight: calc(var(--font-weight) + var(--bold-modifier));
+  --bold-color: inherit;
+  --italic-color: inherit;
+  --italic-weight: inherit;
+  --h1-color: inherit;
+  --h2-color: inherit;
+  --h3-color: inherit;
+  --h4-color: inherit;
+  --h5-color: inherit;
+  --h6-color: inherit;
+  --h1-font: inherit;
+  --h2-font: inherit;
+  --h3-font: inherit;
+  --h4-font: inherit;
+  --h5-font: inherit;
+  --h6-font: inherit;
+  --h1-style: normal;
+  --h2-style: normal;
+  --h3-style: normal;
+  --h4-style: normal;
+  --h5-style: normal;
+  --h6-style: normal;
+  --h1-size: 1.618em;
+  --h2-size: 1.462em;
+  --h3-size: 1.318em;
+  --h4-size: 1.188em;
+  --h5-size: 1.076em;
+  --h6-size: 1em;
+  --h1-line-height: 1.2;
+  --h2-line-height: 1.2;
+  --h3-line-height: 1.3;
+  --h4-line-height: 1.4;
+  --h5-line-height: var(--line-height-normal);
+  --h6-line-height: var(--line-height-normal);
+  --link-weight: var(--font-weight);
+  --link-decoration: underline;
+  --link-external-color: var(--text-accent);
+  --link-external-decoration: underline;
+  --radius-s: 4px;
+  --radius-m: 8px;
+  --radius-l: 12px;
+  --radius-xl: 24px;
+  --size-2-1: 2px;
+  --size-2-2: 4px;
+  --size-2-3: 6px;
+  --size-4-1: 4px;
+  --size-4-2: 8px;
+  --size-4-3: 12px;
+  --size-4-4: 16px;
+  --size-4-5: 20px;
+  --size-4-6: 24px;
+  --size-4-8: 32px;
+  --size-4-9: 36px;
+  --size-4-12: 48px;
+  --size-4-16: 64px;
+  --size-4-18: 72px;
+  --border-width: 1px;
+  --code-size: var(--font-smaller);
+  --code-radius: var(--radius-m);
+  --code-border-width: 0px;
+  --code-border-color: var(--background-modifier-border);
+  --code-padding-x: var(--size-4-5);
+  --code-padding-y: var(--size-4-4);
+  --code-inline-radius: var(--radius-s);
+  --code-inline-border-width: 0px;
+  --blockquote-border-thickness: 2px;
+  --blockquote-border-color: var(--interactive-accent);
+  --blockquote-font-style: normal;
+  --blockquote-color: inherit;
+  --blockquote-background-color: transparent;
+  --hr-color: var(--background-modifier-border);
+  --hr-thickness: 2px;
+  --image-radius: 4px;
+  --list-spacing: 0.075em;
+  --list-marker-color: var(--text-faint);
+  --checklist-done-decoration: line-through;
+  --checklist-done-color: var(--text-muted);
+  --checkbox-radius: var(--radius-s);
+  --checkbox-size: var(--font-text-size);
+  --checkbox-color: var(--interactive-accent);
+  --checkbox-border-color: var(--text-faint);
+  --checkbox-marker-color: var(--background-primary);
+  --table-background: transparent;
+  --table-border-width: 1px;
+  --table-border-color: var(--background-modifier-border);
+  --table-line-height: var(--line-height-tight);
+  --table-text-size: var(--font-preferred-size);
+  --table-text-color: inherit;
+  --table-header-background: var(--table-background);
+  --table-header-border-width: var(--table-border-width);
+  --table-header-border-color: var(--table-border-color);
+  --table-header-font: inherit;
+  --table-header-size: var(--table-text-size);
+  --table-header-weight: calc(var(--font-weight) + var(--bold-modifier));
+  --table-header-color: var(--text-normal);
+  --table-row-alt-background: var(--table-background);
+  --table-row-last-border-width: var(--table-border-width);
+  --table-column-first-border-width: var(--table-border-width);
+  --table-column-alt-background: var(--table-background);
+  --background-modifier-form-field: var(--color-base-00);
+  --input-radius: 5px;
+  --input-border-width: var(--border-width);
+  --input-font-weight: var(--font-normal);
+  --button-radius: var(--input-radius);
+  --nav-item-radius: var(--radius-m);
+  --nav-item-size: var(--font-ui-small);
+  --nav-item-color: var(--text-muted);
+  --nav-item-weight: inherit;
+  --menu-radius: var(--radius-m);
+  --menu-background: var(--background-secondary);
+  --menu-border-width: var(--border-width);
+  --menu-border-color: var(--background-modifier-border-hover);
+  --modal-radius: var(--radius-l);
+  --modal-border-width: var(--border-width);
+  --modal-border-color: var(--background-modifier-border-hover);
+}
+.theme-light {
+  --mono-rgb-0: 255, 255, 255;
+  --mono-rgb-100: 0, 0, 0;
+  --mono-0: white;
+  --mono-100: black;
+  --color-base-00: #ffffff;
+  --color-base-05: #fcfcfc;
+  --color-base-10: #fafafa;
+  --color-base-20: #f6f6f6;
+  --color-base-25: #efefef;
+  --color-base-30: #e4e4e4;
+  --color-base-35: #dadada;
+  --color-base-40: #bdbdbd;
+  --color-base-50: #ababab;
+  --color-base-60: #707070;
+  --color-base-70: #5c5c5c;
+  --color-base-100: #222222;
+  --color-red-rgb: 233, 49, 71;
+  --color-orange-rgb: 236, 117, 0;
+  --color-yellow-rgb: 224, 172, 0;
+  --color-green-rgb: 8, 185, 78;
+  --color-cyan-rgb: 0, 191, 188;
+  --color-blue-rgb: 8, 109, 221;
+  --color-purple-rgb: 120, 82, 238;
+  --color-pink-rgb: 213, 57, 132;
+  --color-red: #e93147;
+  --color-orange: #ec7500;
+  --color-yellow: #e0ac00;
+  --color-green: #08b94e;
+  --color-cyan: #00bfbc;
+  --color-blue: #086ddd;
+  --color-purple: #7852ee;
+  --color-pink: #d53984;
+  --color-accent-1: hsl(
+    calc(var(--accent-h) - 1),
+    calc(var(--accent-s) * 1.01),
+    calc(var(--accent-l) * 1.075)
+  );
+  --color-accent-2: hsl(
+    calc(var(--accent-h) - 3),
+    calc(var(--accent-s) * 1.02),
+    calc(var(--accent-l) * 1.15)
+  );
+  --background-secondary-alt: var(--color-base-05);
+  --background-modifier-cover: rgba(220, 220, 220, 0.4);
+}
+.theme-dark {
+  --mono-rgb-0: 0, 0, 0;
+  --mono-rgb-100: 255, 255, 255;
+  --mono-0: black;
+  --mono-100: white;
+  --color-base-00: #1c1c1c;
+  --color-base-05: #212121;
+  --color-base-10: #232323;
+  --color-base-20: #282828;
+  --color-base-25: #2e2e2e;
+  --color-base-30: #333333;
+  --color-base-35: #3f3f3f;
+  --color-base-40: #555555;
+  --color-base-50: #666666;
+  --color-base-60: #999999;
+  --color-base-70: #b3b3b3;
+  --color-base-100: #dadada;
+  --color-red-rgb: 251, 70, 76;
+  --color-orange-rgb: 233, 151, 63;
+  --color-yellow-rgb: 224, 222, 113;
+  --color-green-rgb: 68, 207, 110;
+  --color-cyan-rgb: 83, 223, 221;
+  --color-blue-rgb: 2, 122, 255;
+  --color-purple-rgb: 168, 130, 255;
+  --color-pink-rgb: 250, 153, 205;
+  --color-red: #fb464c;
+  --color-orange: #e9973f;
+  --color-yellow: #e0de71;
+  --color-green: #44cf6e;
+  --color-cyan: #53dfdd;
+  --color-blue: #027aff;
+  --color-purple: #a882ff;
+  --color-pink: #fa99cd;
+  --color-accent-1: hsl(
+    calc(var(--accent-h) - 3),
+    calc(var(--accent-s) * 1.02),
+    calc(var(--accent-l) * 1.15)
+  );
+  --color-accent-2: hsl(
+    calc(var(--accent-h) - 5),
+    calc(var(--accent-s) * 1.05),
+    calc(var(--accent-l) * 1.29)
+  );
+  --background-modifier-form-field: var(--color-base-25);
+  --interactive-normal: var(--color-base-30);
+  --interactive-hover: var(--color-base-35);
+  --interactive-accent: var(--color-accent);
+  --interactive-accent-hover: var(--color-accent-1);
+  --text-accent: var(--color-accent-1);
+  --text-selection: color-mix(in oklch, var(--interactive-accent) 33%, transparent);
+  --background-secondary-alt: var(--color-base-30);
+  --background-modifier-cover: rgba(10, 10, 10, 0.4);
+}
+
+/* How Obsidian's elements come by their looks. */
+:root {
+  --h1-weight: 700;
+  --h2-weight: 680;
+  --h3-weight: 660;
+  --h4-weight: 640;
+  --h5-weight: 620;
+  --h6-weight: 600;
+}
+body {
+  color: var(--text-normal);
+  background-color: var(--background-primary);
+  font-family: var(--font-interface);
+  font-size: var(--font-ui-medium);
+  line-height: var(--line-height-tight);
+}
+th {
+  font-weight: bold;
+}
+.tree-item-self {
+  border-radius: var(--nav-item-radius);
+  color: var(--nav-item-color);
+  font-size: var(--nav-item-size);
+  font-weight: var(--nav-item-weight);
+}
+.tree-item-self.is-active {
+  color: var(--nav-item-color-active);
+  background-color: var(--nav-item-background-active);
+}
+.markdown-preview-view {
+  font-size: var(--font-preferred-size);
+  font-family: var(--font-text);
+  line-height: var(--line-height-normal);
+  color: var(--text-normal);
+}
+.markdown-preview-view.is-readable-line-width .markdown-preview-sizer {
+  max-width: var(--file-line-width);
+}
+h1,
+h2,
+h3,
+h4,
+h5,
+h6,
+.markdown-rendered p,
+.markdown-rendered pre,
+.markdown-rendered table,
+.markdown-rendered ul {
+  margin-block-start: var(--p-spacing);
+  margin-block-end: var(--p-spacing);
+}
+.markdown-rendered
+  div:is(.el-blockquote, .el-p, .el-pre, .el-table, .el-ul, .el-ol)
+  + div
+  > :is(h1, h2, h3, h4, h5, h6) {
+  margin-top: var(--heading-spacing);
+}
+h1,
+.markdown-rendered h1 {
+  --font-weight: var(--h1-weight);
+  line-height: var(--h1-line-height);
+  font-size: var(--h1-size);
+  color: var(--h1-color);
+  font-weight: var(--font-weight);
+  font-style: var(--h1-style);
+  font-family: var(--h1-font);
+}
+h2,
+.markdown-rendered h2 {
+  --font-weight: var(--h2-weight);
+  line-height: var(--h2-line-height);
+  font-size: var(--h2-size);
+  color: var(--h2-color);
+  font-weight: var(--font-weight);
+  font-style: var(--h2-style);
+  font-family: var(--h2-font);
+}
+h3,
+.markdown-rendered h3 {
+  --font-weight: var(--h3-weight);
+  line-height: var(--h3-line-height);
+  font-size: var(--h3-size);
+  color: var(--h3-color);
+  font-weight: var(--font-weight);
+  font-style: var(--h3-style);
+  font-family: var(--h3-font);
+}
+h4,
+.markdown-rendered h4 {
+  --font-weight: var(--h4-weight);
+  line-height: var(--h4-line-height);
+  font-size: var(--h4-size);
+  color: var(--h4-color);
+  font-weight: var(--font-weight);
+  font-style: var(--h4-style);
+  font-family: var(--h4-font);
+}
+h5,
+.markdown-rendered h5 {
+  --font-weight: var(--h5-weight);
+  line-height: var(--h5-line-height);
+  font-size: var(--h5-size);
+  color: var(--h5-color);
+  font-weight: var(--font-weight);
+  font-style: var(--h5-style);
+  font-family: var(--h5-font);
+}
+h6,
+.markdown-rendered h6 {
+  --font-weight: var(--h6-weight);
+  line-height: var(--h6-line-height);
+  font-size: var(--h6-size);
+  color: var(--h6-color);
+  font-weight: var(--font-weight);
+  font-style: var(--h6-style);
+  font-family: var(--h6-font);
+}
+strong {
+  font-weight: calc(var(--font-weight) + var(--bold-modifier));
+  color: var(--bold-color);
+}
+em {
+  font-style: italic;
+  color: var(--italic-color);
+}
+a {
+  --font-weight: var(--link-weight);
+  color: var(--link-color);
+  font-weight: var(--link-weight);
+  text-decoration-line: var(--link-decoration);
+}
+.external-link {
+  color: var(--link-external-color);
+  text-decoration-line: var(--link-external-decoration);
+}
+.markdown-rendered code {
+  color: var(--code-normal);
+  font-family: var(--font-monospace);
+  font-size: var(--code-inline-size, var(--code-size));
+  background-color: var(--code-inline-background, var(--code-background));
+  border-radius: var(--code-inline-radius);
+  border: var(--code-inline-border-width) solid
+    var(--code-inline-border-color, var(--code-border-color));
+}
+.markdown-rendered pre {
+  padding: var(--code-padding-y) var(--code-padding-x);
+  background-color: var(--code-background);
+  border-radius: var(--code-radius);
+  border: var(--code-border-width) solid var(--code-border-color);
+}
+.markdown-rendered pre code {
+  --code-inline-size: var(--code-size);
+  border: none;
+  border-radius: 0;
+  padding: 0;
+  background-color: transparent;
+}
+code[class*="language-"] {
+  color: var(--code-normal);
+  background: none;
+  font-family: var(--font-monospace);
+  text-align: left;
+  line-height: var(--line-height-normal);
+}
+.markdown-rendered blockquote {
+  color: var(--blockquote-color);
+  font-style: var(--blockquote-font-style);
+  background-color: var(--blockquote-background-color);
+  border-inline-start: var(--blockquote-border-thickness) solid var(--blockquote-border-color);
+  padding-top: 0;
+  padding-bottom: 0;
+  padding-inline-start: var(--size-4-6);
+}
+.markdown-rendered blockquote > :first-child {
+  margin-top: 0;
+}
+.markdown-rendered blockquote > :last-child {
+  margin-bottom: 0;
+}
+.markdown-rendered ul > li {
+  padding-top: var(--list-spacing);
+  padding-bottom: var(--list-spacing);
+}
+ul > li.task-list-item[data-task="x"] {
+  text-decoration: var(--checklist-done-decoration);
+  color: var(--checklist-done-color);
+}
+input[type="checkbox"] {
+  border-radius: var(--checkbox-radius);
+  border: 1px solid var(--checkbox-border-color);
+}
+input[type="checkbox"]:checked {
+  background-color: var(--checkbox-color);
+  border-color: var(--checkbox-color);
+}
+hr,
+.markdown-rendered hr {
+  border: none;
+  border-top: var(--hr-thickness) solid;
+  border-color: var(--hr-color);
+}
+.markdown-rendered table {
+  line-height: var(--table-line-height);
+}
+.markdown-rendered th,
+.markdown-rendered td {
+  padding: var(--size-2-2) var(--size-4-2);
+  border: var(--table-border-width) solid var(--table-border-color);
+}
+.markdown-rendered td {
+  font-size: var(--table-text-size);
+  color: var(--table-text-color);
+}
+.markdown-rendered th {
+  font-size: var(--table-header-size);
+  font-weight: var(--table-header-weight);
+  color: var(--table-header-color);
+  font-family: var(--table-header-font);
+  line-height: var(--line-height-tight);
+}
+.markdown-rendered thead tr {
+  background-color: var(--table-header-background);
+}
+.markdown-rendered thead tr > th {
+  border-top-width: var(--table-header-border-width);
+  border-color: var(--table-header-border-color);
+}
+.markdown-rendered thead tr > th:first-child,
+.markdown-rendered tbody tr > td:first-child {
+  border-left-width: var(--table-column-first-border-width);
+}
+.markdown-rendered tbody tr {
+  background-color: var(--table-background);
+}
+.markdown-rendered tbody tr:nth-child(odd) {
+  background-color: var(--table-row-alt-background);
+}
+.internal-embed img {
+  border-radius: var(--image-radius);
+}
+button {
+  --text-color: var(--text-normal);
+  color: var(--text-color);
+  font-size: var(--font-ui-small);
+  border-radius: var(--button-radius);
+  border: 0;
+  padding: var(--size-4-1) var(--size-4-3);
+  font-weight: var(--input-font-weight);
+  font-family: inherit;
+}
+button:not(.clickable-icon) {
+  color: var(--text-color);
+  background-color: var(--interactive-normal);
+}
+button.mod-cta {
+  background-color: var(--interactive-accent);
+  --text-color: var(--text-on-accent);
+}
+input[type="text"] {
+  background: var(--background-modifier-form-field);
+  border: var(--input-border-width) solid var(--background-modifier-border);
+  color: var(--text-normal);
+  font-family: inherit;
+  font-size: var(--font-ui-small);
+  border-radius: var(--input-radius);
+}
+.menu {
+  border: var(--menu-border-width) solid var(--menu-border-color);
+  background-color: var(--menu-background);
+  border-radius: var(--menu-radius);
+}
+.modal {
+  background-color: var(--modal-background);
+  border-radius: var(--modal-radius);
+  border: var(--modal-border-width) solid var(--modal-border-color);
+}

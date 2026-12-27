@@ -8,10 +8,11 @@
 //! failures get a dialog.
 
 use crate::about::{NAME, VERSION};
+use crate::theme::{ActiveColors as _, Token};
 use gpui_kit::component::dialog::DialogButtonProps;
 use gpui_kit::component::notification::Notification;
 use gpui_kit::component::progress::Progress;
-use gpui_kit::component::{v_flex, ActiveTheme as _, WindowExt as _};
+use gpui_kit::component::{v_flex, WindowExt as _};
 use gpui_kit::{prelude::*, *};
 use posto_updater::{Installed, Update, Updater};
 
@@ -296,7 +297,7 @@ impl Render for DownloadProgress {
             .child(
                 div()
                     .text_xs()
-                    .text_color(cx.theme().muted_foreground)
+                    .text_color(cx.color(Token::TextMuted))
                     .child(progress_label(self.received, self.total)),
             )
     }

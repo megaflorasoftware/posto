@@ -4,9 +4,10 @@
 use super::{path_string, PaneView, Workspace};
 use crate::backend::run;
 use crate::media::{file_icon, MediaFile, Wanted};
+use crate::theme::{ActiveColors as _, Token};
 use crate::ui::{DrawLeading, Palette, Thumbnail};
 use gpui_kit::assets::IconName;
-use gpui_kit::component::{ActiveTheme as _, Icon, Sizable as _};
+use gpui_kit::component::{Icon, Sizable as _};
 use gpui_kit::{prelude::*, *};
 use posto_backend::settings;
 use posto_core::FileEntry;
@@ -33,7 +34,7 @@ fn icon(icon: IconName) -> DrawLeading {
     Rc::new(move |_, cx| {
         let icon = Icon::new(icon)
             .small()
-            .text_color(cx.theme().muted_foreground);
+            .text_color(cx.color(Token::TextMuted));
         leading_box().child(icon).into_any_element()
     })
 }
@@ -45,10 +46,10 @@ fn picture(path: Option<String>) -> DrawLeading {
     if !image {
         return icon(file_icon(path.as_deref().unwrap_or_default()));
     }
-    Rc::new(move |_, _| {
+    Rc::new(move |_, cx| {
         leading_box()
             .overflow_hidden()
-            .rounded(px(4.))
+            .rounded(cx.radius_small())
             .child(Thumbnail::new(path.clone(), 96))
             .into_any_element()
     })
@@ -194,9 +195,9 @@ fn recent_project_icon(favicons: Favicons, root: String) -> DrawLeading {
     Rc::new(move |_, cx| {
         let favicon = favicons.borrow().get(&root).cloned();
         let (radius, background, color) = (
-            cx.theme().radius,
-            cx.theme().muted,
-            cx.theme().muted_foreground,
+            cx.radius(),
+            cx.color(Token::BackgroundPrimaryAlt),
+            cx.color(Token::TextMuted),
         );
         let folder = move || {
             div()

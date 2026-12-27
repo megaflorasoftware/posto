@@ -6,7 +6,7 @@
 The binary is a debug build with the `driver` feature. The app is used through
 gpui-kit's driver; the pictures are of the whole screen, so they also show what
 GPUI doesn't draw: the preview page, and which of the two is in front. Needs
-Pillow, node and git. The app's own data goes to a temp folder, but the test
+Pillow, node and git, and the network for importing a theme. The app's own data goes to a temp folder, but the test
 copies text, which replaces what's on the clipboard.
 """
 
@@ -207,7 +207,22 @@ def main():
     app.picture("07-branch-menu")
     app.do("key escape", 'click "label:Deployment status"', pause=2)
     app.picture("08-deployments")
-    app.do('click "label:Deployment status"', f"key {MOD}-,", pause=1.5)
+    app.do('click "label:Themes"', pause=1.5)
+    app.picture("08b-themes")
+    app.do('click "label:Install Theme…"', pause=6)
+    app.do('type "minimal"', pause=2)
+    app.picture("08c-search-themes")
+    app.do('click "label:Install: Minimal"')
+    imported = []
+    for _ in range(20):
+        imported = list((root / "app").rglob("kepano.obsidian-minimal.json"))
+        if imported:
+            break
+        time.sleep(1)
+    app.picture("08d-imported-theme")
+    colors = json.loads(imported[0].read_text(encoding="utf-8")) if imported else {}
+    check("imports a theme", all("text-normal" in colors.get(side, {}) for side in ("light", "dark")))
+    app.do('click "label:Themes"', f"key {MOD}-,", pause=1.5)
     app.picture("09-settings")
     app.do("key escape", f"key {MOD}-shift-f", pause=1.5)
     app.picture("10-editor-only")

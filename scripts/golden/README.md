@@ -60,3 +60,9 @@ are recorded from Rust where a behaviour changes on purpose:
 `crates/posto-core/tests/golden/project.json`, parts of `mdx.json` (which
 `mdx.mjs` keeps) and `crates/posto-engine/tests/golden/forms.json`, which
 `POSTO_RECORD=1 cargo test -p posto-engine --test forms_golden` writes.
+
+## Theme stylesheets (`crates/posto-engine`)
+
+`theme-css.mjs` asks Chromium, which Obsidian runs in, what variables and colors
+come down to, and writes `crates/posto-engine/tests/golden/theme_css.json`. The
+script says how to run it.

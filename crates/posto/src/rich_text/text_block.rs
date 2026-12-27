@@ -31,6 +31,8 @@ pub struct Decorations {
     /// Inline code.
     pub code: Vec<Range<usize>>,
     pub code_color: Hsla,
+    pub code_radius: Pixels,
+    pub code_line: Option<(Pixels, Hsla)>,
     /// Search matches.
     pub matches: Vec<(Range<usize>, Hsla)>,
     /// Words the spell checker doesn't know.
@@ -47,10 +49,14 @@ const BLUR_STRENGTH: f32 = 0.075;
 pub struct TextBlock {
     start: usize,
     metrics: TextMetrics,
+    /// What most of the text is in, which the rest is lined up with.
+    font: Font,
     content: Vec<InlineContent>,
     decorations: Decorations,
     boxes: TextBoxes,
     blur: Pixels,
+    /// How much of the room beside each row is to its left.
+    align: f32,
 }
 
 impl TextBlock {
@@ -58,6 +64,7 @@ impl TextBlock {
     pub fn new(
         start: usize,
         metrics: TextMetrics,
+        font: Font,
         content: Vec<InlineContent>,
         decorations: Decorations,
         boxes: &TextBoxes,
@@ -65,11 +72,19 @@ impl TextBlock {
         Self {
             start,
             metrics,
+            font,
             content,
             decorations,
             boxes: boxes.clone(),
             blur: px(0.),
+            align: 0.,
         }
+    }
+
+    /// Moves rows by this share of the room beside them.
+    pub fn aligned(mut self, share: f32) -> Self {
+        self.align = share;
+        self
     }
 
     /// Draws the text out of focus, with this for the blur's deviation, and nothing of the caret or
@@ -90,6 +105,8 @@ impl TextBlock {
         self.decorations = Decorations {
             code: std::mem::take(&mut self.decorations.code),
             code_color: self.decorations.code_color,
+            code_radius: self.decorations.code_radius,
+            code_line: self.decorations.code_line,
             placeholder: self.decorations.placeholder.take(),
             ..Decorations::default()
         };
@@ -123,6 +140,7 @@ fn soften(run: &mut TextRun) {
 /// Shapes once, then wraps at whatever width layout settles on.
 struct Wrapped {
     paragraph: Paragraph,
+    align: f32,
     last: RefCell<Option<(Option<Pixels>, Rc<TextLayout>)>>,
 }
 
@@ -132,7 +150,7 @@ impl Wrapped {
         if let Some((_, layout)) = last.as_ref().filter(|(at, _)| *at == width) {
             return layout.clone();
         }
-        let layout = Rc::new(self.paragraph.wrap(width));
+        let layout = Rc::new(self.paragraph.wrap(width).aligned(self.align));
         *last = Some((width, layout.clone()));
         layout
     }
@@ -189,6 +207,7 @@ impl Element for TextBlock {
         let paragraph = Paragraph::shape(content, line_height, tab_width, window);
         let wrapped = Rc::new(Wrapped {
             paragraph,
+            align: self.align,
             last: RefCell::default(),
         });
         let id = window.request_measured_layout(Style::default(), {
@@ -201,7 +220,11 @@ impl Element for TextBlock {
                 });
                 let natural = wrapped.paragraph.natural_width().ceil();
                 let layout = wrapped.at(width);
-                let width = width.map_or(natural, |width| width.min(natural));
+                let width = match width {
+                    // Where a row is depends on all the room there is.
+                    Some(width) if wrapped.align > 0. => width,
+                    width => width.map_or(natural, |width| width.min(natural)),
+                };
                 size(known.width.unwrap_or(width), layout.size.height)
             }
         });
@@ -253,7 +276,12 @@ impl Element for TextBlock {
             for mut rect in layout.rects(range.clone(), px(0.)) {
                 rect.origin += origin + point(px(-2.), px(2.));
                 rect.size = rect.size + size(px(4.), px(-4.));
-                window.paint_quad(fill(rect, decorations.code_color).corner_radii(px(4.)));
+                let mut pill =
+                    fill(rect, decorations.code_color).corner_radii(decorations.code_radius);
+                if let Some((width, color)) = decorations.code_line {
+                    pill = pill.border_widths(width).border_color(color);
+                }
+                window.paint_quad(pill);
             }
         }
         for (range, color) in &decorations.matches {
@@ -285,8 +313,14 @@ impl Element for TextBlock {
                     .ok();
             }
         }
+        let text = cx.text_system().clone();
+        let (font, size_of_text) = (text.resolve_font(&self.font), self.metrics.font_size);
+        // Some systems have what's below the line as a negative number.
+        let below = text.descent(font, size_of_text).abs();
+        let rise = text.ascent(font, size_of_text) - below;
+        let baseline = |height: Pixels| (height + rise) / 2.;
         for offset in self.copies() {
-            layout.paint(origin + offset, window, cx);
+            layout.paint(origin + offset, baseline, window, cx);
         }
         for range in &decorations.misspelled {
             for rect in layout.rects(range.clone(), px(0.)) {

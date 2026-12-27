@@ -5,13 +5,12 @@ use super::credential::{CredentialInput, CredentialSubmitted};
 use super::{media_changed, problem, MediaContext, MediaDrag};
 use crate::backend::run;
 use crate::form::{FieldForm, FormEvent, FormLayout};
-use crate::ui::Thumbnail;
+use crate::theme::{ActiveColors as _, Token};
+use crate::ui::{ThemedField as _, Thumbnail};
 use gpui_kit::component::button::{Button, ButtonVariants as _};
 use gpui_kit::component::input::{Input, InputEvent, InputState};
 use gpui_kit::component::spinner::Spinner;
-use gpui_kit::component::{
-    h_flex, v_flex, ActiveTheme as _, Disableable as _, Icon, Sizable as _, WindowExt as _,
-};
+use gpui_kit::component::{h_flex, v_flex, Disableable as _, Icon, Sizable as _, WindowExt as _};
 use gpui_kit::{prelude::*, *};
 use posto_core::project::media_library::ImageLibraryAsset;
 use posto_engine::current_file::FileChanges;
@@ -209,7 +208,7 @@ pub fn ask_to_leave(
     let more = files.len().saturating_sub(SHOWN);
     window.open_dialog(cx, move |frame, _, cx| {
         let agree = agree.clone();
-        let muted = cx.theme().muted_foreground;
+        let muted = cx.color(Token::TextMuted);
         let names = files.iter().take(SHOWN).cloned();
         let names = names.chain((more > 0).then(|| format!("and {more} more")));
         frame
@@ -347,7 +346,12 @@ impl Render for NewFolder {
                     .clone()
                     .map(|error| problem("folder-error", error)),
             )
-            .child(labeled("Folder name", Input::new(&self.name), error, cx))
+            .child(labeled(
+                "Folder name",
+                Input::new(&self.name).themed(cx),
+                error,
+                cx,
+            ))
             .child(
                 h_flex().justify_end().gap_2().child(cancel_button()).child(
                     Button::new("create-folder")
@@ -364,7 +368,6 @@ impl Render for NewFolder {
 
 pub fn cancel_button() -> Button {
     Button::new("cancel")
-        .outline()
         .small()
         .label("Cancel")
         .on_click(|_, window, cx| window.close_dialog(cx))
@@ -381,7 +384,12 @@ pub fn labeled(
         .gap_1()
         .child(div().text_sm().font_weight(FontWeight::MEDIUM).child(label))
         .child(input)
-        .children(error.map(|error| div().text_xs().text_color(cx.theme().danger).child(error)))
+        .children(error.map(|error| {
+            div()
+                .text_xs()
+                .text_color(cx.color(Token::TextError))
+                .child(error)
+        }))
 }
 
 struct DeleteDialog {
@@ -672,7 +680,7 @@ impl Render for MoveDialog {
             .child(
                 div()
                     .text_sm()
-                    .text_color(cx.theme().muted_foreground)
+                    .text_color(cx.color(Token::TextMuted))
                     .child("Choose a destination folder."),
             )
             .children(self.error.clone().map(|error| problem("move-error", error)))
@@ -910,7 +918,7 @@ impl Render for EditDialog {
                 "CDN URL",
                 div()
                     .text_xs()
-                    .text_color(cx.theme().muted_foreground)
+                    .text_color(cx.color(Token::TextMuted))
                     .child(url),
                 None,
                 cx,
@@ -918,7 +926,7 @@ impl Render for EditDialog {
             .into_any_element(),
             None => {
                 let error = self.filename_error(cx);
-                let input = Input::new(&self.filename);
+                let input = Input::new(&self.filename).themed(cx);
                 labeled("Filename", input, error, cx).into_any_element()
             }
         };
@@ -937,7 +945,7 @@ impl Render for EditDialog {
                             .small()
                             .icon(gpui_kit::assets::IconName::Trash)
                             .label(delete)
-                            .text_color(cx.theme().danger)
+                            .text_color(cx.color(Token::TextError))
                             .disabled(self.busy)
                             .on_click(cx.listener(|this, _, window, cx| this.delete(window, cx))),
                     )
@@ -972,11 +980,11 @@ pub fn preview_box(path: Option<String>, cx: &App) -> Div {
         .flex()
         .items_center()
         .justify_center()
-        .rounded(cx.theme().radius)
+        .rounded(cx.radius())
         .border_1()
-        .border_color(cx.theme().border)
-        .bg(cx.theme().muted)
-        .text_color(cx.theme().muted_foreground)
+        .border_color(cx.color(Token::BackgroundModifierBorder))
+        .bg(cx.color(Token::BackgroundPrimaryAlt))
+        .text_color(cx.color(Token::TextMuted))
         .child(match path {
             Some(path) if !image => Icon::new(super::grid::file_icon(&path))
                 .with_size(px(44.))
@@ -1209,7 +1217,7 @@ impl Render for ValidateDialog {
                         .overflow_y_scroll()
                         .gap_1()
                         .text_sm()
-                        .child(div().text_color(cx.theme().danger).child(title))
+                        .child(div().text_color(cx.color(Token::TextError)).child(title))
                         .children(failures)
                 }))
                 .into_any_element(),
@@ -1218,7 +1226,6 @@ impl Render for ValidateDialog {
         v_flex().gap_3().child(content).child(
             h_flex().justify_end().child(
                 Button::new("close")
-                    .outline()
                     .small()
                     .label("Close")
                     .disabled(busy)

@@ -1,8 +1,8 @@
 //! Process-wide settings in `<config dir>/settings.json`: the last opened
-//! site, recent sites, each site's work directory, and developer mode.
+//! site, recent sites, each site's work directory, developer mode and themes.
 //! Every window shares them.
 
-use serde::Serialize;
+use serde::{Deserialize, Serialize};
 use std::path::Path;
 use std::sync::{Mutex, MutexGuard, PoisonError};
 
@@ -41,6 +41,14 @@ fn read_settings(backend: &Backend) -> serde_json::Value {
             false => settings,
         })
         .unwrap_or_else(|| serde_json::json!({}))
+}
+
+/// Not a file cut short, should this be interrupted: nothing could be read from
+/// one, and the next change would be all there is.
+fn write_settings(path: &Path, settings: &serde_json::Value) -> Result<(), String> {
+    let partial = path.with_extension("partial");
+    std::fs::write(&partial, settings.to_string()).map_err(|error| error.to_string())?;
+    std::fs::rename(partial, path).map_err(|error| error.to_string())
 }
 
 /// Settings with `/` in their paths, as Posto names sites. On Windows the app
@@ -130,6 +138,42 @@ pub fn get_developer_mode(backend: &Backend) -> bool {
 }
 
 pub fn set_developer_mode(backend: &Backend, enabled: bool) -> Result<(), String> {
+    set(backend, "developer_mode", enabled.into())
+}
+
+/// Whether to be light or dark.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum Appearance {
+    /// As the system is.
+    #[default]
+    System,
+    Light,
+    Dark,
+}
+
+/// The theme to use, by its ID, or `None` for Posto's own.
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize)]
+pub struct ThemeChoice {
+    pub appearance: Appearance,
+    pub id: Option<String>,
+}
+
+pub fn get_theme(backend: &Backend) -> ThemeChoice {
+    let settings = read_settings(backend);
+    let theme = &settings["theme"];
+    ThemeChoice {
+        // A later version may know of others.
+        appearance: Appearance::deserialize(&theme["appearance"]).unwrap_or_default(),
+        id: theme["id"].as_str().map(str::to_string),
+    }
+}
+
+pub fn set_theme(backend: &Backend, choice: &ThemeChoice) -> Result<(), String> {
+    set(backend, "theme", serde_json::json!(choice))
+}
+
+fn set(backend: &Backend, name: &str, value: serde_json::Value) -> Result<(), String> {
     let _lock = write_lock();
     let path =
         settings_path(backend).ok_or_else(|| "App config directory is unavailable".to_string())?;
@@ -137,8 +181,8 @@ pub fn set_developer_mode(backend: &Backend, enabled: bool) -> Result<(), String
         std::fs::create_dir_all(dir).map_err(|error| error.to_string())?;
     }
     let mut settings = read_settings(backend);
-    settings["developer_mode"] = serde_json::Value::Bool(enabled);
-    std::fs::write(path, settings.to_string()).map_err(|error| error.to_string())
+    settings[name] = value;
+    write_settings(&path, &settings)
 }
 
 /// Records `root` as the last opened site and moves it to the front of the
@@ -183,12 +227,36 @@ pub fn set_last_root(backend: &Backend, root: String, work_dir: Option<String>) 
         settings["work_dirs"][&root] = serde_json::Value::String(work_dir);
     }
     settings["recent_roots"] = serde_json::json!(recents);
-    let _ = std::fs::write(path, settings.to_string());
+    let _ = write_settings(&path, &settings);
 }
 
 #[cfg(test)]
 mod tests {
-    use super::{saved_work_dir, with_slashes};
+    use super::*;
+    use crate::AppDirs;
+
+    #[test]
+    fn the_theme_is_kept_beside_other_settings() {
+        let root = tempfile::tempdir().unwrap();
+        let backend = Backend::new(AppDirs::in_root(root.path()));
+        assert_eq!(get_theme(&backend), ThemeChoice::default());
+        set_developer_mode(&backend, true).unwrap();
+        let choice = ThemeChoice {
+            appearance: Appearance::Dark,
+            id: Some("nord".to_string()),
+        };
+        set_theme(&backend, &choice).unwrap();
+        assert_eq!(get_theme(&backend), choice);
+        assert!(get_developer_mode(&backend));
+        // Settings by a later version, which this one can't read.
+        let later = serde_json::json!({"appearance": "sepia", "id": "nord"});
+        set(&backend, "theme", later).unwrap();
+        let choice = ThemeChoice {
+            appearance: Appearance::System,
+            ..choice
+        };
+        assert_eq!(get_theme(&backend), choice);
+    }
 
     #[test]
     fn saved_windows_paths_get_slashes() {

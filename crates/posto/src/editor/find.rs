@@ -1,10 +1,11 @@
 //! Find in the body: a row under the formatting toolbar.
 
 use super::body::BodyEditor;
-use crate::ui::icon_button;
+use crate::theme::{ActiveColors as _, Token};
+use crate::ui::{icon_button, ThemedField as _};
 use gpui_kit::assets::IconName;
 use gpui_kit::component::input::{Escape, Input, InputEvent, InputState};
-use gpui_kit::component::{h_flex, ActiveTheme as _, Disableable as _, Icon, Sizable as _};
+use gpui_kit::component::{h_flex, Disableable as _, Icon, Sizable as _};
 use gpui_kit::{prelude::*, *};
 
 pub const FIND_HEIGHT: Pixels = px(40.);
@@ -123,14 +124,15 @@ impl BodyEditor {
                 .w_full()
                 .px_3()
                 .gap_1()
-                .bg(cx.theme().background)
+                .bg(cx.color(Token::BackgroundPrimary))
                 .border_b_1()
-                .border_color(cx.theme().border)
+                .border_color(cx.color(Token::BackgroundModifierBorder))
                 .block_mouse_except_scroll()
                 .on_action(cx.listener(|this, _: &Escape, window, cx| this.close_find(window, cx)))
                 .child(
                     div().flex_1().min_w_0().child(
                         Input::new(&bar.input)
+                            .themed(cx)
                             .prefix(Icon::new(IconName::Search).small())
                             .aria_label("Find in body"),
                     ),
@@ -140,7 +142,7 @@ impl BodyEditor {
                         .flex_none()
                         .px_1()
                         .text_xs()
-                        .text_color(cx.theme().muted_foreground)
+                        .text_color(cx.color(Token::TextMuted))
                         .child(summary)
                 }))
                 .children(steps)

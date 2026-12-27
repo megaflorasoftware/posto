@@ -3,6 +3,7 @@
 use super::{Act, Facts, Spot};
 use crate::rich_text::document::Frame;
 use crate::rich_text::nodes::{DraggedNode, NodeRef};
+use crate::theme::{ActiveColors as _, Token};
 use gpui_kit::assets::IconName;
 use gpui_kit::component::button::{Button, ButtonVariants as _};
 use gpui_kit::component::menu::{DropdownMenu as _, PopupMenuItem};
@@ -70,7 +71,7 @@ impl Part {
             .id(self.key("grip"))
             .flex_none()
             .cursor_grab()
-            .text_color(cx.theme().muted_foreground)
+            .text_color(cx.color(Token::TextMuted))
             .role(Role::Button)
             .aria_label(format!("Move {}", self.title()))
             .on_drag(self.drag(), |dragged, _, _, cx| cx.new(|_| dragged.clone()))
@@ -119,7 +120,6 @@ impl Part {
         let button = |id: String, label: String, component: Option<ComponentRef>| {
             let target = self.target.clone();
             Button::new(SharedString::from(id))
-                .outline()
                 .xsmall()
                 .icon(IconName::Plus)
                 .label(label)
@@ -151,7 +151,7 @@ impl Part {
             .flex_none()
             .text_xs()
             .font_family(cx.theme().mono_font_family.clone())
-            .text_color(cx.theme().muted_foreground)
+            .text_color(cx.color(Token::TextMuted))
             .child(self.facts.name.clone())
     }
 
@@ -167,7 +167,7 @@ impl Part {
                 div()
                     .min_w_0()
                     .truncate()
-                    .text_size(px(15.))
+                    .text_base()
                     .font_weight(FontWeight::SEMIBOLD)
                     .child(label)
             }))

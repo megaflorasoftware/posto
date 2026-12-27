@@ -1,4 +1,5 @@
-use gpui_kit::component::{h_flex, ActiveTheme as _};
+use crate::theme::{ActiveColors as _, Token};
+use gpui_kit::component::h_flex;
 use gpui_kit::{prelude::*, *};
 use posto_engine::media::media_browser::MediaTab;
 use std::rc::Rc;
@@ -11,7 +12,6 @@ pub fn tabs(
     cx: &App,
 ) -> impl IntoElement {
     let on_select = Rc::new(on_select);
-    let theme = cx.theme();
     h_flex()
         .id("media-tabs")
         .role(Role::TabList)
@@ -33,16 +33,16 @@ pub fn tabs(
                 .rounded_full()
                 .border_1()
                 .border_color(if active {
-                    theme.border
+                    cx.color(Token::BackgroundModifierBorder)
                 } else {
                     transparent_black()
                 })
                 .text_sm()
                 .cursor_pointer()
-                .when(active, |tab| tab.bg(theme.background))
+                .when(active, |tab| tab.bg(cx.color(Token::BackgroundPrimary)))
                 .when(!active, |tab| {
-                    tab.text_color(theme.muted_foreground)
-                        .hover(|tab| tab.text_color(theme.foreground))
+                    tab.text_color(cx.color(Token::TextMuted))
+                        .hover(|tab| tab.text_color(cx.color(Token::TextNormal)))
                 })
                 .child(tab.label)
                 .on_click(move |_, window, cx| on_select(&tab.value, window, cx))
