@@ -65,6 +65,12 @@ impl Split {
         }
     }
 
+    fn grab(&mut self, x: Pixels, cx: &mut Context<Self>) {
+        self.dragging = true;
+        self.grab = self.reach(x) - self.length();
+        cx.notify();
+    }
+
     fn drag_to(&mut self, x: Pixels, cx: &mut Context<Self>) {
         if self.container.size.width <= px(0.) {
             return;
@@ -119,13 +125,54 @@ pub fn divider(id: &'static str, split: &Entity<Split>, color: Hsla, cx: &App) -
                 .on_mouse_down(MouseButton::Left, {
                     let split = split.clone();
                     move |event, _, cx| {
-                        split.update(cx, |split, cx| {
-                            split.dragging = true;
-                            split.grab = split.reach(event.position.x) - split.length();
-                            cx.notify();
-                        })
+                        split.update(cx, |split, cx| split.grab(event.position.x, cx))
                     }
                 }),
+        )
+}
+
+/// A grip to move the split by, for the empty space of `width` between two
+/// panes. Put it inside the split's container, over the panes.
+pub fn split_handle(
+    id: &'static str,
+    split: &Entity<Split>,
+    width: Pixels,
+    cx: &App,
+) -> impl IntoElement {
+    let state = split.read(cx);
+    let split = split.clone();
+    grip(id, state.dragging, cx)
+        .left(state.width())
+        .ml(-width / 2.)
+        .w(width)
+        .on_mouse_down(MouseButton::Left, move |event, _, cx| {
+            split.update(cx, |split, cx| split.grab(event.position.x, cx))
+        })
+}
+
+/// A short bar in the middle of a strip as high as its parent, to drag
+/// sideways. The caller gives it its place and width.
+pub fn grip(id: &'static str, dragging: bool, cx: &App) -> Stateful<Div> {
+    let active = cx.theme().drag_border;
+    let color = if dragging { active } else { cx.theme().input };
+    div()
+        .id(id)
+        .group(id)
+        .absolute()
+        .top_0()
+        .bottom_0()
+        .flex()
+        .items_center()
+        .justify_center()
+        .cursor_col_resize()
+        .occlude()
+        .child(
+            div()
+                .w(px(4.))
+                .h(px(40.))
+                .rounded_full()
+                .bg(color)
+                .group_hover(id, move |bar| bar.bg(active)),
         )
 }
 

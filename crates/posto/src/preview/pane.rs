@@ -117,6 +117,20 @@ impl PreviewPane {
         self.page_width.update(cx, |width, _| width.expect(coming));
     }
 
+    /// Says whether the page is shown without the editor beside it. Call it
+    /// after [`Self::expect_width`], for each frame.
+    pub fn set_alone(&self, alone: bool, cx: &mut App) {
+        let glide = !cx.reduce_motion();
+        self.page_width
+            .update(cx, |width, _| width.set_alone(alone, glide, Instant::now()));
+    }
+
+    /// Sets whether the page's edges can be dragged, from the next frame on.
+    pub fn set_draggable(&self, draggable: bool, cx: &mut App) {
+        self.page_width
+            .update(cx, |width, _| width.set_draggable(draggable));
+    }
+
     /// Restarts the dev server, as after switching branches.
     pub fn restart_server(&mut self, cx: &mut Context<Self>) {
         self.server.update(cx, |server, cx| server.restart(cx));

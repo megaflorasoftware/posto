@@ -19,6 +19,6 @@ pub use header::header;
 pub use icon_button::{icon_button, icon_toggle, plain_button, quiet_button, strip_button, ICON};
 pub use notice::{notify_error, notify_warning};
 pub use palette::{DrawLeading, Palette};
-pub use split::{divider, drag_layer, Split, DIVIDER};
+pub use split::{divider, drag_layer, grip, split_handle, Split, DIVIDER};
 pub use sticky::sticky;
 pub use thumbnail::{preview_image, ImagePreview, PublishedSizes, Thumbnail};
