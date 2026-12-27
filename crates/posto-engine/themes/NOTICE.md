@@ -14,5 +14,5 @@ Posto imports a theme. To update one, import it and take what Posto saved in the
 | `nord.json`       | <https://github.com/insanum/obsidian_nord>           | MIT, Copyright (c) 2020 Eric Davis       |
 | `rose-pine.json`  | <https://github.com/rose-pine/obsidian>              | MIT, Copyright (c) 2024 Rosé Pine        |
 
-Posto shows these in the themes sidebar, under Credits, with the license in
-[`LICENSE.txt`](LICENSE.txt). The copyright lines there are those in the files.
+The info button beside each of them in the themes sidebar shows its copyright line,
+which is in its file, and the license, which is in [`LICENSE.txt`](LICENSE.txt).

@@ -8,8 +8,9 @@ mod search;
 use crate::theme::{self, hsla, ActiveColors as _, Token, RADIUS, RADIUS_SMALL};
 use crate::ui::{notify_error, row_action_hover, row_muted, RowStates as _};
 use gpui_kit::assets::IconName;
-use gpui_kit::component::button::{Button, ButtonVariants as _};
+use gpui_kit::component::button::Button;
 use gpui_kit::component::tab::{Tab, TabBar};
+use gpui_kit::component::tooltip::Tooltip;
 use gpui_kit::component::{h_flex, v_flex, Icon, Sizable as _};
 use gpui_kit::{prelude::*, *};
 use posto_backend::settings::Appearance;
@@ -121,26 +122,13 @@ impl Render for ThemesPanel {
                     .child(self.render_themes(cx)),
             )
             .child(
-                v_flex()
+                Button::new("import-theme")
+                    .outline()
                     .flex_none()
                     .w_full()
-                    .gap_1()
-                    .child(
-                        Button::new("import-theme")
-                            .outline()
-                            .w_full()
-                            .icon(IconName::Download)
-                            .label(IMPORT)
-                            .on_click(|_, window, cx| search::open(window, cx)),
-                    )
-                    .child(
-                        Button::new("theme-credits")
-                            .ghost()
-                            .small()
-                            .w_full()
-                            .label(credits::TITLE)
-                            .on_click(|_, window, cx| credits::open(window, cx)),
-                    ),
+                    .icon(IconName::Download)
+                    .label(IMPORT)
+                    .on_click(|_, window, cx| search::open(window, cx)),
             )
     }
 }
@@ -150,36 +138,29 @@ fn theme_row(theme: &ThemeFile, on: bool, cx: &App) -> Stateful<Div> {
     let (id, name) = (theme.id.clone(), SharedString::from(theme.name.clone()));
     let remove = theme::is_imported(&theme.id).then(|| {
         let id = theme.id.clone();
-        let label = SharedString::from(format!("Remove {name}"));
-        let (hover, foreground) = row_action_hover(on, cx);
-        div()
-            .id("remove")
-            .role(Role::Button)
-            .aria_label(label.clone())
-            .flex_none()
-            .flex()
-            .items_center()
-            .justify_center()
-            .size_5()
-            .rounded(RADIUS_SMALL)
-            .text_color(row_muted(on, cx))
-            .focusable()
-            .tab_index(0)
+        row_button("remove", IconName::X, format!("Remove {name}"), on, cx)
             // Not `invisible`, which would keep the keyboard from it.
             .opacity(0.)
             .group_hover(group.clone(), |button| button.opacity(1.))
-            .focus_visible(move |button| button.opacity(1.).bg(hover).text_color(foreground))
-            .hover(move |button| button.bg(hover).text_color(foreground))
-            .tooltip(move |window, cx| {
-                gpui_kit::component::tooltip::Tooltip::new(label.clone()).build(window, cx)
-            })
-            .child(Icon::new(IconName::X).with_size(px(13.)))
             .on_click(move |_, window, cx| {
                 cx.stop_propagation();
                 let saved = theme::remove(id.clone(), cx);
                 report(saved, window, cx);
             })
     });
+    let about = match credits::has_any(theme) {
+        true => {
+            let theme = theme.clone();
+            row_button("about", IconName::Info, format!("About {name}"), on, cx)
+                .on_click(move |_, window, cx| {
+                    cx.stop_propagation();
+                    credits::open(theme.clone(), window, cx);
+                })
+                .into_any_element()
+        }
+        // What's before it is in line with that of the others.
+        false => div().flex_none().size_5().into_any_element(),
+    };
     let ring = cx.color(Token::BackgroundModifierBorderFocus);
     h_flex()
         .id(group.clone())
@@ -191,7 +172,7 @@ fn theme_row(theme: &ThemeFile, on: bool, cx: &App) -> Stateful<Div> {
         .tab_index(0)
         .w_full()
         .p_1()
-        .pr_2()
+        .pr_1p5()
         .gap_2()
         .rounded(RADIUS)
         .border_1()
@@ -218,10 +199,40 @@ fn theme_row(theme: &ThemeFile, on: bool, cx: &App) -> Stateful<Div> {
         .when(on, |row| {
             row.child(Icon::new(IconName::Check).with_size(px(14.)).flex_none())
         })
+        .child(about)
         .on_click(move |_, window, cx| {
             let saved = theme::choose(id.clone(), cx);
             report(saved, window, cx);
         })
+}
+
+/// A small button at the end of a theme's row.
+fn row_button(
+    id: &'static str,
+    icon: IconName,
+    label: String,
+    on: bool,
+    cx: &App,
+) -> Stateful<Div> {
+    let label = SharedString::from(label);
+    let (hover, foreground) = row_action_hover(on, cx);
+    div()
+        .id(id)
+        .role(Role::Button)
+        .aria_label(label.clone())
+        .flex_none()
+        .flex()
+        .items_center()
+        .justify_center()
+        .size_5()
+        .rounded(RADIUS_SMALL)
+        .text_color(row_muted(on, cx))
+        .focusable()
+        .tab_index(0)
+        .focus_visible(move |button| button.opacity(1.).bg(hover).text_color(foreground))
+        .hover(move |button| button.bg(hover).text_color(foreground))
+        .tooltip(move |window, cx| Tooltip::new(label.clone()).build(window, cx))
+        .child(Icon::new(icon).with_size(px(13.)))
 }
 
 /// A theme in small: a page of it in light, and one in dark.
