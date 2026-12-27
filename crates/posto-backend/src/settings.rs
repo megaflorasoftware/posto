@@ -43,6 +43,14 @@ fn read_settings(backend: &Backend) -> serde_json::Value {
         .unwrap_or_else(|| serde_json::json!({}))
 }
 
+/// Not a file cut short, should this be interrupted: nothing could be read from
+/// one, and the next change would be all there is.
+fn write_settings(path: &Path, settings: &serde_json::Value) -> Result<(), String> {
+    let partial = path.with_extension("partial");
+    std::fs::write(&partial, settings.to_string()).map_err(|error| error.to_string())?;
+    std::fs::rename(partial, path).map_err(|error| error.to_string())
+}
+
 /// Settings with `/` in their paths, as Posto names sites. On Windows the app
 /// used to save them as the folder dialog gave them.
 fn with_slashes(mut settings: serde_json::Value) -> serde_json::Value {
@@ -145,18 +153,20 @@ pub enum Appearance {
 }
 
 /// The theme to use, by its ID, or `None` for Posto's own.
-#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(default)]
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize)]
 pub struct ThemeChoice {
     pub appearance: Appearance,
     pub id: Option<String>,
 }
 
 pub fn get_theme(backend: &Backend) -> ThemeChoice {
-    read_settings(backend)
-        .get("theme")
-        .and_then(|theme| ThemeChoice::deserialize(theme).ok())
-        .unwrap_or_default()
+    let settings = read_settings(backend);
+    let theme = &settings["theme"];
+    ThemeChoice {
+        // A later version may know of others.
+        appearance: Appearance::deserialize(&theme["appearance"]).unwrap_or_default(),
+        id: theme["id"].as_str().map(str::to_string),
+    }
 }
 
 pub fn set_theme(backend: &Backend, choice: &ThemeChoice) -> Result<(), String> {
@@ -172,7 +182,7 @@ fn set(backend: &Backend, name: &str, value: serde_json::Value) -> Result<(), St
     }
     let mut settings = read_settings(backend);
     settings[name] = value;
-    std::fs::write(path, settings.to_string()).map_err(|error| error.to_string())
+    write_settings(&path, &settings)
 }
 
 /// Records `root` as the last opened site and moves it to the front of the
@@ -217,7 +227,7 @@ pub fn set_last_root(backend: &Backend, root: String, work_dir: Option<String>) 
         settings["work_dirs"][&root] = serde_json::Value::String(work_dir);
     }
     settings["recent_roots"] = serde_json::json!(recents);
-    let _ = std::fs::write(path, settings.to_string());
+    let _ = write_settings(&path, &settings);
 }
 
 #[cfg(test)]
@@ -239,13 +249,13 @@ mod tests {
         assert_eq!(get_theme(&backend), choice);
         assert!(get_developer_mode(&backend));
         // Settings by a later version, which this one can't read.
-        set(
-            &backend,
-            "theme",
-            serde_json::json!({"appearance": "sepia"}),
-        )
-        .unwrap();
-        assert_eq!(get_theme(&backend), ThemeChoice::default());
+        let later = serde_json::json!({"appearance": "sepia", "id": "nord"});
+        set(&backend, "theme", later).unwrap();
+        let choice = ThemeChoice {
+            appearance: Appearance::System,
+            ..choice
+        };
+        assert_eq!(get_theme(&backend), choice);
     }
 
     #[test]

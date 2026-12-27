@@ -521,9 +521,8 @@ impl CardGrid {
                             .justify_center()
                             .size(px(24.))
                             .rounded_full()
-                            .border_1()
-                            .border_color(cx.color(Token::BackgroundModifierBorder))
                             .bg(cx.color(Token::BackgroundModifierMessage))
+                            .text_color(cx.color_on(Token::BackgroundModifierMessage))
                             .child(Icon::new(IconName::Folder).small()),
                     )
                     .into_any_element()

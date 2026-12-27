@@ -10,9 +10,9 @@ const NO_THEME: &str = "There's no Obsidian theme in this repository.";
 /// Gets the theme and works out its colors. `listed` tells whether it's from
 /// Obsidian's list, which knows what the theme is made for. This blocks.
 pub fn fetch(theme: &CommunityTheme, listed: bool) -> Result<ThemeFile, String> {
+    // Without it another version might be taken, so it has to be known.
     let manifest = match manifest_url(&theme.repo) {
-        // The stylesheet is what matters, and it may be there all the same.
-        Some(url) => block_on(themes::download(url)).ok().flatten(),
+        Some(url) => block_on(themes::download(url))?,
         None => None,
     };
     let urls = stylesheet_urls(&theme.repo, manifest.as_deref());

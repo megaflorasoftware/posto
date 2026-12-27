@@ -7,6 +7,7 @@ use crate::theme::{self, ActiveColors as _, Token, RADIUS_SMALL};
 use gpui_kit::assets::IconName;
 use gpui_kit::component::alert::Alert;
 use gpui_kit::component::button::Button;
+use gpui_kit::component::dialog::DialogId;
 use gpui_kit::component::input::{Input, InputEvent, InputState};
 use gpui_kit::component::spinner::Spinner;
 use gpui_kit::component::{h_flex, v_flex, Disableable as _, Icon, Sizable as _, WindowExt as _};
@@ -17,19 +18,24 @@ use posto_engine::theme::community::{
 };
 use std::future::Future;
 use std::path::PathBuf;
+use std::time::{Duration, Instant};
 
 const TITLE: &str = "Import a theme";
 const PLACEHOLDER: &str = "Search themes, or paste a GitHub repository";
 const NOTHING_FOUND: &str = "No theme found";
+/// How long the list waits for how often each was downloaded.
+const COUNTS_TIME: Duration = Duration::from_secs(3);
 const ROW_HEIGHT: Pixels = px(76.);
 const LIST_HEIGHT: Pixels = px(420.);
 
 pub fn open(window: &mut Window, cx: &mut App) {
     let view = cx.new(|cx| ThemeSearch::new(window, cx));
     let query = view.read(cx).query.clone();
-    window.open_dialog(cx, move |dialog, _, _| {
-        dialog.title(TITLE).w(px(560.)).child(view.clone())
+    let id = window.open_dialog(cx, {
+        let view = view.clone();
+        move |dialog, _, _| dialog.title(TITLE).w(px(560.)).child(view.clone())
     });
+    view.update(cx, |view, _| view.dialog = Some(id));
     query.update(cx, |query, cx| query.focus(window, cx));
 }
 
@@ -40,6 +46,10 @@ enum Listing {
 }
 
 struct ThemeSearch {
+    /// The one it's in.
+    dialog: Option<DialogId>,
+    /// Tells it from others before it, whose pictures may have failed.
+    opened: Instant,
     query: Entity<InputState>,
     listing: Listing,
     /// The places in the list of those that match.
@@ -62,6 +72,8 @@ impl ThemeSearch {
         })
         .detach();
         let mut view = Self {
+            dialog: None,
+            opened: Instant::now(),
             query,
             listing: Listing::Loading,
             found: Vec::new(),
@@ -78,7 +90,10 @@ impl ThemeSearch {
         self.listing = Listing::Loading;
         let list = run(cx, |_| block_on(themes::download(LIST_URL.to_string())));
         let downloads = run(cx, |_| {
-            block_on(themes::download(DOWNLOADS_URL.to_string()))
+            block_on(themes::download_within(
+                DOWNLOADS_URL.to_string(),
+                COUNTS_TIME,
+            ))
         });
         cx.spawn(async move |this, cx| {
             let list = match list.await {
@@ -136,7 +151,10 @@ impl ThemeSearch {
                     Ok(theme) => {
                         let saved = theme::import(theme, cx);
                         report(saved, window, cx);
-                        window.close_dialog(cx);
+                        // Another may have opened over it.
+                        if let Some(id) = this.dialog {
+                            window.close_dialog_by_id(id, cx);
+                        }
                     }
                     Err(error) => {
                         let message = format!("Could not import {}. {error}", theme.name);
@@ -201,7 +219,7 @@ impl ThemeSearch {
             .h(ROW_HEIGHT)
             .gap_3()
             .pr_2()
-            .child(Picture(theme.screenshot.clone()))
+            .child(Picture(theme.screenshot.clone(), self.opened))
             .child(
                 v_flex()
                     .flex_1()
@@ -303,13 +321,15 @@ fn readable_count(count: u64) -> String {
 
 /// A theme's picture, or an icon until it's there.
 #[derive(IntoElement)]
-struct Picture(Option<String>);
+struct Picture(Option<String>, Instant);
 
 impl RenderOnce for Picture {
     fn render(self, window: &mut Window, cx: &mut App) -> impl IntoElement {
-        let file = self
-            .0
-            .and_then(|url| window.use_asset::<SmallPicture>(&url, cx).flatten());
+        let file = self.0.and_then(|url| {
+            window
+                .use_asset::<SmallPicture>(&(url, self.1), cx)
+                .flatten()
+        });
         let color = cx.color(Token::TextFaint);
         let waiting = move || {
             div()
@@ -344,13 +364,18 @@ impl RenderOnce for Picture {
 enum SmallPicture {}
 
 impl Asset for SmallPicture {
-    type Source = String;
+    /// The dialog's time as well, so that the next one tries again.
+    type Source = (String, Instant);
     type Output = Option<PathBuf>;
 
-    fn load(url: String, cx: &mut App) -> impl Future<Output = Option<PathBuf>> + Send + 'static {
+    fn load(
+        (url, _): Self::Source,
+        cx: &mut App,
+    ) -> impl Future<Output = Option<PathBuf>> + Send + 'static {
         let backend = backend(cx);
-        cx.background_executor()
-            .spawn(async move { block_on(themes::picture(&backend, url)).ok() })
+        // On the runtime, as waiting for these would keep other work waiting.
+        let picture = posto_backend::runtime::spawn(themes::picture(backend, url));
+        async move { picture.await.ok()?.ok() }
     }
 }
 

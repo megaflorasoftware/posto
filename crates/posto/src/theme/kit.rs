@@ -2,7 +2,7 @@
 
 use super::{hsla, RADIUS, RADIUS_LARGE};
 use gpui_kit::component::ThemeConfig;
-use posto_engine::theme::{ThemeColors, Token};
+use posto_engine::theme::{Color, ThemeColors, Token};
 use serde_json::{json, Map, Value};
 
 /// Which color each of the kit's gets. What isn't here it works out from these.
@@ -91,16 +91,43 @@ const SYNTAX: &[(&str, Token)] = &[
     ("variant", Token::CodeValue),
 ];
 
+/// The kit has one solid color for what's under the pointer or the keyboard,
+/// wherever that is, and takes half of it for quiet buttons in the dark. A
+/// theme's is a tint that's to be seen on everything, so this is made stronger
+/// until it is.
+fn hover(dark: bool, colors: &ThemeColors) -> Color {
+    let menu = colors.get(Token::ModalBackground);
+    let share = if dark { 0.5 } else { 1. };
+    let seen = |hover: &Color| {
+        let behind_buttons = [Token::BackgroundPrimary, Token::BackgroundSecondary];
+        hover.contrast(menu) >= SEEN_IN_MENU
+            && behind_buttons.into_iter().all(|below| {
+                let below = colors.get(below);
+                hover.faded(share).over(below).contrast(below) >= SEEN_ON_BUTTON
+            })
+    };
+    let own = colors.get(Token::BackgroundModifierHover).over(menu);
+    let text = colors.get(Token::TextNormal);
+    let stronger = (1..=20).map(|step| text.faded(0.02 * step as f32).over(own));
+    let mut choices = std::iter::once(own).chain(stronger);
+    choices.find(seen).unwrap_or(own)
+}
+
+/// The least contrast that shows which row of a menu is meant.
+const SEEN_IN_MENU: f32 = 1.12;
+/// The same for a button, which the pointer is on.
+const SEEN_ON_BUTTON: f32 = 1.07;
+
 pub fn config(name: &str, dark: bool, colors: &ThemeColors) -> ThemeConfig {
     let color = |token: Token| colors.get(token).to_string();
-    let page = colors.get(Token::BackgroundPrimary);
     let mut set: Map<String, Value> = COLORS
         .iter()
         .map(|(key, token)| (key.to_string(), color(*token).into()))
         .collect();
-    // The kit halves this in the dark, which would leave nothing of a tint.
-    let hover = colors.get(Token::BackgroundModifierHover).over(page);
-    set.insert("accent.background".into(), hover.to_string().into());
+    set.insert(
+        "accent.background".into(),
+        hover(dark, colors).to_string().into(),
+    );
     for (key, token) in [
         ("danger.foreground", Token::TextError),
         ("success.foreground", Token::TextSuccess),
@@ -165,6 +192,21 @@ mod tests {
         }
         for (kind, _) in SYNTAX {
             assert!(!config["highlight"]["syntax"][kind].is_null(), "{kind}");
+        }
+    }
+
+    #[test]
+    fn hovering_shows_in_every_theme() {
+        for theme in bundled() {
+            for dark in [false, true] {
+                let colors = theme.colors(dark).unwrap();
+                let hover = hover(dark, &colors);
+                let menu = colors.get(Token::ModalBackground);
+                assert!(hover.contrast(menu) >= SEEN_IN_MENU, "{}", theme.id);
+                // And what's on it can still be read.
+                let text = colors.get(Token::TextNormal);
+                assert!(text.contrast(hover) >= 3.5, "{} {dark}", theme.id);
+            }
         }
     }
 

@@ -436,9 +436,10 @@ fn badge(label: &str, color: &str, cx: &App) -> Tag {
         "blue" => Token::TextAccent,
         _ => Token::TextMuted,
     });
+    // The color is behind the text, which it may be too light for.
     Tag::custom(
-        cx.color(Token::BackgroundPrimaryAlt),
-        color,
+        color.opacity(0.22),
+        cx.color(Token::TextNormal),
         transparent_black(),
     )
     .small()

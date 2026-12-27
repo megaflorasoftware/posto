@@ -5,7 +5,7 @@ mod import;
 mod search;
 
 use crate::theme::{self, hsla, ActiveColors as _, Token, RADIUS, RADIUS_SMALL};
-use crate::ui::{notify_error, row_muted, RowStates as _};
+use crate::ui::{notify_error, row_action_hover, row_muted, RowStates as _};
 use gpui_kit::assets::IconName;
 use gpui_kit::component::button::Button;
 use gpui_kit::component::tab::{Tab, TabBar};
@@ -137,7 +137,7 @@ fn theme_row(theme: &ThemeFile, on: bool, cx: &App) -> Stateful<Div> {
     let remove = theme::is_imported(&theme.id).then(|| {
         let id = theme.id.clone();
         let label = SharedString::from(format!("Remove {name}"));
-        let (hover, muted) = (cx.color(Token::BackgroundModifierHover), row_muted(on, cx));
+        let (hover, foreground) = row_action_hover(on, cx);
         div()
             .id("remove")
             .role(Role::Button)
@@ -148,13 +148,14 @@ fn theme_row(theme: &ThemeFile, on: bool, cx: &App) -> Stateful<Div> {
             .justify_center()
             .size_5()
             .rounded(RADIUS_SMALL)
-            .text_color(muted)
+            .text_color(row_muted(on, cx))
             .focusable()
             .tab_index(0)
-            .invisible()
-            .group_hover(group.clone(), |button| button.visible())
-            .focus_visible(|button| button.visible())
-            .hover(move |button| button.bg(hover))
+            // Not `invisible`, which would keep the keyboard from it.
+            .opacity(0.)
+            .group_hover(group.clone(), |button| button.opacity(1.))
+            .focus_visible(move |button| button.opacity(1.).bg(hover).text_color(foreground))
+            .hover(move |button| button.bg(hover).text_color(foreground))
             .tooltip(move |window, cx| {
                 gpui_kit::component::tooltip::Tooltip::new(label.clone()).build(window, cx)
             })

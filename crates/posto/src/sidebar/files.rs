@@ -1,6 +1,6 @@
 use crate::preview::WebPreview;
 use crate::theme::{ActiveColors as _, Token, RADIUS, RADIUS_SMALL};
-use crate::ui::{row_muted, RowStates as _};
+use crate::ui::{row_action_hover, row_muted, RowStates as _};
 use gpui_kit::assets::IconName;
 use gpui_kit::component::button::{Button, ButtonVariants as _};
 use gpui_kit::component::popover::Popover;
@@ -546,10 +546,7 @@ fn row_action(
     line: &Line,
     cx: &App,
 ) -> Stateful<Div> {
-    let (foreground, hover) = (
-        cx.color(Token::TextNormal),
-        cx.color(Token::BackgroundModifierHover),
-    );
+    let (hover, foreground) = row_action_hover(line.active, cx);
     let ring = cx.color(Token::BackgroundModifierBorderFocus);
     let tooltip = tooltip.into();
     h_flex()

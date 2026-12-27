@@ -34,8 +34,8 @@ struct Listed {
     modes: Vec<String>,
 }
 
-/// Reads the list, with what's downloaded most first. It's fine without
-/// `downloads`, and an entry that can't be read is left out.
+/// Reads the list, with what's downloaded most first. Without `downloads` it's
+/// in the order it has. An entry that can't be read is left out.
 pub fn read_list(list: &str, downloads: Option<&str>) -> Result<Vec<CommunityTheme>, String> {
     let listed: Vec<Value> = serde_json::from_str(list).map_err(|error| error.to_string())?;
     let downloads: Value = downloads
@@ -62,11 +62,11 @@ pub fn read_list(list: &str, downloads: Option<&str>) -> Result<Vec<CommunityThe
     Ok(themes)
 }
 
-/// Those that match a search, as places in the list: first by name, then by
-/// author. A link to a listed theme's repository finds it as well.
+/// Those that match a search, as places in the list: first the one that's
+/// called that, then others by name, then by author. A link to a listed theme's repository finds it as well.
 pub fn search(themes: &[CommunityTheme], query: &str) -> Vec<usize> {
-    let words = fold(query);
-    let words: Vec<&str> = words.split_whitespace().collect();
+    let whole = fold(query.trim());
+    let words: Vec<&str> = whole.split_whitespace().collect();
     let repo = repository(query);
     let rank = |theme: &CommunityTheme| {
         if repo
@@ -78,9 +78,10 @@ pub fn search(themes: &[CommunityTheme], query: &str) -> Vec<usize> {
         let name = fold(&theme.name);
         let all = |text: &str| words.iter().all(|word| text.contains(word));
         match () {
-            _ if words.first().is_none_or(|word| name.starts_with(word)) && all(&name) => Some(0),
-            _ if all(&name) => Some(1),
-            _ if all(&format!("{name} {}", fold(&theme.author))) => Some(2),
+            _ if name == whole => Some(0),
+            _ if words.first().is_none_or(|word| name.starts_with(word)) && all(&name) => Some(1),
+            _ if all(&name) => Some(2),
+            _ if all(&format!("{name} {}", fold(&theme.author))) => Some(3),
             _ => None,
         }
     };
@@ -96,11 +97,16 @@ pub fn search(themes: &[CommunityTheme], query: &str) -> Vec<usize> {
 /// Lowercase and without the accents theme names have, as in "Rosé Pine".
 fn fold(text: &str) -> String {
     let plain = |letter: char| match letter {
-        'á' | 'à' | 'â' | 'ä' | 'ã' => 'a',
+        'á' | 'à' | 'â' | 'ä' | 'ã' | 'å' => 'a',
+        'ç' | 'ć' | 'č' => 'c',
         'é' | 'è' | 'ê' | 'ë' => 'e',
         'í' | 'ì' | 'î' | 'ï' => 'i',
-        'ó' | 'ò' | 'ô' | 'ö' | 'õ' => 'o',
+        'ł' => 'l',
+        'ñ' | 'ń' => 'n',
+        'ó' | 'ò' | 'ô' | 'ö' | 'õ' | 'ø' => 'o',
+        'š' | 'ś' => 's',
         'ú' | 'ù' | 'û' | 'ü' => 'u',
+        'ž' | 'ź' | 'ż' => 'z',
         letter => letter,
     };
     text.to_lowercase().chars().map(plain).collect()
@@ -108,12 +114,20 @@ fn fold(text: &str) -> String {
 
 /// The repository a link or `owner/name` is about.
 pub fn repository(text: &str) -> Option<String> {
-    let text = text.trim().trim_end_matches('/');
-    let path = match text.split_once("github.com/") {
-        Some(("" | "https://" | "http://" | "https://www." | "www.", path)) => path,
-        Some(_) => return None,
-        None => text,
-    };
+    let text = text.trim();
+    // Without what a browser's address bar has after the path.
+    let text = text.split(['?', '#']).next()?.trim_end_matches('/');
+    let lower = text.to_ascii_lowercase();
+    let hosts = [
+        "https://github.com/",
+        "http://github.com/",
+        "https://www.github.com/",
+        "www.github.com/",
+        "github.com/",
+        "git@github.com:",
+    ];
+    let host = hosts.iter().find(|host| lower.starts_with(**host));
+    let path = host.map_or(text, |host| &text[host.len()..]);
     let mut parts = path.split('/');
     let (owner, name) = (parts.next()?, parts.next()?);
     let name = name.strip_suffix(".git").unwrap_or(name);
@@ -135,7 +149,7 @@ pub fn manifest_url(repo: &str) -> Option<String> {
 
 /// Where a theme's stylesheet may be, the best place first: in the release that
 /// its manifest names, which is the one Obsidian installs, or among its files.
-/// Old themes have no release, and a file by another name.
+/// Themes from before there were manifests have a file by another name.
 pub fn stylesheet_urls(repo: &str, manifest: Option<&str>) -> Vec<String> {
     let manifest: Value = manifest
         .and_then(|text| serde_json::from_str(text).ok())
@@ -148,14 +162,17 @@ pub fn stylesheet_urls(repo: &str, manifest: Option<&str>) -> Vec<String> {
             .extend(["releases", "download", version, "theme.css"]);
         Some(url.into())
     });
-    let files = ["theme.css", "obsidian.css"];
+    let mut files = ["theme.css", "obsidian.css"];
+    if manifest.is_null() {
+        files.reverse();
+    }
     let files = files.iter().filter_map(|file| file_url(repo, file));
     released.into_iter().chain(files).collect()
 }
 
 fn file_url(repo: &str, path: &str) -> Option<String> {
     let mut url = Url::parse("https://raw.githubusercontent.com").ok()?;
-    let path = path.trim_start_matches("./").trim_start_matches('/');
+    let path = path.trim().trim_start_matches("./").trim_start_matches('/');
     url.path_segments_mut()
         .ok()?
         .extend(repo.split('/'))
@@ -169,7 +186,7 @@ mod tests {
     use super::*;
 
     const LIST: &str = r#"[
-        {"name": "Nordic", "author": "One", "repo": "one/nordic", "screenshot": "a b.png", "modes": ["dark"]},
+        {"name": "Nordic", "author": "One", "repo": "one/nordic", "screenshot": "a b.png ", "modes": ["dark"]},
         {"name": "Rosé Pine", "author": "Two", "repo": "two/pine", "screenshot": "./img/x.png", "modes": ["dark", "light"]},
         {"name": "Obsidian Nord", "author": "Three", "repo": "three/nord", "modes": ["light"], "legacy": true},
         {"name": "Bad", "repo": "../../etc"},
@@ -211,6 +228,7 @@ mod tests {
         };
         assert_eq!(names(""), ["Rosé Pine", "Obsidian Nord", "Nordic"]);
         assert_eq!(names("nord"), ["Nordic", "Obsidian Nord"]);
+        assert_eq!(names("obsidian nord")[0], "Obsidian Nord");
         assert_eq!(names("rose pine"), ["Rosé Pine"]);
         assert_eq!(names("three"), ["Obsidian Nord"]);
         assert_eq!(names("https://github.com/Two/pine"), ["Rosé Pine"]);
@@ -225,9 +243,9 @@ mod tests {
         let released = "https://github.com/a/b/releases/download/1.2.0/theme.css";
         assert_eq!(urls[0], released);
         assert_eq!(urls[1..], files);
-        for manifest in [None, Some("<html>"), Some("{}")] {
-            assert_eq!(stylesheet_urls("a/b", manifest), files);
-        }
+        assert_eq!(stylesheet_urls("a/b", Some("{}")), files);
+        let old: Vec<_> = files.iter().rev().cloned().collect();
+        assert_eq!(stylesheet_urls("a/b", None), old);
         // It stays within the repository's releases.
         let urls = stylesheet_urls("a/b", Some(r#"{"version": "../../../x"}"#));
         assert!(
@@ -244,6 +262,9 @@ mod tests {
             ("https://github.com/a/b", Some("a/b")),
             ("https://github.com/a/b.git", Some("a/b")),
             (" github.com/a/b/tree/main/src ", Some("a/b")),
+            ("https://GitHub.com/A/b?tab=readme-ov-file", Some("A/b")),
+            ("https://github.com/a/b#readme", Some("a/b")),
+            ("git@github.com:a/b.git", Some("a/b")),
             ("nord", None),
             ("a/b/c", None),
             ("../..", None),

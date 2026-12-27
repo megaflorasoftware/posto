@@ -519,7 +519,7 @@ impl Frame<'_> {
             .rounded(radius)
             .on_drag(dragged, |dragged, _, _, cx| cx.new(|_| dragged.clone()))
             .when(has_form, |title| {
-                let hover = cx.color(Token::BackgroundPrimaryAlt);
+                let hover = cx.color(Token::BackgroundModifierHover);
                 let label = if folded { "Show props" } else { "Hide props" };
                 title
                     .role(Role::Button)

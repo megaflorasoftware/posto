@@ -19,7 +19,14 @@ const FORBIDDEN: &[(&str, &str)] = &[
         "text_size(px(",
         "text_xs, text_sm, text_base, text_lg or text_2xl",
     ),
+    (
+        "text_size(rems(",
+        "text_xs, text_sm, text_base, text_lg or text_2xl",
+    ),
     (".rounded(px(", "RADIUS_SMALL, RADIUS or RADIUS_LARGE"),
+    (".rounded_sm(", "RADIUS_SMALL, RADIUS or RADIUS_LARGE"),
+    (".rounded_md(", "RADIUS_SMALL, RADIUS or RADIUS_LARGE"),
+    (".rounded_lg(", "RADIUS_SMALL, RADIUS or RADIUS_LARGE"),
 ];
 
 /// All that's for the app to take from gpui-kit's theme. The rest are colors
@@ -28,11 +35,17 @@ const FROM_THE_KIT: &[&str] = &["font_family", "mono_font_family", "input_backgr
 
 fn check(path: &Path, name: &str, problems: &mut Vec<String>) {
     let text = std::fs::read_to_string(path).unwrap();
-    for (index, line) in text.lines().enumerate() {
+    let lines: Vec<&str> = text.lines().collect();
+    for (index, line) in lines.iter().enumerate() {
         let mut found = |what: &str, instead: &str| {
             problems.push(format!("{name}:{}: {what} instead of {instead}", index + 1));
         };
-        let line = line.replace("transparent_black()", "");
+        // A call may go on in the next line.
+        let next = lines.get(index + 1).map_or("", |next| next.trim());
+        let line = match next.starts_with('.') && line.ends_with(".theme()") {
+            true => format!("{line}{next}"),
+            false => line.replace("transparent_black()", ""),
+        };
         for (what, instead) in FORBIDDEN {
             if line.contains(what) && name != IMITATIONS {
                 found(what, instead);

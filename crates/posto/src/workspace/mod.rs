@@ -1232,7 +1232,7 @@ impl Workspace {
             .when_some(self.side_panel.clone(), |panes, panel| {
                 panes
                     .child(divider(
-                        "git-divider",
+                        "side-divider",
                         &self.side_split,
                         cx.color(Token::BackgroundSecondary),
                         cx,

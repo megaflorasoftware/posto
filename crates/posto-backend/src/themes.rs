@@ -2,42 +2,92 @@
 //! `<config dir>/themes`. What's in them is up to the caller.
 
 use sha2::{Digest, Sha256};
-use std::path::PathBuf;
+use std::io::Cursor;
+use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicUsize, Ordering};
 use std::time::Duration;
+use tokio::sync::Semaphore;
 
 use crate::Backend;
 
-/// The largest themes embed fonts and pictures, and come to a few megabytes.
-const MAX_BYTES: usize = 16 * 1024 * 1024;
+/// The largest themes embed fonts and pictures, and come to 45 megabytes.
+const LARGEST_THEME: usize = 64 * 1024 * 1024;
+const LARGEST_PICTURE: usize = 16 * 1024 * 1024;
 /// The longest side of a theme's picture, in image pixels.
 const PICTURE_SIZE: u32 = 280;
+/// A small file can hold a picture that takes gigabytes.
+const PICTURE_MEMORY: u64 = 200 * 1024 * 1024;
+/// How long a picture is kept before looking for a newer one.
+const PICTURE_AGE: Duration = Duration::from_secs(14 * 24 * 60 * 60);
 
 /// Gets a text file from the web. `None` if there's no such file.
 pub async fn download(url: String) -> Result<Option<String>, String> {
-    let bytes = fetch(url).await?;
+    let bytes = fetch(url, LARGEST_THEME).await?;
     Ok(bytes.map(|bytes| String::from_utf8_lossy(&bytes).into_owned()))
+}
+
+/// The same for something that isn't worth waiting for longer than this.
+pub async fn download_within(url: String, time: Duration) -> Result<Option<String>, String> {
+    let answer = tokio::time::timeout(time, download(url)).await;
+    answer.unwrap_or_else(|_| Err("The server didn't answer in time".to_string()))
 }
 
 /// Gets a picture from the web and makes it small enough to show a list of
 /// them. Returns the file it's in, which is kept for the next time.
-pub async fn picture(backend: &Backend, url: String) -> Result<PathBuf, String> {
+///
+/// Only a few are fetched at a time, as a list asks for all it scrolls past.
+pub async fn picture(backend: Backend, url: String) -> Result<PathBuf, String> {
+    static ROOM: Semaphore = Semaphore::const_new(6);
     let name = format!("{:x}.png", Sha256::digest(&url));
     let folder = backend.dirs().cache_dir()?.join("theme-pictures");
     let file = folder.join(name);
-    if file.is_file() {
+    if is_recent(&file) {
         return Ok(file);
     }
-    let bytes = fetch(url).await?.ok_or("There's no such picture")?;
+    let _room = ROOM.acquire().await.map_err(|error| error.to_string())?;
+    let bytes = match fetch(url, LARGEST_PICTURE).await {
+        Ok(Some(bytes)) => bytes,
+        // An old one is better than none.
+        _ if file.is_file() => return Ok(file),
+        Ok(None) => return Err("There's no such picture".to_string()),
+        Err(error) => return Err(error),
+    };
     crate::runtime::blocking(move || {
-        let small = posto_images::decode_bytes(&bytes)?.thumbnail(PICTURE_SIZE, PICTURE_SIZE);
+        let small = decode(&bytes)?.thumbnail(PICTURE_SIZE, PICTURE_SIZE);
         std::fs::create_dir_all(&folder).map_err(|error| error.to_string())?;
-        small.save(&file).map_err(|error| error.to_string())?;
+        // Another window may be about the same one.
+        let partial = tempfile_beside(&file);
+        small
+            .save_with_format(&partial, image::ImageFormat::Png)
+            .map_err(|error| error.to_string())?;
+        std::fs::rename(partial, &file).map_err(|error| error.to_string())?;
         Ok(file)
     })
     .await
 }
 
-async fn fetch(url: String) -> Result<Option<Vec<u8>>, String> {
+fn is_recent(file: &Path) -> bool {
+    let changed = std::fs::metadata(file).and_then(|file| file.modified());
+    changed.is_ok_and(|changed| changed.elapsed().is_ok_and(|age| age < PICTURE_AGE))
+}
+
+fn tempfile_beside(file: &Path) -> PathBuf {
+    static COUNT: AtomicUsize = AtomicUsize::new(0);
+    let count = COUNT.fetch_add(1, Ordering::Relaxed);
+    file.with_extension(format!("{}-{count}.partial", std::process::id()))
+}
+
+fn decode(bytes: &[u8]) -> Result<image::DynamicImage, String> {
+    let mut reader = image::ImageReader::new(Cursor::new(bytes))
+        .with_guessed_format()
+        .map_err(|error| error.to_string())?;
+    let mut limits = image::Limits::default();
+    limits.max_alloc = Some(PICTURE_MEMORY);
+    reader.limits(limits);
+    reader.decode().map_err(|error| error.to_string())
+}
+
+async fn fetch(url: String, largest: usize) -> Result<Option<Vec<u8>>, String> {
     let client = reqwest::Client::builder()
         .user_agent("Posto")
         .timeout(Duration::from_secs(60))
@@ -53,7 +103,7 @@ async fn fetch(url: String) -> Result<Option<Vec<u8>>, String> {
     let mut bytes = Vec::new();
     while let Some(chunk) = response.chunk().await.map_err(unreachable)? {
         bytes.extend_from_slice(&chunk);
-        if bytes.len() > MAX_BYTES {
+        if bytes.len() > largest {
             return Err("The file is too large".to_string());
         }
     }
@@ -103,7 +153,7 @@ pub fn save(backend: &Backend, id: &str, theme: &str) -> Result<(), String> {
     let file = file(backend, id)?;
     std::fs::create_dir_all(folder(backend)?).map_err(|error| error.to_string())?;
     // Not a file cut short, should this be interrupted.
-    let partial = file.with_extension("partial");
+    let partial = tempfile_beside(&file);
     std::fs::write(&partial, theme).map_err(|error| error.to_string())?;
     std::fs::rename(partial, file).map_err(|error| error.to_string())
 }
@@ -118,7 +168,65 @@ pub fn remove(backend: &Backend, id: &str) -> Result<(), String> {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::AppDirs;
+    use crate::{block_on, AppDirs};
+    use axum::http::StatusCode;
+    use axum::routing::get;
+
+    /// Serves a picture, and answers to test for.
+    fn serve(picture: Vec<u8>) -> String {
+        block_on(async {
+            let app = axum::Router::new()
+                .route("/theme.css", get(|| async { "body {}" }))
+                .route("/busy", get(|| async { StatusCode::TOO_MANY_REQUESTS }))
+                .route("/picture.png", get(move || async move { picture }));
+            let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+            let address = listener.local_addr().unwrap();
+            crate::runtime::spawn(async move { axum::serve(listener, app).await });
+            format!("http://{address}")
+        })
+    }
+
+    #[test]
+    fn tells_a_missing_file_from_a_failure() {
+        let server = serve(Vec::new());
+        let get = |path: &str| block_on(download(format!("{server}{path}")));
+        assert_eq!(get("/theme.css"), Ok(Some("body {}".to_string())));
+        assert_eq!(get("/nothing"), Ok(None));
+        assert!(get("/busy").unwrap_err().contains("429"));
+        let too_much = block_on(fetch(format!("{server}/theme.css"), 3));
+        assert_eq!(too_much.unwrap_err(), "The file is too large");
+    }
+
+    #[test]
+    fn makes_pictures_small_and_keeps_them() {
+        let mut png = Cursor::new(Vec::new());
+        image::RgbImage::new(1000, 500)
+            .write_to(&mut png, image::ImageFormat::Png)
+            .unwrap();
+        let server = serve(png.into_inner());
+        let root = tempfile::tempdir().unwrap();
+        let backend = Backend::new(AppDirs::in_root(root.path()));
+        let url = format!("{server}/picture.png");
+        let file = block_on(picture(backend.clone(), url.clone())).unwrap();
+        assert_eq!(image::image_dimensions(&file).unwrap(), (280, 140));
+        let folder = std::fs::read_dir(file.parent().unwrap()).unwrap();
+        assert_eq!(folder.count(), 1, "nothing else is left there");
+        std::fs::write(&file, "kept").unwrap();
+        block_on(picture(backend.clone(), url)).unwrap();
+        assert_eq!(std::fs::read(&file).unwrap(), b"kept");
+        assert!(block_on(picture(backend, format!("{server}/nothing"))).is_err());
+    }
+
+    #[test]
+    fn refuses_pictures_that_take_too_much_memory() {
+        let mut png = Cursor::new(Vec::new());
+        image::GrayImage::new(15_000, 15_000)
+            .write_to(&mut png, image::ImageFormat::Png)
+            .unwrap();
+        let png = png.into_inner();
+        assert!(png.len() < 4 * 1024 * 1024, "{}", png.len());
+        assert!(decode(&png).is_err());
+    }
 
     #[test]
     fn keeps_themes() {

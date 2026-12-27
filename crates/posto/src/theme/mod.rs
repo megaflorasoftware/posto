@@ -14,9 +14,10 @@ use crate::preview::WebPreview;
 use gpui_kit::component::{Theme, ThemeMode};
 use gpui_kit::{px, Anchor, App, Global, Hsla, Pixels, Rgba, Task, Window, WindowAppearance};
 use posto_backend::settings::{self, Appearance, ThemeChoice};
-use posto_backend::themes;
+use posto_backend::{themes, Backend};
 use posto_engine::theme::{bundled, Color, ThemeColors, ThemeFile, DEFAULT_THEME};
-use std::sync::OnceLock;
+use std::collections::BTreeMap;
+use std::sync::{Arc, Mutex, OnceLock, PoisonError};
 
 pub use posto_engine::theme::Token;
 
@@ -46,12 +47,37 @@ pub const RADIUS_LARGE: Pixels = px(10.);
 struct Themes {
     list: Vec<ThemeFile>,
     choice: ThemeChoice,
+    to_save: Arc<Mutex<ToSave>>,
     system_dark: bool,
     light: Palette,
     dark: Palette,
 }
 
 impl Global for Themes {}
+
+/// What isn't saved yet. Changes that follow each other quickly may be saved in
+/// any order, so each saves all there is, which is the latest.
+#[derive(Default)]
+struct ToSave {
+    choice: Option<ThemeChoice>,
+    /// Imported themes by their IDs, or `None` for one that was removed.
+    files: BTreeMap<String, Option<String>>,
+}
+
+impl ToSave {
+    fn save(&mut self, backend: &Backend) -> Result<(), String> {
+        for (id, theme) in std::mem::take(&mut self.files) {
+            match theme {
+                Some(theme) => themes::save(backend, &id, &theme)?,
+                None => themes::remove(backend, &id)?,
+            }
+        }
+        match self.choice.take() {
+            Some(choice) => settings::set_theme(backend, &choice),
+            None => Ok(()),
+        }
+    }
+}
 
 /// Colors as GPUI takes them, in the order of [`Token::ALL`].
 struct Palette {
@@ -128,6 +154,7 @@ pub fn init(cx: &mut App) {
     let own = |dark| Palette::new(list[0].colors(dark).expect("Posto's own theme has both"));
     cx.set_global(Themes {
         choice: settings::get_theme(&backend),
+        to_save: Arc::default(),
         system_dark: is_dark(cx.window_appearance()),
         light: own(false),
         dark: own(true),
@@ -243,20 +270,34 @@ pub fn from_repository<'a>(repo: &str, cx: &'a App) -> Option<&'a ThemeFile> {
     list.find(|theme| theme.is_from(repo))
 }
 
-/// Changes what's chosen in every window at once, then saves it.
-fn change(cx: &mut App, change: impl FnOnce(&mut ThemeChoice)) -> Task<Result<(), String>> {
+/// Changes what's chosen in every window at once, then saves it, with the file
+/// of a theme that came or went.
+fn change(
+    cx: &mut App,
+    file: Option<(String, Option<String>)>,
+    change: impl FnOnce(&mut ThemeChoice),
+) -> Task<Result<(), String>> {
     change(&mut cx.global_mut::<Themes>().choice);
     apply(cx);
-    let choice = cx.global::<Themes>().choice.clone();
-    run(cx, move |backend| settings::set_theme(&backend, &choice))
+    let themes = cx.global::<Themes>();
+    let to_save = themes.to_save.clone();
+    {
+        let mut to_save = to_save.lock().unwrap_or_else(PoisonError::into_inner);
+        to_save.choice = Some(themes.choice.clone());
+        to_save.files.extend(file);
+    }
+    run(cx, move |backend| {
+        let mut to_save = to_save.lock().unwrap_or_else(PoisonError::into_inner);
+        to_save.save(&backend)
+    })
 }
 
 pub fn set_appearance(appearance: Appearance, cx: &mut App) -> Task<Result<(), String>> {
-    change(cx, |choice| choice.appearance = appearance)
+    change(cx, None, |choice| choice.appearance = appearance)
 }
 
 pub fn choose(id: String, cx: &mut App) -> Task<Result<(), String>> {
-    change(cx, |choice| choice.id = Some(id))
+    change(cx, None, |choice| choice.id = Some(id))
 }
 
 /// Keeps an imported theme and uses it.
@@ -267,14 +308,10 @@ pub fn import(theme: ThemeFile, cx: &mut App) -> Task<Result<(), String>> {
     let come_with_posto = list.iter().filter(|theme| !is_imported(&theme.id)).count();
     // Those that come with Posto are first.
     sort(&mut list[come_with_posto..]);
-    let chosen = choose(theme.id.clone(), cx);
-    let saved = run(cx, move |backend| {
-        let text = serde_json::to_string_pretty(&theme).map_err(|error| error.to_string())?;
-        themes::save(&backend, &theme.id, &text)
-    });
-    cx.background_executor().spawn(async move {
-        saved.await?;
-        chosen.await
+    let text = serde_json::to_string_pretty(&theme).expect("a theme is only text");
+    let id = theme.id.clone();
+    change(cx, Some((theme.id, Some(text))), |choice| {
+        choice.id = Some(id)
     })
 }
 
@@ -282,15 +319,10 @@ pub fn import(theme: ThemeFile, cx: &mut App) -> Task<Result<(), String>> {
 pub fn remove(id: String, cx: &mut App) -> Task<Result<(), String>> {
     let list = &mut cx.global_mut::<Themes>().list;
     list.retain(|theme| theme.id != id);
-    let chosen = change(cx, |choice| {
+    change(cx, Some((id.clone(), None)), |choice| {
         if choice.id.as_ref() == Some(&id) {
             choice.id = None;
         }
-    });
-    let removed = run(cx, move |backend| themes::remove(&backend, &id));
-    cx.background_executor().spawn(async move {
-        removed.await?;
-        chosen.await
     })
 }
 

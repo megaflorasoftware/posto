@@ -1446,7 +1446,10 @@ impl LibraryPane {
                         row.child(
                             Icon::new(IconName::TriangleAlert)
                                 .with_size(px(13.))
-                                .text_color(cx.color(Token::TextWarning)),
+                                .text_color(match at {
+                                    true => row_muted(at, cx),
+                                    false => cx.color(Token::TextWarning),
+                                }),
                         )
                     })
                     .into_any_element()

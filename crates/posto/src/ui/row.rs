@@ -26,3 +26,17 @@ pub fn row_muted(on: bool, cx: &App) -> Hsla {
         false => Token::TextMuted,
     })
 }
+
+/// What's behind a button in such a row, and its icon, under the pointer or with
+/// the keyboard on it.
+pub fn row_action_hover(on: bool, cx: &App) -> (Hsla, Hsla) {
+    let on_row = cx.color(Token::NavItemColorActive);
+    match on {
+        // The row may be of a strong color, where the usual tint is lost.
+        true => (on_row.opacity(0.16), on_row),
+        false => (
+            cx.color(Token::BackgroundModifierHover),
+            cx.color(Token::TextNormal),
+        ),
+    }
+}
