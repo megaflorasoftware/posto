@@ -260,9 +260,12 @@ const REPORT_PATH: &str = "/__posto_route";
 ///    iframe — so we save the position in sessionStorage (same origin as the
 ///    page) and restore it after reload when the path is unchanged.
 const REPORTER: &str = concat!(
-    "<script>(()=>{",
-    // Of a page inside the page, the address says nothing.
-    "if(self!==top)return;",
+    // An element that isn't the page's own upsets React 18, if it renders the
+    // whole document.
+    "<script>(()=>{document.currentScript?.remove();",
+    // Of a page inside the page, the address says nothing. A router that swaps
+    // the head runs this again.
+    "if(self!==top||window.__posto_reporter)return;window.__posto_reporter=true;",
     "const s=(k,p)=>{fetch('/__posto_route?'+k+'='+encodeURIComponent(p)+'&t='+Date.now())",
     ".catch(()=>{})};",
     "const r=()=>s('p',location.pathname);",

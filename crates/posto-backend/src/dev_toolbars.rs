@@ -41,10 +41,12 @@ pub(crate) fn is_toolbar(path: &str) -> bool {
 /// For the top of every page, before its own scripts. Toolbars that are part of
 /// a page's code can only be hidden.
 ///
-/// The styles aren't an element, which a framework that takes over the whole
-/// document could trip over or remove.
+/// It leaves no element behind, which a framework that takes over the whole
+/// document could trip over: React 18 then renders it anew, without its styles.
+///
+/// A site whose own headers forbid inline scripts keeps its toolbars.
 pub(crate) const HIDE: &str = concat!(
-    "<script>(()=>{",
+    "<script>(()=>{document.currentScript?.remove();",
     // It's also how Nuxt's is turned off.
     "if(window.__NUXT_DEVTOOLS_DISABLE__)return;",
     "window.__NUXT_DEVTOOLS_DISABLE__=true;",
@@ -72,7 +74,7 @@ pub(crate) const HIDE: &str = concat!(
     "if(this.localName==='nextjs-portal')hide(root,'",
     // Before version 15.2.
     ".nextjs-static-indicator-toast-wrapper{display:none!important}",
-    "#devtools-indicator:not(:has([data-error=true])){display:none!important}",
+    "[data-next-badge-root]:not(:has([data-error=true])){display:none!important}",
     "[data-next-badge]:has([data-issues]) [data-next-mark]{display:none!important}');",
     "return root}",
     "})()</script>"
