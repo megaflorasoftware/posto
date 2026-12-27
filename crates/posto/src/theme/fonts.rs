@@ -36,6 +36,9 @@ pub type Fonts = HashMap<Part, SharedString>;
 /// The fonts that came with a theme and can be used, by what it calls them in
 /// lowercase.
 pub fn packed(theme: &ThemeFile, cx: &App) -> HashMap<String, SharedString> {
+    if theme.fonts.is_empty() {
+        return HashMap::new();
+    }
     let text = cx.text_system();
     let nothing = text.resolve_font(&font("Posto has no such font"));
     let there = |family: &SharedString| text.resolve_font(&font(family.clone())) != nothing;

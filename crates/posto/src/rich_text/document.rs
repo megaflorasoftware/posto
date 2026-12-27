@@ -395,7 +395,15 @@ impl Frame<'_> {
             }
             position += size;
         }
-        TextBlock::new(start, style.metrics, content, decorations, self.boxes).blurred(self.blur)
+        TextBlock::new(
+            start,
+            style.metrics,
+            style.font.clone(),
+            content,
+            decorations,
+            self.boxes,
+        )
+        .blurred(self.blur)
     }
 
     /// Adds text, underlining the part still being composed.

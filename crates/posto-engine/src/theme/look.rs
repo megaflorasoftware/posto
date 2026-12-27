@@ -194,7 +194,7 @@ const INVISIBLE: f32 = 1.35;
 /// Below this, it's too hard to read for a theme to have meant it.
 const UNREADABLE: f32 = 2.5;
 /// How many fonts to look for.
-const MOST_FONTS: usize = 24;
+pub(super) const MOST_FONTS: usize = 24;
 
 /// What a theme changes, by what it changes it of.
 #[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]

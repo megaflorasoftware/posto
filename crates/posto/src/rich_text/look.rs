@@ -327,3 +327,46 @@ pub(super) fn rule(cx: &App) -> Div {
         .border_color(hsla(line.color))
         .when(line.dashed, |rule| rule.border_dashed())
 }
+
+#[cfg(test)]
+mod tests {
+    use super::{block_gap, body, code_block, heading, heading_gap, marked, page_width};
+    use super::{Marked, TextStyle, HEADINGS};
+    use crate::rich_text::text_block::TextMetrics;
+    use gpui_kit::{px, FontWeight, TestAppContext};
+    use posto_richtext::model::{Node, NodeKind};
+    use serde_json::json;
+
+    /// Themes only change what they say, so without one it's all as it was made.
+    #[gpui_kit::test]
+    fn a_page_has_its_own_sizes_without_a_theme(cx: &mut TestAppContext) {
+        cx.update(|cx| {
+            gpui_kit::init(cx);
+            let sizes = |style: &TextStyle| {
+                let TextMetrics {
+                    font_size,
+                    line_height,
+                } = style.metrics;
+                (f32::from(font_size), f32::from(line_height))
+            };
+            let body = body(cx);
+            assert_eq!(sizes(&body), (15., 24.));
+            for (level, expected) in (1..).zip(HEADINGS) {
+                let attrs = [("level".to_string(), json!(level))].into_iter().collect();
+                let node = Node::new(NodeKind::Heading, attrs, Vec::new());
+                let heading = heading(&node, &body, cx);
+                assert_eq!(sizes(&heading), expected);
+                assert_eq!(heading.font.weight, FontWeight::BOLD);
+                assert_eq!(heading_gap(&node, block_gap(cx), cx), px(22.));
+            }
+            assert_eq!(sizes(&code_block(&body, cx)), (13., 20.));
+            let code = Marked {
+                code: true,
+                ..Marked::default()
+            };
+            let (_, color, size) = marked(&code, &body, cx);
+            assert_eq!((color, size), (body.color, px(13.5)));
+            assert_eq!(page_width(cx), None);
+        });
+    }
+}

@@ -5,7 +5,7 @@
 use super::css::dom::Dom;
 use super::css::property::{Align as Aligned, Computed, LineHeight, LineStyle, Property, Side};
 use super::css::Styles;
-use super::look::{Align, Line, Look, Part, Style};
+use super::look::{Align, Line, Look, Part, Style, MOST_FONTS};
 use super::{Color, ColorSet, Token};
 
 /// The size of text in Obsidian, unless a theme changes it.
@@ -535,6 +535,7 @@ fn families(styles: &mut Styles, node: usize) -> Vec<String> {
         Computed::Families(families) => {
             let mut families = families;
             families.retain(|family| !family.is_empty() && family != "??");
+            families.truncate(MOST_FONTS);
             families
         }
         _ => Vec::new(),

@@ -313,9 +313,9 @@ mod tests {
         let root = tempfile::tempdir().unwrap();
         let backend = Backend::new(AppDirs::in_root(root.path()));
         assert!(load(&backend).is_empty());
-        save(&backend, "One/nord", "first").unwrap();
-        save(&backend, "one/Nord", "second").unwrap();
-        save(&backend, "two/nord", "third").unwrap();
+        save(&backend, "One/nord", "first", &[]).unwrap();
+        save(&backend, "one/Nord", "second", &[]).unwrap();
+        save(&backend, "two/nord", "third", &[]).unwrap();
         let mut themes = load(&backend);
         themes.sort();
         assert_eq!(themes, ["second", "third"]);
@@ -329,7 +329,7 @@ mod tests {
         let root = tempfile::tempdir().unwrap();
         let backend = Backend::new(AppDirs::in_root(root.path()));
         for id in ["../settings", "a\\b", "", "a b"] {
-            assert!(save(&backend, id, "").is_err(), "{id}");
+            assert!(save(&backend, id, "", &[]).is_err(), "{id}");
         }
     }
 }

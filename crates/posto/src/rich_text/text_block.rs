@@ -49,6 +49,8 @@ const BLUR_STRENGTH: f32 = 0.075;
 pub struct TextBlock {
     start: usize,
     metrics: TextMetrics,
+    /// What most of the text is in, which the rest is lined up with.
+    font: Font,
     content: Vec<InlineContent>,
     decorations: Decorations,
     boxes: TextBoxes,
@@ -60,6 +62,7 @@ impl TextBlock {
     pub fn new(
         start: usize,
         metrics: TextMetrics,
+        font: Font,
         content: Vec<InlineContent>,
         decorations: Decorations,
         boxes: &TextBoxes,
@@ -67,6 +70,7 @@ impl TextBlock {
         Self {
             start,
             metrics,
+            font,
             content,
             decorations,
             boxes: boxes.clone(),
@@ -294,8 +298,14 @@ impl Element for TextBlock {
                     .ok();
             }
         }
+        let text = cx.text_system().clone();
+        let (font, size_of_text) = (text.resolve_font(&self.font), self.metrics.font_size);
+        // Some systems have what's below the line as a negative number.
+        let below = text.descent(font, size_of_text).abs();
+        let rise = text.ascent(font, size_of_text) - below;
+        let baseline = |height: Pixels| (height + rise) / 2.;
         for offset in self.copies() {
-            layout.paint(origin + offset, window, cx);
+            layout.paint(origin + offset, baseline, window, cx);
         }
         for range in &decorations.misspelled {
             for rect in layout.rects(range.clone(), px(0.)) {
