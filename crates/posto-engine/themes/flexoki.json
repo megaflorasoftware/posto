@@ -3,6 +3,7 @@
   "name": "Flexoki",
   "author": "Steph Ango",
   "source": "kepano/flexoki-obsidian",
+  "copyright": "Copyright (c) 2023 Steph Ango",
   "light": {
     "background-modifier-active-hover": "#268f8419",
     "background-modifier-border": "#e6e4d9",

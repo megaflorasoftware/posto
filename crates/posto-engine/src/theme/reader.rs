@@ -44,6 +44,7 @@ pub fn read_theme(css: &str, sides: Sides, id: &str, name: &str, author: &str) -
         name: name.to_string(),
         author: author.to_string(),
         source: None,
+        copyright: None,
         light: sides.light.then(|| side("theme-light", false)),
         dark: sides.dark.then(|| side("theme-dark", true)),
     }

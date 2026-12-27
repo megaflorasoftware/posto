@@ -3,6 +3,7 @@
   "name": "GitHub",
   "author": "Vladimir Kidyaev",
   "source": "krios2146/obsidian-theme-github",
+  "copyright": "Copyright (c) 2023 Vladimir Kidyaev",
   "light": {
     "background-modifier-active-hover": "#096cdc26",
     "background-modifier-border": "#d0d7de",

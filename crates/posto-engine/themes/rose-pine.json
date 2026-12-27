@@ -3,6 +3,7 @@
   "name": "Rosé Pine",
   "author": "Rosé Pine",
   "source": "rose-pine/obsidian",
+  "copyright": "Copyright (c) 2024 Rosé Pine",
   "light": {
     "background-modifier-active-hover": "#907aa919",
     "background-modifier-border": "#dfdad9",

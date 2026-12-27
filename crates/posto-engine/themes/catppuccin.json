@@ -3,6 +3,7 @@
   "name": "Catppuccin",
   "author": "Catppuccin",
   "source": "catppuccin/obsidian",
+  "copyright": "Copyright (c) 2021 Catppuccin",
   "light": {
     "background-modifier-active-hover": "#ccd0da",
     "background-modifier-border": "#ccd0da",

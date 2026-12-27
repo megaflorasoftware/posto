@@ -1,13 +1,14 @@
 //! Choosing what Posto looks like: the themes sidebar, and the dialog it opens
 //! to import others.
 
+mod credits;
 mod import;
 mod search;
 
 use crate::theme::{self, hsla, ActiveColors as _, Token, RADIUS, RADIUS_SMALL};
 use crate::ui::{notify_error, row_action_hover, row_muted, RowStates as _};
 use gpui_kit::assets::IconName;
-use gpui_kit::component::button::Button;
+use gpui_kit::component::button::{Button, ButtonVariants as _};
 use gpui_kit::component::tab::{Tab, TabBar};
 use gpui_kit::component::{h_flex, v_flex, Icon, Sizable as _};
 use gpui_kit::{prelude::*, *};
@@ -120,13 +121,26 @@ impl Render for ThemesPanel {
                     .child(self.render_themes(cx)),
             )
             .child(
-                Button::new("import-theme")
-                    .outline()
+                v_flex()
                     .flex_none()
                     .w_full()
-                    .icon(IconName::Download)
-                    .label(IMPORT)
-                    .on_click(|_, window, cx| search::open(window, cx)),
+                    .gap_1()
+                    .child(
+                        Button::new("import-theme")
+                            .outline()
+                            .w_full()
+                            .icon(IconName::Download)
+                            .label(IMPORT)
+                            .on_click(|_, window, cx| search::open(window, cx)),
+                    )
+                    .child(
+                        Button::new("theme-credits")
+                            .ghost()
+                            .small()
+                            .w_full()
+                            .label(credits::TITLE)
+                            .on_click(|_, window, cx| credits::open(window, cx)),
+                    ),
             )
     }
 }
@@ -187,7 +201,19 @@ fn theme_row(theme: &ThemeFile, on: bool, cx: &App) -> Stateful<Div> {
         .text_sm()
         .row_states(on, cx)
         .child(sample(theme, cx))
-        .child(div().flex_1().min_w_0().truncate().child(name))
+        .child(
+            v_flex()
+                .flex_1()
+                .min_w_0()
+                .child(div().truncate().child(name))
+                .children((!theme.author.is_empty()).then(|| {
+                    div()
+                        .truncate()
+                        .text_xs()
+                        .text_color(row_muted(on, cx))
+                        .child(format!("by {}", theme.author))
+                })),
+        )
         .children(remove)
         .when(on, |row| {
             row.child(Icon::new(IconName::Check).with_size(px(14.)).flex_none())

@@ -3,6 +3,7 @@
   "name": "Nord",
   "author": "insanum",
   "source": "insanum/obsidian_nord",
+  "copyright": "Copyright (c) 2020 Eric Davis",
   "light": {
     "background-modifier-active-hover": "#c56e7919",
     "background-modifier-border": "#e5e9f0",

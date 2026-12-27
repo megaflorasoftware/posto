@@ -17,6 +17,9 @@ pub struct ThemeFile {
     /// The repository of one that comes with Posto.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub source: Option<String>,
+    /// Who has the rights to one that comes with Posto. See [`LICENSE`].
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub copyright: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub light: Option<ColorSet>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -59,6 +62,10 @@ impl ThemeFile {
 /// What Posto looks like without any other theme, and with one that's gone.
 pub const DEFAULT_THEME: &str = "posto";
 
+/// What all the themes from others that come with Posto are under: the MIT
+/// license. It asks to be shown along with their copyright.
+pub const LICENSE: &str = include_str!("../../themes/LICENSE.txt");
+
 /// The themes that come with Posto, its own first. See `themes/NOTICE.md`.
 pub fn bundled() -> Vec<ThemeFile> {
     [
@@ -93,6 +100,17 @@ mod tests {
                     assert!(Color::parse(value).is_some(), "{}: {key}", theme.id);
                 }
             }
+        }
+    }
+
+    #[test]
+    fn themes_from_others_say_whose_they_are() {
+        let notice = include_str!("../../themes/NOTICE.md");
+        for theme in &bundled()[1..] {
+            let (source, copyright) = (theme.source.as_ref(), theme.copyright.as_ref());
+            assert!(notice.contains(source.unwrap()), "{}", theme.id);
+            assert!(notice.contains(copyright.unwrap()), "{}", theme.id);
+            assert!(!theme.author.is_empty());
         }
     }
 

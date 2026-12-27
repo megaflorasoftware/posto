@@ -3,6 +3,7 @@
   "name": "Gruvbox",
   "author": "insanum",
   "source": "insanum/obsidian_gruvbox",
+  "copyright": "Copyright (c) 2020 Eric Davis",
   "light": {
     "background-modifier-active-hover": "#af200019",
     "background-modifier-border": "#d5c4a1",
