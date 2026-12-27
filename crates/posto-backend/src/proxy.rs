@@ -7,6 +7,8 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 use std::time::Duration;
 
+use crate::dev_toolbars;
+
 /// Locks a mutex whose data stays valid even if a holder panicked.
 pub(crate) fn lock<T>(mutex: &Mutex<T>) -> MutexGuard<'_, T> {
     mutex.lock().unwrap_or_else(PoisonError::into_inner)
@@ -310,17 +312,18 @@ fn end_of_tag(lower: &[u8], tag: &[u8]) -> Option<usize> {
         .map(|end| start + tag.len() + end + 1)
 }
 
-/// Insert the reporter right after the opening <head> tag, so it runs before
-/// any other script. The tag is optional, and minifiers leave it out; then it
-/// goes after the doctype, which the browser ignores further down.
-fn inject_reporter(body: &[u8]) -> Vec<u8> {
+/// Insert `scripts` right after the opening <head> tag, so they run before
+/// any other. The tag is optional, and minifiers leave it out; then they
+/// go after the doctype, which the browser ignores further down.
+fn inject_scripts(body: &[u8], scripts: &[&str]) -> Vec<u8> {
     let lower = body.to_ascii_lowercase();
     let insert_at = end_of_tag(&lower, b"<head")
         .or_else(|| end_of_tag(&lower, b"<!doctype"))
         .unwrap_or(0);
-    let mut out = Vec::with_capacity(body.len() + REPORTER.len());
+    let scripts = scripts.concat();
+    let mut out = Vec::with_capacity(body.len() + scripts.len());
     out.extend_from_slice(&body[..insert_at]);
-    out.extend_from_slice(REPORTER.as_bytes());
+    out.extend_from_slice(scripts.as_bytes());
     out.extend_from_slice(&body[insert_at..]);
     out
 }
@@ -347,9 +350,10 @@ fn on_proxy(bytes: &[u8], upstream_port: u16, proxy_port: u16) -> Vec<u8> {
     out
 }
 
-/// Relay the upstream response; when it is an uncompressed 200 text/html
-/// page, buffer the body (the upstream was told Connection: close), point its
-/// links at the proxy, splice in the reporter script, and fix Content-Length.
+/// Relay the upstream response; when it is an uncompressed text/html page,
+/// buffer the body (the upstream was told Connection: close), point its links
+/// at the proxy, splice in what hides toolbars and, unless it's about an error,
+/// the reporter script, and fix Content-Length.
 /// Anything else streams through, except that a redirect stays on the proxy.
 fn inject_and_relay(upstream: &mut TcpStream, client: &mut TcpStream) -> std::io::Result<Relayed> {
     use std::io::{Read, Write};
@@ -378,7 +382,8 @@ fn inject_and_relay(upstream: &mut TcpStream, client: &mut TcpStream) -> std::io
     // A server that doesn't say is taken to send pages.
     let is_html =
         header(&head, "content-type").is_none_or(|kind| kind.to_ascii_lowercase().contains("html"));
-    let is_html_page = status == "200"
+    let is_error = status.starts_with(['4', '5']);
+    let is_html_page = (status == "200" || is_error)
         && header(&head, "content-type")
             .is_some_and(|kind| kind.to_ascii_lowercase().starts_with("text/html"))
         && header(&head, "content-encoding").is_none();
@@ -420,7 +425,11 @@ fn inject_and_relay(upstream: &mut TcpStream, client: &mut TcpStream) -> std::io
     if header(&head, "transfer-encoding").is_some_and(|v| v.eq_ignore_ascii_case("chunked")) {
         body = dechunk(&body);
     }
-    let body = inject_reporter(&on_proxy(&body, ports.0, ports.1));
+    let scripts: &[&str] = match is_error {
+        true => &[dev_toolbars::HIDE],
+        false => &[dev_toolbars::HIDE, REPORTER],
+    };
+    let body = inject_scripts(&on_proxy(&body, ports.0, ports.1), scripts);
     let mut new_head = head
         .lines()
         .filter(|l| {
@@ -509,6 +518,9 @@ fn handle_proxy_conn(
     let mut inject = false;
     let mut load = None;
     if let Some(req) = parse_request_head(&head) {
+        if req.is_get && dev_toolbars::is_toolbar(&req.path) {
+            return client.write_all(dev_toolbars::NO_SCRIPT);
+        }
         if req.is_get && (req.navigate || looks_like_page(&req.path)) {
             if req.navigate && !req.prefetch {
                 load = Some(routes.start(req.path));
@@ -670,7 +682,7 @@ mod tests {
     #[test]
     fn the_reporter_leaves_a_page_without_a_head_in_standards_mode() {
         let injected = |html: &str| {
-            let page = inject_reporter(html.as_bytes());
+            let page = inject_scripts(html.as_bytes(), &[REPORTER]);
             String::from_utf8(page).unwrap().replace(REPORTER, "|")
         };
         assert_eq!(
@@ -723,6 +735,23 @@ mod tests {
         let (response, proxy) = answered("/a", redirect);
         let port = proxy.ensure().unwrap();
         assert!(response.contains(&format!("Location: http://localhost:{port}/a/\r\n")));
+    }
+
+    #[test]
+    fn toolbars_stay_out_of_pages_and_errors() {
+        let page = "HTTP/1.1 200 OK\r\nContent-Type: text/html\r\n\r\n<p>Hi</p>";
+        let (response, _proxy) = answered("/", page);
+        assert!(response.contains(dev_toolbars::HIDE) && response.contains(REPORTER));
+
+        let missing = "HTTP/1.1 404 Not Found\r\nContent-Type: text/html\r\n\r\n<p>No</p>";
+        let (response, _proxy) = answered("/none", missing);
+        assert!(response.starts_with("HTTP/1.1 404"));
+        assert!(response.contains(dev_toolbars::HIDE) && !response.contains(REPORTER));
+
+        let script = "HTTP/1.1 200 OK\r\nContent-Type: text/javascript\r\n\r\ntoolbar()";
+        let toolbar = "/@id/astro/runtime/client/dev-toolbar/entrypoint.js?v=1";
+        assert!(answered(toolbar, script).0.ends_with("\r\n\r\nexport {};"));
+        assert!(answered("/src/main.js", script).0.ends_with("toolbar()"));
     }
 
     #[test]
