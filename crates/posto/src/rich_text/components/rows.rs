@@ -1,7 +1,6 @@
 //! Components as rows: one by itself, or a list of those that another holds.
 //! A row says what tells a component from others, and opens to its props.
 
-use super::components_in;
 use super::parts::Part;
 use crate::rich_text::document::{Frame, TextStyle};
 use gpui_kit::assets::IconName;
@@ -45,15 +44,11 @@ impl Frame<'_> {
         let form = self.form(part, window, cx);
         let slots = self.slots(part, style, window, cx);
         let theme = cx.theme();
-        let (border, muted, ring) = (theme.border, theme.muted_foreground, theme.ring);
+        let (border, ring) = (theme.border, theme.ring);
         let title = h_flex()
             .min_w_0()
             .gap_2()
             .child(part.heading(true, cx))
-            .children(
-                what_is_inside(&part.node)
-                    .map(|inside| div().flex_none().text_xs().text_color(muted).child(inside)),
-            )
             .child(div().flex_1())
             .child(self.values(part, cx));
         let header = h_flex()
@@ -127,8 +122,7 @@ impl Frame<'_> {
         if !slot.content.iter().any(|node| is_component(node)) {
             return self.stacked(slot, start, style, px(8.), window, cx);
         }
-        // They go without their names when those are all the same, which the
-        // header says.
+        // Their names only tell them apart when they aren't all the same.
         let mut names = slot
             .content
             .iter()
@@ -350,16 +344,4 @@ fn list(rows: Vec<AnyElement>, cx: &App) -> Div {
                 .when(index > 0, |row| row.border_t_1().border_color(border))
                 .child(row)
         }))
-}
-
-/// "4 × Card", or "4 inside" when they aren't all the same.
-fn what_is_inside(node: &Node) -> Option<String> {
-    let name = |node: &Node| node.attrs.get("name")?.as_str().map(str::to_string);
-    let names: Vec<_> = components_in(node).map(name).collect();
-    let first = names.first()?.clone()?;
-    let alike = names.iter().all(|name| name.as_deref() == Some(&first));
-    Some(match alike {
-        true => format!("{} × {first}", names.len()),
-        false => format!("{} inside", names.len()),
-    })
 }
