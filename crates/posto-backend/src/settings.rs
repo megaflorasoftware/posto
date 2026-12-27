@@ -144,13 +144,12 @@ pub enum Appearance {
     Dark,
 }
 
-/// The themes to use, by their IDs. One that isn't chosen is `None`.
+/// The theme to use, by its ID, or `None` for Posto's own.
 #[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(default)]
 pub struct ThemeChoice {
     pub appearance: Appearance,
-    pub light: Option<String>,
-    pub dark: Option<String>,
+    pub id: Option<String>,
 }
 
 pub fn get_theme(backend: &Backend) -> ThemeChoice {
@@ -227,15 +226,14 @@ mod tests {
     use crate::AppDirs;
 
     #[test]
-    fn themes_are_kept_beside_other_settings() {
+    fn the_theme_is_kept_beside_other_settings() {
         let root = tempfile::tempdir().unwrap();
         let backend = Backend::new(AppDirs::in_root(root.path()));
         assert_eq!(get_theme(&backend), ThemeChoice::default());
         set_developer_mode(&backend, true).unwrap();
         let choice = ThemeChoice {
             appearance: Appearance::Dark,
-            light: None,
-            dark: Some("nord".to_string()),
+            id: Some("nord".to_string()),
         };
         set_theme(&backend, &choice).unwrap();
         assert_eq!(get_theme(&backend), choice);

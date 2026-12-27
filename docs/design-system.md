@@ -72,8 +72,9 @@ The body of a page has its own sizes, in `rich_text/document.rs`.
 ## Themes
 
 A theme is a `ThemeFile`: colors for light, for dark or for both, by the names of
-the tokens. People choose one theme for light and one for dark. Those that come
-with Posto are in `crates/posto-engine/themes`; `posto.json` sets every token.
+the tokens. People choose one theme, which is light or dark as the system is or as
+they say. One that's only light or only dark always is. Those that come with
+Posto are in `crates/posto-engine/themes`; `posto.json` sets every token.
 
 **Importing.** The dialog searches Obsidian's list of community themes, or takes
 any GitHub repository. An Obsidian theme is a stylesheet that can change all of

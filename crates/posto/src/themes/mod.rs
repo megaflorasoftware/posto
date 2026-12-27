@@ -45,7 +45,24 @@ impl ThemesPanel {
         Self
     }
 
-    fn render_appearance(&self, cx: &App) -> impl IntoElement {
+    /// Light, dark or as the system is. A theme that's only one of them says so
+    /// instead, as there's nothing to choose.
+    fn render_appearance(&self, cx: &App) -> AnyElement {
+        let theme = theme::chosen(cx);
+        if !(theme.has(false) && theme.has(true)) {
+            let (icon, side) = match theme.has(true) {
+                true => (IconName::Moon, "dark"),
+                false => (IconName::Sun, "light"),
+            };
+            return h_flex()
+                .flex_none()
+                .gap_1p5()
+                .text_xs()
+                .text_color(cx.color(Token::TextMuted))
+                .child(Icon::new(icon).with_size(px(13.)).flex_none())
+                .child(format!("{} is always {side}", theme.name))
+                .into_any_element();
+        }
         let now = theme::appearance(cx);
         let selected = APPEARANCES.iter().position(|(choice, _)| *choice == now);
         TabBar::new("appearance")
@@ -58,40 +75,24 @@ impl ThemesPanel {
                 let saved = theme::set_appearance(APPEARANCES[*index].0, cx);
                 report(saved, window, cx);
             })
+            .into_any_element()
     }
 
-    fn render_side(&self, dark: bool, cx: &App) -> impl IntoElement {
-        let chosen = &theme::chosen(dark, cx).id;
-        let rows: Vec<_> = theme::available(dark, cx)
-            .map(|theme| theme_row(theme, dark, theme.id == *chosen, cx).into_any_element())
+    fn render_themes(&self, cx: &App) -> impl IntoElement {
+        let chosen = &theme::chosen(cx).id;
+        let rows = theme::all(cx).iter();
+        let rows = rows.filter(|theme| theme.has_any());
+        let rows: Vec<_> = rows
+            .map(|theme| theme_row(theme, theme.id == *chosen, cx).into_any_element())
             .collect();
-        let (title, icon) = match dark {
-            true => ("Dark theme", IconName::Moon),
-            false => ("Light theme", IconName::Sun),
-        };
-        let in_use = theme::uses_dark(cx) == dark;
         v_flex()
+            .id("themes")
+            .role(Role::RadioGroup)
+            .aria_label(TITLE)
             .flex_none()
             .w_full()
-            .gap_1p5()
-            .child(
-                h_flex()
-                    .gap_1p5()
-                    .text_xs()
-                    .text_color(cx.color(Token::TextMuted))
-                    .child(Icon::new(icon).with_size(px(13.)))
-                    .child(div().flex_1().font_weight(FontWeight::MEDIUM).child(title))
-                    .children(in_use.then_some("In use now")),
-            )
-            .child(
-                v_flex()
-                    .id(title)
-                    .role(Role::RadioGroup)
-                    .aria_label(title)
-                    .w_full()
-                    .gap_0p5()
-                    .children(rows),
-            )
+            .gap_0p5()
+            .children(rows)
     }
 }
 
@@ -116,8 +117,7 @@ impl Render for ThemesPanel {
                     .overflow_y_scroll()
                     .gap_4()
                     .child(self.render_appearance(cx))
-                    .child(self.render_side(false, cx))
-                    .child(self.render_side(true, cx)),
+                    .child(self.render_themes(cx)),
             )
             .child(
                 Button::new("import-theme")
@@ -131,9 +131,8 @@ impl Render for ThemesPanel {
     }
 }
 
-fn theme_row(theme: &ThemeFile, dark: bool, on: bool, cx: &App) -> Stateful<Div> {
-    let side = if dark { "dark" } else { "light" };
-    let group = SharedString::from(format!("theme-{side}-{}", theme.id));
+fn theme_row(theme: &ThemeFile, on: bool, cx: &App) -> Stateful<Div> {
+    let group = SharedString::from(format!("theme-{}", theme.id));
     let (id, name) = (theme.id.clone(), SharedString::from(theme.name.clone()));
     let remove = theme::is_imported(&theme.id).then(|| {
         let id = theme.id.clone();
@@ -186,57 +185,50 @@ fn theme_row(theme: &ThemeFile, dark: bool, on: bool, cx: &App) -> Stateful<Div>
         .cursor_pointer()
         .text_sm()
         .row_states(on, cx)
-        .children(theme.colors(dark).map(|colors| sample(&colors)))
+        .child(sample(theme, cx))
         .child(div().flex_1().min_w_0().truncate().child(name))
         .children(remove)
         .when(on, |row| {
             row.child(Icon::new(IconName::Check).with_size(px(14.)).flex_none())
         })
         .on_click(move |_, window, cx| {
-            let saved = theme::choose(dark, id.clone(), cx);
+            let saved = theme::choose(id.clone(), cx);
             report(saved, window, cx);
         })
 }
 
-/// A theme in small: a window with a sidebar, a heading, text and a button.
-fn sample(colors: &ThemeColors) -> impl IntoElement {
-    let color = |token| hsla(colors.get(token));
-    let line = |width: f32, token| div().h(px(2.)).w(px(width)).rounded_full().bg(color(token));
+/// A theme in small: a page of it in light, and one in dark.
+fn sample(theme: &ThemeFile, cx: &App) -> impl IntoElement {
+    let sides = [false, true].map(|dark| theme.colors(dark));
     h_flex()
         .flex_none()
-        .w(px(46.))
-        .h(px(30.))
+        .w(px(60.))
+        .h(px(32.))
         .rounded(RADIUS_SMALL)
         .border_1()
-        .border_color(color(Token::BackgroundModifierBorder))
-        .bg(color(Token::BackgroundSecondary))
+        .border_color(cx.color(Token::BackgroundModifierBorder))
         .overflow_hidden()
-        .child(
-            v_flex()
-                .w(px(12.))
-                .h_full()
-                .pt(px(5.))
-                .pl(px(3.))
-                .gap(px(3.))
-                .child(line(6., Token::TextMuted))
-                .child(line(6., Token::TextFaint)),
-        )
-        .child(
-            v_flex()
-                .flex_1()
-                .h_full()
-                .pt(px(5.))
-                .pl(px(4.))
-                .gap(px(3.))
-                .bg(color(Token::BackgroundPrimary))
-                .child(line(12., Token::H1Color))
-                .child(line(22., Token::TextNormal))
-                .child(
-                    div()
-                        .h(px(6.))
-                        .w(px(11.))
-                        .rounded_full()
-                        .bg(color(Token::InteractiveAccent)),
-                ),
-        )
+        .children(sides.into_iter().flatten().map(|colors| page(&colors)))
+}
+
+/// A heading, text and a button.
+fn page(colors: &ThemeColors) -> impl IntoElement {
+    let color = |token| hsla(colors.get(token));
+    let line = |width: f32, height: f32, token| {
+        div()
+            .h(px(height))
+            .w(relative(width))
+            .rounded_full()
+            .bg(color(token))
+    };
+    v_flex()
+        .flex_1()
+        .h_full()
+        .justify_center()
+        .px(px(6.))
+        .gap(px(3.))
+        .bg(color(Token::BackgroundPrimary))
+        .child(line(0.6, 2., Token::H1Color))
+        .child(line(1., 2., Token::TextMuted))
+        .child(line(0.5, 6., Token::InteractiveAccent))
 }

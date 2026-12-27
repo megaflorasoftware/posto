@@ -36,6 +36,10 @@ impl ThemeFile {
         self.side(dark).is_some()
     }
 
+    pub fn has_any(&self) -> bool {
+        self.has(false) || self.has(true)
+    }
+
     fn side(&self, dark: bool) -> Option<&ColorSet> {
         match dark {
             true => self.dark.as_ref(),

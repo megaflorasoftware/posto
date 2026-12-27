@@ -1,6 +1,6 @@
 //! The dialog that searches Obsidian's community themes.
 
-use super::import::{fetch, unseen};
+use super::import::fetch;
 use super::report;
 use crate::backend::{backend, run};
 use crate::theme::{self, ActiveColors as _, Token, RADIUS_SMALL};
@@ -8,7 +8,6 @@ use gpui_kit::assets::IconName;
 use gpui_kit::component::alert::Alert;
 use gpui_kit::component::button::Button;
 use gpui_kit::component::input::{Input, InputEvent, InputState};
-use gpui_kit::component::notification::Notification;
 use gpui_kit::component::spinner::Spinner;
 use gpui_kit::component::{h_flex, v_flex, Disableable as _, Icon, Sizable as _, WindowExt as _};
 use gpui_kit::{prelude::*, IntoElement, *};
@@ -135,13 +134,9 @@ impl ThemeSearch {
                 this.importing = None;
                 match result {
                     Ok(theme) => {
-                        let note = unseen(&theme, theme::uses_dark(cx));
                         let saved = theme::import(theme, cx);
                         report(saved, window, cx);
                         window.close_dialog(cx);
-                        if let Some(note) = note {
-                            window.push_notification(Notification::info(note), cx);
-                        }
                     }
                     Err(error) => {
                         let message = format!("Could not import {}. {error}", theme.name);

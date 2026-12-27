@@ -41,7 +41,7 @@ pub const RADIUS: Pixels = px(6.);
 /// Corners of what holds those: panes, cards, menus and dialogs.
 pub const RADIUS_LARGE: Pixels = px(10.);
 
-/// The themes there are, and the colors of the two in use. gpui-kit knows which
+/// The themes there are, and the colors of the one in use. gpui-kit knows which
 /// of light and dark it is now.
 struct Themes {
     list: Vec<ThemeFile>,
@@ -170,8 +170,10 @@ pub fn follow_system(window: &mut Window, cx: &mut App) {
 /// Draws every window in the theme that's to be used now.
 fn apply(cx: &mut App) {
     for dark in [false, true] {
-        let theme = chosen(dark, cx);
-        let colors = theme.colors(dark).expect("a chosen theme has the side");
+        let theme = chosen(cx);
+        // A side it doesn't have isn't shown, but gpui-kit wants both.
+        let colors = theme.colors(dark).or_else(|| own(cx).colors(dark));
+        let colors = colors.expect("Posto's own theme has both sides");
         let config = kit::config(&theme.name, dark, &colors).into();
         let (themes, palette) = (cx.global_mut::<Themes>(), Palette::new(colors));
         match dark {
@@ -192,34 +194,37 @@ fn apply(cx: &mut App) {
     Theme::change(mode, None, cx);
 }
 
+/// Whether it's dark now. A theme that's only light or only dark always is.
 pub fn uses_dark(cx: &App) -> bool {
     let themes = cx.global::<Themes>();
-    match themes.choice.appearance {
+    let wanted = match themes.choice.appearance {
         Appearance::System => themes.system_dark,
         Appearance::Light => false,
         Appearance::Dark => true,
+    };
+    match chosen(cx).has(wanted) {
+        true => wanted,
+        false => !wanted,
     }
 }
 
-/// All themes that can be chosen for light, or for dark.
-pub fn available(dark: bool, cx: &App) -> impl Iterator<Item = &ThemeFile> {
-    let list = &cx.global::<Themes>().list;
-    list.iter().filter(move |theme| theme.has(dark))
+/// All themes: Posto's own, the others that come with it, and imported ones.
+pub fn all(cx: &App) -> &[ThemeFile] {
+    &cx.global::<Themes>().list
 }
 
-/// The theme for light or for dark. Posto's own, if the chosen one is gone.
-pub fn chosen(dark: bool, cx: &App) -> &ThemeFile {
+/// The theme in use. Posto's own, if the chosen one is gone.
+pub fn chosen(cx: &App) -> &ThemeFile {
     let themes = cx.global::<Themes>();
-    let id = match dark {
-        true => themes.choice.dark.as_deref(),
-        false => themes.choice.light.as_deref(),
-    };
-    let find = |id: &str| {
-        let mut list = themes.list.iter();
-        list.find(|theme| theme.id == id && theme.has(dark))
-    };
-    id.and_then(find)
-        .or_else(|| find(DEFAULT_THEME))
+    let id = themes.choice.id.as_deref();
+    let mut list = themes.list.iter();
+    id.and_then(|id| list.find(|theme| theme.id == id && theme.has_any()))
+        .unwrap_or_else(|| own(cx))
+}
+
+fn own(cx: &App) -> &ThemeFile {
+    let mut list = cx.global::<Themes>().list.iter();
+    list.find(|theme| theme.id == DEFAULT_THEME)
         .expect("Posto's own theme comes with it")
 }
 
@@ -250,30 +255,19 @@ pub fn set_appearance(appearance: Appearance, cx: &mut App) -> Task<Result<(), S
     change(cx, |choice| choice.appearance = appearance)
 }
 
-pub fn choose(dark: bool, id: String, cx: &mut App) -> Task<Result<(), String>> {
-    change(cx, |choice| match dark {
-        true => choice.dark = Some(id),
-        false => choice.light = Some(id),
-    })
+pub fn choose(id: String, cx: &mut App) -> Task<Result<(), String>> {
+    change(cx, |choice| choice.id = Some(id))
 }
 
-/// Keeps an imported theme and uses it for all it has: light, dark or both.
+/// Keeps an imported theme and uses it.
 pub fn import(theme: ThemeFile, cx: &mut App) -> Task<Result<(), String>> {
     let list = &mut cx.global_mut::<Themes>().list;
     list.retain(|known| !known.id.eq_ignore_ascii_case(&theme.id));
-    let (light, dark, id) = (theme.has(false), theme.has(true), theme.id.clone());
     list.push(theme.clone());
-    let comes_with_posto = list.iter().filter(|theme| !is_imported(&theme.id)).count();
+    let come_with_posto = list.iter().filter(|theme| !is_imported(&theme.id)).count();
     // Those that come with Posto are first.
-    sort(&mut list[comes_with_posto..]);
-    let chosen = change(cx, |choice| {
-        if light {
-            choice.light = Some(id.clone());
-        }
-        if dark {
-            choice.dark = Some(id);
-        }
-    });
+    sort(&mut list[come_with_posto..]);
+    let chosen = choose(theme.id.clone(), cx);
     let saved = run(cx, move |backend| {
         let text = serde_json::to_string_pretty(&theme).map_err(|error| error.to_string())?;
         themes::save(&backend, &theme.id, &text)
@@ -284,15 +278,13 @@ pub fn import(theme: ThemeFile, cx: &mut App) -> Task<Result<(), String>> {
     })
 }
 
-/// Forgets an imported theme. Where it was in use, Posto's own takes over.
+/// Forgets an imported theme. If it's in use, Posto's own takes over.
 pub fn remove(id: String, cx: &mut App) -> Task<Result<(), String>> {
     let list = &mut cx.global_mut::<Themes>().list;
     list.retain(|theme| theme.id != id);
     let chosen = change(cx, |choice| {
-        for side in [&mut choice.light, &mut choice.dark] {
-            if side.as_ref() == Some(&id) {
-                *side = None;
-            }
+        if choice.id.as_ref() == Some(&id) {
+            choice.id = None;
         }
     });
     let removed = run(cx, move |backend| themes::remove(&backend, &id));
@@ -321,43 +313,51 @@ mod tests {
             gpui_kit::init(cx);
             crate::backend::init_in(root.path(), cx);
             init(cx);
-            assert_eq!(chosen(false, cx).id, DEFAULT_THEME);
+            assert_eq!(chosen(cx).id, DEFAULT_THEME);
         });
+        cx.executor().allow_parking();
         let page = |cx: &mut TestAppContext| {
             cx.update(|cx| cx.palette().get(Token::BackgroundPrimary).to_string())
         };
         assert_eq!(page(cx), "#ffffff");
 
-        cx.executor().allow_parking();
-        let imported = cx.update(|cx| import(dark_only("someone/night"), cx));
-        imported.await.unwrap();
-        cx.update(|cx| {
-            assert_eq!(chosen(true, cx).id, "someone/night");
-            // It has nothing for light, so that stays.
-            assert_eq!(chosen(false, cx).id, DEFAULT_THEME);
-            assert!(available(false, cx).all(|theme| theme.id != "someone/night"));
-        });
-        let dark = cx.update(|cx| set_appearance(Appearance::Dark, cx));
-        dark.await.unwrap();
+        // One theme is for both.
+        cx.update(|cx| choose("catppuccin".to_string(), cx))
+            .await
+            .unwrap();
+        assert_eq!(page(cx), "#eff1f5");
+        cx.update(|cx| set_appearance(Appearance::Dark, cx))
+            .await
+            .unwrap();
+        assert_eq!(page(cx), "#1e1e2e");
+
+        // One that's only dark is dark, whatever else is asked for.
+        cx.update(|cx| set_appearance(Appearance::Light, cx))
+            .await
+            .unwrap();
+        cx.update(|cx| import(dark_only("someone/night"), cx))
+            .await
+            .unwrap();
         assert_eq!(page(cx), "#1e1e2e");
         cx.update(|cx| {
             assert_eq!(cx.color(Token::BackgroundPrimary), {
                 hsla(Color::parse("#1e1e2e").unwrap())
             });
-            assert!(Theme::global(cx).is_dark());
+            assert!(uses_dark(cx) && Theme::global(cx).is_dark());
+            // As after a restart.
+            init(cx);
+            assert_eq!(chosen(cx).id, "someone/night");
+            assert!(uses_dark(cx));
         });
 
-        // As after a restart.
+        cx.update(|cx| remove("someone/night".to_string(), cx))
+            .await
+            .unwrap();
+        // Light was asked for all along.
+        assert_eq!(page(cx), "#ffffff");
         cx.update(|cx| {
             init(cx);
-            assert_eq!(chosen(true, cx).id, "someone/night");
-        });
-        let removed = cx.update(|cx| remove("someone/night".to_string(), cx));
-        removed.await.unwrap();
-        cx.update(|cx| {
-            assert_eq!(chosen(true, cx).id, DEFAULT_THEME);
-            init(cx);
-            assert_eq!(chosen(true, cx).id, DEFAULT_THEME);
+            assert_eq!(chosen(cx).id, DEFAULT_THEME);
             assert!(from_repository("someone/night", cx).is_none());
             assert!(from_repository("insanum/Obsidian_nord", cx).is_some());
         });

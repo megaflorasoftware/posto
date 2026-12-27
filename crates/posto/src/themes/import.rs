@@ -41,36 +41,3 @@ fn first_there(urls: Vec<String>) -> Result<Option<String>, String> {
     }
     Ok(None)
 }
-
-/// What to say after importing a theme that isn't to be seen yet, because it's
-/// for light while it's dark, or the other way around.
-pub fn unseen(theme: &ThemeFile, dark: bool) -> Option<String> {
-    let (is, when) = match dark {
-        true => ("light", "Light"),
-        false => ("dark", "Dark"),
-    };
-    (!theme.has(dark)).then(|| {
-        format!(
-            "{} is only a {is} theme. Choose {when} above the themes to see it.",
-            theme.name
-        )
-    })
-}
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-    use posto_engine::theme::bundled;
-
-    #[test]
-    fn says_when_a_theme_cannot_be_seen() {
-        let mut theme = bundled().remove(1);
-        assert_eq!(unseen(&theme, true), None);
-        theme.light = None;
-        assert_eq!(unseen(&theme, true), None);
-        assert_eq!(
-            unseen(&theme, false).as_deref(),
-            Some("Catppuccin is only a dark theme. Choose Dark above the themes to see it.")
-        );
-    }
-}
