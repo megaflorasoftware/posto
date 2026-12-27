@@ -94,7 +94,7 @@ the tokens, and a `Look` for each. People choose one theme, which is light or da
 they say. One that's only light or only dark always is. Those that come with
 Posto are in `crates/posto-engine/themes`; `posto.json` sets every token.
 
-**Importing.** The dialog searches Obsidian's list of community themes, or takes
+**Installing.** The dialog searches Obsidian's list of community themes, or takes
 any GitHub repository. An Obsidian theme is a stylesheet that can change all of
 Obsidian, which is a web page. Posto isn't one, so it works out what the stylesheet
 comes down to, without a browser, and keeps that. `theme::css` does that: which rule

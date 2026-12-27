@@ -21,7 +21,7 @@ use std::future::Future;
 use std::path::PathBuf;
 use std::time::{Duration, Instant};
 
-const TITLE: &str = "Import a theme";
+const TITLE: &str = "Install a theme";
 const PLACEHOLDER: &str = "Search themes, or paste a GitHub repository";
 const NOTHING_FOUND: &str = "No theme found";
 /// How long the list waits for how often each was downloaded.
@@ -57,7 +57,7 @@ struct ThemeSearch {
     found: Vec<usize>,
     /// A repository that was asked for and isn't in the list.
     unlisted: Option<CommunityTheme>,
-    /// The repository being imported.
+    /// The repository being installed.
     importing: Option<String>,
     error: Option<SharedString>,
     scroll: UniformListScrollHandle,
@@ -158,7 +158,7 @@ impl ThemeSearch {
                         }
                     }
                     Err(error) => {
-                        let message = format!("Could not import {}. {error}", theme.name);
+                        let message = format!("Could not install {}. {error}", theme.name);
                         this.error = Some(message.into());
                     }
                 }
@@ -199,10 +199,10 @@ impl ThemeSearch {
             );
         let (label, included) = match here {
             Some(here) if !theme::is_imported(&here.id) => ("Included", true),
-            Some(_) => ("Import Again", false),
-            None => ("Import", false),
+            Some(_) => ("Install Again", false),
+            None => ("Install", false),
         };
-        let button = Button::new(("import", index))
+        let button = Button::new(("install", index))
             .small()
             .flex_none()
             .label(label)
@@ -291,7 +291,7 @@ impl Render for ThemeSearch {
             .w_full()
             .gap_3()
             .child(Input::new(&self.query).themed(cx).aria_label(PLACEHOLDER))
-            .children(error.map(|error| Alert::error("import-error", error)))
+            .children(error.map(|error| Alert::error("install-error", error)))
             .child(div().w_full().h(LIST_HEIGHT).child(self.render_list(cx)))
     }
 }

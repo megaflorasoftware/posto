@@ -1,5 +1,5 @@
 //! Choosing what Posto looks like: the themes sidebar, and the dialog it opens
-//! to import others.
+//! to install others.
 
 mod credits;
 mod import;
@@ -18,7 +18,7 @@ use posto_backend::settings::Appearance;
 use posto_engine::theme::{ThemeColors, ThemeFile};
 
 const TITLE: &str = "Themes";
-const IMPORT: &str = "Import Theme…";
+const INSTALL: &str = "Install Theme…";
 
 const APPEARANCES: [(Appearance, &str); 3] = [
     (Appearance::System, "System"),
@@ -123,11 +123,11 @@ impl Render for ThemesPanel {
                     .child(self.render_themes(cx)),
             )
             .child(
-                Button::new("import-theme")
+                Button::new("install-theme")
                     .flex_none()
                     .w_full()
                     .icon(IconName::Download)
-                    .label(IMPORT)
+                    .label(INSTALL)
                     .on_click(|_, window, cx| search::open(window, cx)),
             )
     }

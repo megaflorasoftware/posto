@@ -130,10 +130,10 @@ pub fn bundled() -> Vec<ThemeFile> {
         include_str!("../../themes/posto.json"),
         include_str!("../../themes/catppuccin.json"),
         include_str!("../../themes/flexoki.json"),
-        include_str!("../../themes/github.json"),
         include_str!("../../themes/gruvbox.json"),
         include_str!("../../themes/nord.json"),
         include_str!("../../themes/rose-pine.json"),
+        include_str!("../../themes/wasp.json"),
     ]
     .map(|text| serde_json::from_str(text).expect("bundled themes are valid"))
     .into()

@@ -7,6 +7,7 @@ use super::css::property::{Align as Aligned, Computed, LineHeight, LineStyle, Pr
 use super::css::Styles;
 use super::look::{Align, Line, Look, Part, Style, MOST_FONTS};
 use super::{Color, ColorSet, Token};
+use std::collections::HashSet;
 
 /// The size of text in Obsidian, unless a theme changes it.
 const USUAL_SIZE: f64 = 16.;
@@ -552,6 +553,8 @@ fn families(styles: &mut Styles, node: usize) -> Vec<String> {
         Computed::Families(families) => {
             let mut families = families;
             families.retain(|family| !family.is_empty() && family != "??");
+            let mut seen = HashSet::new();
+            families.retain(|family| seen.insert(family.to_lowercase()));
             families.truncate(MOST_FONTS);
             families
         }
