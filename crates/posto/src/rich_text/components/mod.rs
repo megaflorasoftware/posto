@@ -103,25 +103,64 @@ pub fn slot_is_empty(slot: &Node) -> bool {
     slot.content.iter().all(|node| blank(node))
 }
 
-/// A few words and nothing else.
-fn is_short(node: &Node) -> bool {
-    let [slot] = &node.content[..] else {
-        return false;
-    };
-    let [text] = &slot.content[..] else {
-        return false;
-    };
-    text.kind == NodeKind::Paragraph
-        && (1..=32).contains(&text.content_size())
-        && text.content.iter().all(|inline| inline.text.is_some())
+/// How much room the components in another take.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum Density {
+    /// One below the other, each a card.
+    #[default]
+    Cards,
+    /// Each has a line of text at most, so it's a row.
+    Rows,
+    /// Each has a few words, so they go beside each other.
+    Pills,
 }
 
-/// Whether all a component holds is several others with a few words each,
-/// which take less room beside each other.
-fn holds_short_ones(node: &Node) -> bool {
-    let mut children = node.content.iter().flat_map(|slot| &slot.content);
-    let count = components_in(node).count();
-    count > 1 && children.all(|child| child.kind == NodeKind::MdxComponent && is_short(child))
+/// The longest text of a [`Density::Pills`], and of a [`Density::Rows`].
+const WORDS: usize = 32;
+const LINE: usize = 90;
+
+impl Density {
+    /// By what's in a component's children, whichever they are.
+    pub fn of(node: &Node) -> Self {
+        let children = node.content.iter().flat_map(|slot| &slot.content);
+        let mut lengths = Vec::new();
+        for child in children {
+            match line_in(child) {
+                Some(line) => lengths.push(line),
+                None => return Self::Cards,
+            }
+        }
+        let longest = lengths.iter().map(|(length, _)| *length).max();
+        let plain = lengths.iter().all(|(_, plain)| *plain);
+        match longest {
+            // An empty one was just added to the others.
+            Some(1..=WORDS) if plain && lengths.len() > 1 => Self::Pills,
+            Some(0..=LINE) => Self::Rows,
+            _ => Self::Cards,
+        }
+    }
+}
+
+/// How long the text in a component is and whether it's nothing but text, if
+/// there's no more than a line.
+fn line_in(node: &Node) -> Option<(usize, bool)> {
+    if node.kind != NodeKind::MdxComponent {
+        return None;
+    }
+    let slot = match &node.content[..] {
+        [] => return Some((0, false)),
+        [slot] => slot,
+        _ => return None,
+    };
+    let [text] = &slot.content[..] else {
+        return None;
+    };
+    let breaks = |inline: &Node| matches!(inline.kind, NodeKind::HardBreak | NodeKind::Image);
+    if text.kind != NodeKind::Paragraph || text.content.iter().any(|inline| breaks(inline)) {
+        return None;
+    }
+    let plain = text.content.iter().all(|inline| inline.text.is_some());
+    Some((text_of(node).chars().count(), plain))
 }
 
 /// A component to act on, from a menu or a shortcut.
@@ -156,5 +195,42 @@ impl NodeRef {
         self.editor
             .update(cx, |editor, cx| editor.add_beside(id, spot, component, cx))
             .ok();
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::Density;
+    use posto_richtext::markdown::{parse, BodySyntax};
+
+    fn density(inside: &str) -> Density {
+        let doc = parse(&format!("<Any>\n{inside}\n</Any>"), &BodySyntax::MDX);
+        Density::of(&doc.content[0])
+    }
+
+    #[test]
+    fn lists_take_the_room_their_items_need() {
+        let item = |text: &str| format!("<Thing>\n{text}\n</Thing>");
+        let list = |texts: &[&str]| {
+            texts
+                .iter()
+                .map(|text| item(text))
+                .collect::<Vec<_>>()
+                .join("\n\n")
+        };
+        assert_eq!(density(&list(&["Red", "Green"])), Density::Pills);
+        let lines = ["Working at a place with quite a long name", "Reading"];
+        assert_eq!(density(&list(&lines)), Density::Rows);
+        // One alone is a line too, so the next doesn't change it.
+        assert_eq!(density(&list(&["Red"])), Density::Rows);
+        assert_eq!(
+            density(&list(&["Red", "Two\n\nparagraphs"])),
+            Density::Cards
+        );
+        assert_eq!(
+            density(&list(&["Red", &"long ".repeat(30)])),
+            Density::Cards
+        );
+        assert_eq!(density("Text\n\n<Thing />"), Density::Cards);
     }
 }

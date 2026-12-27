@@ -1,6 +1,6 @@
 //! What the three views have in common.
 
-use super::{holds_short_ones, slot_is_empty, Act, Facts, Spot};
+use super::{slot_is_empty, Act, ComponentView, Density, Facts, Spot};
 use crate::rich_text::document::{Frame, TextStyle};
 use crate::rich_text::nodes::{DraggedNode, NodeRef};
 use crate::ui::Thumbnail;
@@ -39,8 +39,18 @@ impl Part {
         format!("{name}-{}", self.target.id.0).into()
     }
 
+    /// What to call it in a menu, or while it's dragged: its label, or the
+    /// start of its text.
     pub fn title(&self) -> SharedString {
-        self.facts.title()
+        const LONGEST: usize = 40;
+        let text = super::text_of(&self.node);
+        if self.facts.label.is_some() || text.is_empty() || self.is_container() {
+            return self.facts.title();
+        }
+        match text.char_indices().nth(LONGEST) {
+            Some((end, _)) => format!("{}…", &text[..end]).into(),
+            None => text.into(),
+        }
     }
 
     pub fn takes_content(&self) -> bool {
@@ -265,19 +275,22 @@ impl Frame<'_> {
             })
     }
 
-    /// Whether to put what a component holds beside each other. It doesn't
-    /// change while something in there is being edited.
-    fn is_compact(&self, part: &Part) -> bool {
+    /// How to place what a component holds. It doesn't change while something
+    /// in there is being edited.
+    pub(super) fn density(&self, part: &Part) -> Density {
         let range = part.position..part.position + part.node.node_size();
         let editing = range.contains(&self.selection.head) && !part.selected;
-        let mut known = self.compact.borrow_mut();
-        let now = || holds_short_ones(&part.node);
-        let compact = match known.get(&part.target.id) {
-            Some(compact) if editing => *compact,
-            _ => now(),
+        let mut known = self.densities.borrow_mut();
+        let density = match known.get(&part.target.id) {
+            // A list that was empty takes the shape of its first item.
+            Some(density) if editing && super::components_in(&part.node).count() > 1 => *density,
+            _ => Density::of(&part.node),
         };
-        known.insert(part.target.id, compact);
-        compact
+        known.insert(part.target.id, density);
+        match density {
+            Density::Rows if self.view != ComponentView::Cards => Density::Cards,
+            density => density,
+        }
     }
 
     /// What's in a component's slots, one after the other, each with its name
@@ -292,15 +305,17 @@ impl Frame<'_> {
         cx: &mut App,
     ) -> Div {
         let muted = cx.theme().muted_foreground;
-        let compact = self.is_compact(part);
+        let density = self.density(part);
         let mut slots = Vec::new();
         let mut position = part.position + 1;
         for (index, slot) in part.node.content.iter().enumerate() {
             let start = position + 1;
             position += slot.node_size();
-            let content = match compact {
-                true => self.compact_slot(slot, start, style, window, cx),
-                false => self.stacked(slot, start, style, gap, window, cx),
+            let empty = slot_is_empty(slot);
+            let content = match density {
+                Density::Pills => self.compact_slot(slot, start, style, window, cx),
+                Density::Rows if !empty => self.rows(slot, start, style, window, cx),
+                _ => self.stacked(slot, start, style, gap, window, cx),
             };
             let name = slot.attrs.get("slot").and_then(Value::as_str);
             let name = name.map(|name| SharedString::from(name.to_string()));
@@ -357,13 +372,15 @@ impl Frame<'_> {
         cx: &mut App,
     ) -> AnyElement {
         let text = self.slots(part, style, px(0.), false, window, cx).w_auto();
+        // Room for the placeholder, which takes none itself.
+        let text = text.when(super::is_empty(&part.node), |text| text.w(px(44.)));
         let theme = cx.theme();
         let value = match part.facts.label.clone() {
             Some(label) => label.to_string(),
             None => part.values_line(),
         };
         let value = if value.is_empty() {
-            "…".into()
+            "Set props".into()
         } else {
             value
         };

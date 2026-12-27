@@ -1,6 +1,6 @@
 //! Turning the document tree into elements.
 
-use super::components::ComponentView;
+use super::components::{ComponentView, Density};
 use super::drop::NodeBoxes;
 use super::node_ids::{NodeId, NodeIds};
 use super::nodes::NodeHost;
@@ -53,8 +53,8 @@ pub struct Frame<'a> {
     /// How far out of focus to draw the text.
     pub blur: Pixels,
     pub view: ComponentView,
-    /// Which components put what they hold beside each other.
-    pub compact: &'a RefCell<HashMap<NodeId, bool>>,
+    /// How components place what they hold.
+    pub densities: &'a RefCell<HashMap<NodeId, Density>>,
     /// Cards whose props are shown, for [`ComponentView::Cards`].
     pub unfolded: &'a HashSet<NodeId>,
     /// The only component shown, for [`ComponentView::Outline`].
@@ -201,7 +201,12 @@ impl Frame<'_> {
         cx: &mut App,
     ) -> Div {
         let empty = matches!(&slot.content[..], [only] if only.content.is_empty());
-        let placeholder = empty.then_some("Write here, or add a component");
+        // Rows and the like have no space between blocks, nor for a sentence.
+        let hint = match gap > px(0.) {
+            true => "Write here, or add a component",
+            false => "Text…",
+        };
+        let placeholder = empty.then_some(hint);
         self.blocks(slot, start, style, gap, placeholder, window, cx)
     }
 

@@ -1117,7 +1117,7 @@ impl Render for RichText {
             folded: &self.folded,
             blur: self.blur,
             view: ComponentView::get(cx),
-            compact: &self.views.compact,
+            densities: &self.views.densities,
             unfolded: &self.views.unfolded,
             opened: self.opened_component(cx),
             small: self.views.is_small(cx),

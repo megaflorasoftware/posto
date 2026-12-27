@@ -2,7 +2,7 @@
 //! which of them are open.
 
 use super::{AddComponent, RichText, RichTextEvent};
-use crate::rich_text::components::{self, Act, ComponentView, Spot};
+use crate::rich_text::components::{self, Act, ComponentView, Density, Spot};
 use crate::rich_text::keys::Press;
 use crate::rich_text::node_ids::NodeId;
 use gpui_kit::*;
@@ -25,8 +25,8 @@ pub struct Views {
     pub unfolded: HashSet<NodeId>,
     /// The one component shown, and where the page was scrolled to before.
     opened: Option<(NodeId, Pixels)>,
-    /// Which components put what they hold beside each other.
-    pub compact: RefCell<HashMap<NodeId, bool>>,
+    /// How components place what they hold.
+    pub densities: RefCell<HashMap<NodeId, Density>>,
     /// The component being dragged.
     dragging: Option<NodeId>,
     /// Keep this component at this height on the screen, once it's drawn.
@@ -199,8 +199,8 @@ impl RichText {
     fn is_beside_others(&self, resolved: &ResolvedPos, depth: usize) -> bool {
         let holder = depth.checked_sub(2).filter(|depth| *depth > 0);
         let holder = holder.and_then(|depth| self.ids.at(resolved.before(depth)));
-        let compact = self.views.compact.borrow();
-        holder.is_some_and(|holder| compact.get(&holder) == Some(&true))
+        let densities = self.views.densities.borrow();
+        holder.is_some_and(|holder| densities.get(&holder) == Some(&Density::Pills))
     }
 
     /// Keys for the component that's selected. Returns whether that was it.
