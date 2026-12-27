@@ -1,10 +1,11 @@
 //! The formatted editor for a file's markdown body, with its toolbar.
 
-use super::components::{load_arrangements, load_components};
+use super::components::load_components;
 use super::find::{FindBar, FIND_HEIGHT};
 use super::host::BodyHost;
 use super::props::DocumentContext;
 use super::toolbar::TOOLBAR_HEIGHT;
+use super::usage::read_usage;
 use crate::form::{ImageRequest, MediaReference};
 use crate::media::{path_strings, MediaDrag};
 use crate::rich_text::INSPECTOR;
@@ -100,6 +101,7 @@ impl BodyEditor {
                 let editor = this.rich.downgrade();
                 cx.emit(BodyEvent::EditImage(NodeRef { editor, id: *id }));
             }
+            RichTextEvent::AddComponent(add) => this.add_component(add, window, cx),
         })
         .detach();
         cx.subscribe(&site, |this, _, event, cx| {
@@ -204,19 +206,18 @@ impl BodyEditor {
             return;
         }
         let (path, imports) = (self.path.clone(), wanted.0.clone());
+        let root = self.site.read(cx).root();
         let components = cx.background_executor().spawn(async move {
-            let arrangements = load_arrangements(source, &path, &imports);
             let config = &data.schemas.config;
-            (
-                load_components(source, &path, &imports, config),
-                arrangements,
-            )
+            let components = load_components(source, &path, &imports, config);
+            (components, read_usage(source, &root, &path, &imports))
         });
         self.components_read = Some(wanted);
         self.components = cx.spawn(async move |this, cx| {
-            let (components, arrangements) = components.await;
+            let (components, usage) = components.await;
             this.update(cx, |this, cx| {
-                this.host.set_arrangements(arrangements);
+                this.host.set_usage(usage);
+                this.host.count_usage(&this.rich.read(cx).state().doc);
                 this.show_components(components, cx)
             })
             .ok();
@@ -264,6 +265,7 @@ impl BodyEditor {
     }
 
     fn emit_change(&mut self, cx: &mut Context<Self>) {
+        self.host.count_usage(&self.rich.read(cx).state().doc);
         let body = self.serialize(cx);
         let body = self.imports.compose(&body);
         self.emitted = Some(body.clone());

@@ -1,127 +1,184 @@
-//! Reads what a component says from its props, by their names and values, for
-//! the editor to show it without a form.
+//! Reads what a component says from its props, for the editor to show it
+//! without a form. It goes by the types a component declares and never by what
+//! its props are called, so it's as good for one component as for another.
 
+use crate::form::FieldForm;
 use crate::rich_text::components::Facts;
-use gpui_kit::{App, SharedString};
-use posto_engine::form::{Control, FieldRow};
-use serde_json::{Map, Value};
+use gpui_kit::SharedString;
+use posto_core::project::adapter::ComponentFields;
+use posto_core::Field;
+use posto_engine::form::{Control, FieldRow, ListControl};
 
-const TITLES: [&str; 5] = ["title", "name", "heading", "headline", "label"];
-const SUBTITLES: [&str; 6] = ["subtitle", "tagline", "date", "period", "role", "author"];
+/// The most of a value to show, in characters.
+const LONGEST: usize = 80;
 
-pub fn read_facts(name: &str, rows: &[FieldRow], values: &Map<String, Value>, cx: &App) -> Facts {
-    let mut facts = Facts {
+pub fn read_facts(name: &str, schema: Option<&ComponentFields>, form: &FieldForm) -> Facts {
+    let rows = form.rows();
+    let label = schema.and_then(|schema| label(&schema.fields, &rows));
+    let values = rows
+        .iter()
+        .filter(|row| Some(&row.name) != label.map(|row| &row.name));
+    let values = values.filter_map(|row| Some((shown(&row.name), value(&row.control)?)));
+    Facts {
         name: name.to_string().into(),
+        label: label.and_then(|row| value(&row.control)),
+        values: values.collect(),
         ..Facts::default()
-    };
-    let texts: Vec<_> = rows.iter().filter_map(text).collect();
-    let find = |names: &[&str]| {
-        let named = |wanted: &str| texts.iter().find(|(name, _)| *name == wanted).copied();
-        names.iter().find_map(|wanted| named(wanted))
-    };
-    let title = find(&TITLES);
-    let subtitle = find(&SUBTITLES);
-    facts.title = title.map(|(_, text)| shown(text));
-    facts.subtitle = subtitle.map(|(_, text)| shown(text));
-    for (name, text) in &texts {
-        if [title, subtitle].contains(&Some((*name, *text))) {
-            continue;
-        }
-        if let Some(icon) = icon(name, text, cx) {
-            facts.icon.get_or_insert(icon);
-        } else if is_address(text) {
-            facts.links.push((link_label(name), shown(text)));
-        } else if text.chars().count() <= 40 {
-            facts.others.push((shown(name), shown(text)));
-        }
     }
-    for row in rows {
-        if let (Control::List(list), Some(Value::Array(items))) =
-            (&row.control, values.get(&row.name))
-        {
-            if list.objects {
-                facts.entries.extend(items.iter().filter_map(entry));
-            }
+}
+
+/// The first text a component can't do without, with words before addresses.
+/// Optional text could be anything, such as an ID, so it's shown by its name.
+fn label<'a>(fields: &[Field], rows: &'a [FieldRow]) -> Option<&'a FieldRow> {
+    let texts = fields.iter().filter(|field| is_required_text(field));
+    let given = texts.filter_map(|field| {
+        let row = rows.iter().find(|row| row.name == field.name)?;
+        match &row.control {
+            Control::Text { value, .. } if !value.trim().is_empty() => Some((row, value)),
+            _ => None,
         }
-    }
-    facts
+    });
+    let best = given.min_by_key(|(_, value)| is_address(value));
+    best.map(|(row, _)| row)
 }
 
-fn shown(text: &str) -> SharedString {
-    text.to_string().into()
-}
-
-fn text(row: &FieldRow) -> Option<(&str, &str)> {
-    let value = match &row.control {
-        Control::Text { value, .. } | Control::LongText { value } => value,
-        Control::Date { value, .. } => value,
-        Control::Number { text, .. } => text,
-        Control::Select { value, .. } | Control::Reference { value, .. } => value.as_ref()?,
-        _ => return None,
-    };
-    let value = value.trim();
-    (!value.is_empty()).then_some((row.name.as_str(), value))
-}
-
-/// Lucide's icons are in the app, for a prop that names one.
-fn icon(name: &str, value: &str, cx: &App) -> Option<SharedString> {
-    let icon = match value.strip_prefix("lucide:") {
-        Some(icon) => icon,
-        None if name == "icon" => value,
-        None => return None,
-    };
-    let path = format!("icons/{icon}.svg");
-    let found = cx.asset_source().load(&path).ok().flatten().is_some();
-    found.then(|| path.into())
+/// Declared as a string and nothing narrower, such as one of a few.
+fn is_required_text(field: &Field) -> bool {
+    let required = field.required == Some(true);
+    required && field.kind == "string" && !field.is_list() && field.options.mdx_raw_type.is_none()
 }
 
 fn is_address(value: &str) -> bool {
-    let known = ["https://", "http://", "mailto:", "/", "#"];
-    known.iter().any(|start| value.starts_with(start)) && !value.contains(char::is_whitespace)
+    !value.contains(char::is_whitespace) && value.contains('/')
 }
 
-/// "Site" for `siteUrl`.
-fn link_label(name: &str) -> SharedString {
-    let short = ["Url", "URL", "Href", "Link"]
-        .iter()
-        .find_map(|end| name.strip_suffix(end))
-        .filter(|short| !short.is_empty())
-        .unwrap_or(name);
-    let mut chars = short.chars();
-    let first = chars.next().map(|first| first.to_uppercase().to_string());
-    format!("{}{}", first.unwrap_or_default(), chars.as_str()).into()
+fn shown(text: &str) -> SharedString {
+    let words: Vec<_> = text.split_whitespace().collect();
+    let line = words.join(" ");
+    match line.char_indices().nth(LONGEST) {
+        Some((end, _)) => format!("{}…", &line[..end]).into(),
+        None => line.into(),
+    }
 }
 
-/// An object in a list as its title and its other texts.
-fn entry(item: &Value) -> Option<(SharedString, SharedString)> {
-    let item = item.as_object()?;
-    let text = |name: &str| item.get(name).and_then(Value::as_str);
-    let title = TITLES.iter().find(|name| text(name).is_some());
-    let rest = item
-        .iter()
-        .filter(|(name, _)| Some(&name.as_str()) != title);
-    let rest: Vec<_> = rest.filter_map(|(_, value)| value.as_str()).collect();
-    let title = title.and_then(|name| text(name)).unwrap_or_default();
-    Some((shown(title), rest.join(" · ").into()))
+/// A prop's value on one line, or `None` when it isn't given.
+fn value(control: &Control) -> Option<SharedString> {
+    let text = match control {
+        Control::Text { value, .. }
+        | Control::LongText { value }
+        | Control::Date { value, .. }
+        | Control::Unsupported { value } => value.clone(),
+        Control::Number { text, .. } => text.clone(),
+        Control::Boolean { checked } => if *checked { "on" } else { "" }.to_string(),
+        Control::Select { value, options, .. } | Control::Reference { value, options, .. } => {
+            let value = value.as_ref()?;
+            let option = options.iter().find(|option| option.value == *value);
+            option.map_or(value, |option| &option.label).clone()
+        }
+        Control::Image(image) => image.value.clone(),
+        Control::ImageLibraryReference { value, .. } => value.as_ref()?.as_str()?.to_string(),
+        Control::Object { children } => {
+            let given = children.iter().filter_map(|row| value(&row.control));
+            given.collect::<Vec<_>>().join(", ")
+        }
+        Control::List(list) => items(list),
+    };
+    (!text.trim().is_empty()).then(|| shown(&text))
+}
+
+/// "First, Second, +3"
+fn items(list: &ListControl) -> String {
+    const NAMED: usize = 2;
+    let named = list.items.iter().take(NAMED);
+    let mut names: Vec<_> = named
+        .filter_map(|item| match &item.row {
+            Some(row) => value(&row.control).map(|value| value.to_string()),
+            None => Some(item.summary.clone()).filter(|summary| !summary.is_empty()),
+        })
+        .collect();
+    let rest = list.items.len() - names.len();
+    match rest {
+        0 => {}
+        rest if names.is_empty() => names.push(format!("{rest} items")),
+        rest => names.push(format!("+{rest}")),
+    }
+    names.join(", ")
 }
 
 #[cfg(test)]
 mod tests {
-    use super::{entry, is_address, link_label};
-    use serde_json::json;
+    use super::{is_address, label, value};
+    use posto_core::Field;
+    use posto_engine::form::{Control, FieldRow};
 
-    #[test]
-    fn reads_an_item_by_its_title() {
-        let role = json!({"title": "Fellow", "subtitle": "Oct 2020"});
-        let (title, rest) = entry(&role).unwrap();
-        assert_eq!((&*title, &*rest), ("Fellow", "Oct 2020"));
+    fn field(name: &str, kind: &str, required: bool) -> Field {
+        Field {
+            name: name.into(),
+            kind: kind.into(),
+            required: Some(required),
+            ..Field::default()
+        }
+    }
+
+    fn row(name: &str, value: &str) -> FieldRow {
+        FieldRow {
+            path: Vec::new(),
+            key: name.into(),
+            name: name.into(),
+            kind: "string".into(),
+            label: None,
+            required: false,
+            description: None,
+            inherited: None,
+            error: None,
+            unsaved: false,
+            hint: None,
+            placeholder: None,
+            locked: false,
+            actions: Vec::new(),
+            control: Control::Text {
+                value: value.into(),
+                rows: 1,
+                disabled: false,
+                regenerate: None,
+                suggestions: Vec::new(),
+            },
+        }
     }
 
     #[test]
-    fn names_links() {
-        assert_eq!(&*link_label("siteUrl"), "Site");
-        assert_eq!(&*link_label("url"), "Url");
-        assert!(is_address("/resume/beacons") && is_address("https://a.b"));
-        assert!(!is_address("3.5 years") && !is_address("/ a b"));
+    fn a_label_goes_by_type_whatever_the_name() {
+        let label =
+            |fields: &[Field], rows: &[FieldRow]| label(fields, rows).map(|row| row.name.clone());
+        let fields = [
+            field("variant", "select", true),
+            field("zzz", "string", false),
+            field("qux", "string", true),
+        ];
+        let rows = [
+            row("variant", "warning"),
+            row("zzz", "Optional"),
+            row("qux", "Required"),
+        ];
+        assert_eq!(label(&fields, &rows).as_deref(), Some("qux"));
+        // An optional one may be an ID or a class.
+        assert_eq!(label(&fields, &rows[..2]), None);
+        // Words before an address.
+        let image = [field("src", "string", true), field("alt", "string", true)];
+        let rows = [row("src", "/a/b.jpg"), row("alt", "A cat")];
+        assert_eq!(label(&image, &rows).as_deref(), Some("alt"));
+        // What isn't declared says nothing of itself.
+        assert_eq!(label(&[], &rows), None);
+        assert!(is_address("https://a.b") && !is_address("and/or not"));
+    }
+
+    #[test]
+    fn values_are_shown_as_they_are() {
+        assert_eq!(value(&Control::Boolean { checked: false }), None);
+        assert_eq!(value(&row("a", " ").control), None);
+        assert_eq!(
+            value(&row("a", "3.5\n years").control).unwrap(),
+            "3.5 years"
+        );
     }
 }

@@ -14,7 +14,8 @@ use gpui_kit::{prelude::*, *};
 use posto_richtext::model::{MarkKind, Node, NodeKind};
 use posto_richtext::state::{gap_valid, Selection};
 use serde_json::Value;
-use std::collections::HashSet;
+use std::cell::RefCell;
+use std::collections::{HashMap, HashSet};
 use std::ops::Range;
 use std::rc::Rc;
 use std::sync::Arc;
@@ -52,8 +53,8 @@ pub struct Frame<'a> {
     /// How far out of focus to draw the text.
     pub blur: Pixels,
     pub view: ComponentView,
-    /// About how wide the document is.
-    pub width: Pixels,
+    /// Which components put what they hold beside each other.
+    pub compact: &'a RefCell<HashMap<NodeId, bool>>,
     /// Cards whose props are shown, for [`ComponentView::Cards`].
     pub unfolded: &'a HashSet<NodeId>,
     /// The only component shown, for [`ComponentView::Outline`].
@@ -115,6 +116,10 @@ impl Frame<'_> {
             let valid = self.takes_gap(position);
             if index > 0 || valid {
                 let space = self.gap(position, height, valid, cx);
+                let holds_components = matches!(parent.kind, NodeKind::Doc | NodeKind::MdxSlot);
+                let adds = holds_components && self.view != ComponentView::Current && !self.small;
+                let line = (adds && index > 0).then(|| self.insert_line(position, cx));
+                let space = space.children(line);
                 children.push(space.into_any_element());
             }
             children.push(self.block(node, position, style, placeholder, window, cx));
@@ -196,7 +201,7 @@ impl Frame<'_> {
         cx: &mut App,
     ) -> Div {
         let empty = matches!(&slot.content[..], [only] if only.content.is_empty());
-        let placeholder = empty.then_some("Add text…");
+        let placeholder = empty.then_some("Write here, or add a component");
         self.blocks(slot, start, style, gap, placeholder, window, cx)
     }
 

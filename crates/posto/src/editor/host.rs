@@ -5,15 +5,16 @@ use super::body::{BodyEditor, BodyEvent};
 use super::components::unknown_fields;
 use super::facts::read_facts;
 use super::props::{unparsed_props, ChipEvent, ChipForm, DocumentContext, PropsEvent, PropsForm};
+use super::usage::Usage;
 use crate::form::FormLayout;
 use crate::media::MediaIndex;
-use crate::rich_text::components::{Arrange, Facts, Picture};
+use crate::rich_text::components::Facts;
 use crate::rich_text::{NodeHost, NodeId, NodeRef};
 use crate::ui::{preview_image, ImagePreview};
 use gpui_kit::{prelude::*, *};
 use posto_core::mdx::MdxProp;
 use posto_core::media::sources::is_remote_media_url;
-use posto_core::project::adapter::ComponentFields;
+use posto_core::project::adapter::{ComponentFields, ComponentRef};
 use posto_core::shortcodes::{inline_component, TagForm};
 use posto_core::{BodySyntax, Field};
 use posto_engine::component_props::{split_content, with_content};
@@ -42,8 +43,7 @@ pub struct BodyHost {
     cards: RefCell<HashMap<NodeId, Entity<PropsForm>>>,
     chips: RefCell<HashMap<NodeId, Entity<ChipForm>>>,
     syntax: RefCell<BodySyntax>,
-    /// How the components lay out what's in them.
-    arrangements: RefCell<HashMap<String, Arrange>>,
+    usage: RefCell<Rc<Usage>>,
 }
 
 impl BodyHost {
@@ -59,7 +59,7 @@ impl BodyHost {
             cards: RefCell::default(),
             chips: RefCell::default(),
             syntax: RefCell::new(syntax),
-            arrangements: RefCell::default(),
+            usage: RefCell::default(),
         }
     }
 
@@ -79,8 +79,17 @@ impl BodyHost {
         self.chips.borrow_mut().clear();
     }
 
-    pub fn set_arrangements(&self, arrangements: HashMap<String, Arrange>) {
-        *self.arrangements.borrow_mut() = arrangements;
+    pub fn set_usage(&self, usage: Usage) {
+        *self.usage.borrow_mut() = Rc::new(usage);
+    }
+
+    /// Counts what's in the document's components again.
+    pub fn count_usage(&self, doc: &Node) {
+        Rc::make_mut(&mut self.usage.borrow_mut()).read_own(doc);
+    }
+
+    pub fn usage(&self) -> Rc<Usage> {
+        self.usage.borrow().clone()
     }
 
     pub fn components(&self) -> Components {
@@ -129,35 +138,39 @@ impl NodeHost for BodyHost {
             };
         };
         let fields = form.read(cx).fields().clone();
-        let (rows, values) = {
+        let components = self.components();
+        let (rows, mut facts) = {
             let fields = fields.read(cx);
-            (fields.rows(), fields.form().values().clone())
+            let facts = read_facts(&name, components.get(&name), fields);
+            (fields.rows(), facts)
         };
         let site = self.document.borrow().site.clone();
-        let mut facts = read_facts(&name, &rows, &values, cx);
         facts.has_props = shown;
-        facts.picture = rows.iter().find_map(|row| match &row.control {
-            Control::Image(image) => Some(Picture {
-                path: image.preview_path.clone()?,
-            }),
-            Control::ImageLibraryReference { value, library } => {
-                let entry = value.as_ref()?.as_str()?;
-                let index = site.read(cx).media.clone();
-                let library = MediaIndex::library(&index, library, cx);
-                let mut assets = library.assets.iter();
-                let asset = assets.find(|asset| asset.entry_id == entry)?;
-                Some(Picture {
-                    path: asset.image_path.clone().or(asset.image_url.clone())?,
-                })
-            }
-            _ => None,
+        // By what a prop takes, not by its name. The one shown isn't said too.
+        let pictured = rows.iter().find_map(|row| {
+            let path = match &row.control {
+                Control::Image(image) => image.preview_path.clone()?,
+                Control::ImageLibraryReference { value, library } => {
+                    let entry = value.as_ref()?.as_str()?;
+                    let index = site.read(cx).media.clone();
+                    let library = MediaIndex::library(&index, library, cx);
+                    let mut assets = library.assets.iter();
+                    let asset = assets.find(|asset| asset.entry_id == entry)?;
+                    asset.image_path.clone().or(asset.image_url.clone())?
+                }
+                _ => return None,
+            };
+            Some((row.name.clone(), path))
         });
+        if let Some((prop, path)) = pictured {
+            facts.values.retain(|(name, _)| **name != *prop);
+            facts.picture = Some(path);
+        }
         facts
     }
 
-    fn arrange(&self, component: &str) -> Arrange {
-        let arrangements = self.arrangements.borrow();
-        arrangements.get(component).copied().unwrap_or_default()
+    fn usual(&self, component: &str) -> Vec<ComponentRef> {
+        self.usage.borrow().of_name(component)
     }
 
     fn source(&self, node: &Node) -> String {

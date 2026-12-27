@@ -1,17 +1,19 @@
 //! What the views in `components` need of the editor: moving components, and
 //! which of them are open.
 
-use super::RichText;
-use crate::rich_text::components::{Act, ComponentView};
+use super::{AddComponent, RichText, RichTextEvent};
+use crate::rich_text::components::{self, Act, ComponentView, Spot};
 use crate::rich_text::keys::Press;
 use crate::rich_text::node_ids::NodeId;
 use gpui_kit::*;
+use posto_core::project::adapter::ComponentRef;
 use posto_richtext::commands::media::body_node_move_transaction;
-use posto_richtext::model::content::create_and_fill;
-use posto_richtext::model::{Attrs, Node, NodeKind};
+use posto_richtext::model::{Node, NodeKind, ResolvedPos};
 use posto_richtext::state::{EditorState, Selection};
-use serde_json::{json, Value};
-use std::collections::HashSet;
+use serde_json::Value;
+use std::cell::RefCell;
+use std::collections::{HashMap, HashSet};
+use std::ops::Range;
 use std::sync::Arc;
 
 /// Covered by the inspector of [`ComponentView::Page`].
@@ -23,6 +25,8 @@ pub struct Views {
     pub unfolded: HashSet<NodeId>,
     /// The one component shown, and where the page was scrolled to before.
     opened: Option<(NodeId, Pixels)>,
+    /// Which components put what they hold beside each other.
+    pub compact: RefCell<HashMap<NodeId, bool>>,
     /// The component being dragged.
     dragging: Option<NodeId>,
     /// Keep this component at this height on the screen, once it's drawn.
@@ -31,6 +35,8 @@ pub struct Views {
     above: Pixels,
     /// Scroll to this one if the inspector or an edge hides it.
     reveal: Option<NodeId>,
+    /// Was just added, so it still grows as its props and slots are read.
+    added: Option<NodeId>,
     /// Scroll back to here.
     restore: Option<Pixels>,
 }
@@ -85,6 +91,11 @@ impl RichText {
             self.views.unfolded.insert(id);
         }
         cx.notify();
+    }
+
+    /// What components take was read, which one just added waited for.
+    pub(super) fn settle_added(&mut self) {
+        self.views.reveal = self.views.added.take();
     }
 
     /// Another view was chosen.
@@ -170,8 +181,8 @@ impl RichText {
         let row = (1..=resolved.depth()).find(|depth| {
             let node = resolved.node(*depth);
             node.kind == NodeKind::MdxComponent
-                && !crate::rich_text::components::is_container(node)
-                && !crate::rich_text::components::is_pill(node)
+                && !self.is_container(node)
+                && !self.is_beside_others(&resolved, *depth)
         });
         let row = row.and_then(|depth| Selection::node(&state.doc, resolved.before(depth)));
         match row.filter(|_| state.selection.empty()) {
@@ -182,6 +193,14 @@ impl RichText {
             }
             None => state,
         }
+    }
+
+    /// Whether a component is drawn with its text, beside others like it.
+    fn is_beside_others(&self, resolved: &ResolvedPos, depth: usize) -> bool {
+        let holder = depth.checked_sub(2).filter(|depth| *depth > 0);
+        let holder = holder.and_then(|depth| self.ids.at(resolved.before(depth)));
+        let compact = self.views.compact.borrow();
+        holder.is_some_and(|holder| compact.get(&holder) == Some(&true))
     }
 
     /// Keys for the component that's selected. Returns whether that was it.
@@ -280,31 +299,95 @@ impl RichText {
                     self.move_component(position, next + size, cx);
                 }
             }
-            Act::Duplicate => self.insert_component_node(position + node.node_size(), node, cx),
-            Act::AddInside => {
-                let mut start = position + 1;
-                let mut last = None;
-                for slot in &node.content {
-                    let mut at = start + 1;
-                    for child in &slot.content {
-                        at += child.node_size();
-                        if child.kind == NodeKind::MdxComponent {
-                            last = Some((at, child));
-                        }
-                    }
-                    start += slot.node_size();
-                }
-                let new = last.and_then(|(end, like)| Some((end, blank(like)?)));
-                if let Some((end, new)) = new {
-                    self.insert_component_node(end, new, cx);
-                }
+            Act::Duplicate => {
+                let after = position + node.node_size();
+                self.insert_component_node(after..after, node, cx)
             }
         }
     }
 
-    fn insert_component_node(&mut self, at: usize, node: Arc<Node>, cx: &mut Context<Self>) {
+    pub(super) fn is_container(&self, node: &Node) -> bool {
+        let name = node.attrs.get("name").and_then(Value::as_str);
+        let usual = name.is_some_and(|name| !self.host.usual(name).is_empty());
+        components::is_container(node, usual)
+    }
+
+    /// Adds a component next to or in another, or asks which.
+    pub fn add_beside(
+        &mut self,
+        id: NodeId,
+        spot: Spot,
+        component: Option<ComponentRef>,
+        cx: &mut Context<Self>,
+    ) {
+        let Some((position, node)) = self.node(id) else {
+            return;
+        };
+        let range = match spot {
+            Spot::Above => position..position,
+            Spot::Below => position + node.node_size()..position + node.node_size(),
+            Spot::Inside(index) => {
+                let Some(slot) = node.content.get(index) else {
+                    return;
+                };
+                let before: usize = node.content[..index].iter().map(|s| s.node_size()).sum();
+                let start = position + 1 + before + 1;
+                let end = start + slot.content_size();
+                // What's only there to write in makes way.
+                match components::slot_is_empty(slot) {
+                    true => start..end,
+                    false => end..end,
+                }
+            }
+        };
+        self.ask_to_add(range, component, cx);
+    }
+
+    pub fn add_at(&mut self, position: usize, cx: &mut Context<Self>) {
+        self.ask_to_add(position..position, None, cx);
+    }
+
+    fn ask_to_add(
+        &mut self,
+        range: Range<usize>,
+        component: Option<ComponentRef>,
+        cx: &mut Context<Self>,
+    ) {
+        let Ok(resolved) = self.state.doc.resolve(range.start) else {
+            return;
+        };
+        let holder = resolved.depth().checked_sub(1);
+        let name = holder.and_then(|depth| resolved.node(depth).attrs.get("name")?.as_str());
+        let inside = name.map(str::to_string);
+        cx.emit(RichTextEvent::AddComponent(AddComponent {
+            range,
+            inside,
+            component,
+        }));
+    }
+
+    /// Puts a new component there and shows it, ready to be filled in.
+    pub fn add_component(
+        &mut self,
+        range: Range<usize>,
+        node: Node,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        self.focus.focus(window, cx);
+        self.insert_component_node(range, Arc::new(node), cx);
+    }
+
+    fn insert_component_node(
+        &mut self,
+        range: Range<usize>,
+        node: Arc<Node>,
+        cx: &mut Context<Self>,
+    ) {
+        let at = range.start;
         let mut transaction = self.state.tr();
-        if transaction.insert(at, vec![node]).is_err() {
+        let inserted = transaction.replace_with(at, range.end, vec![node]);
+        if inserted.is_err() {
             return;
         }
         if let Some(selection) = Selection::node(transaction.doc(), at) {
@@ -313,6 +396,7 @@ impl RichText {
         self.dispatch(transaction, cx);
         let Some(id) = self.ids.at(at) else { return };
         self.views.reveal = Some(id);
+        self.views.added = Some(id);
         match ComponentView::get(cx) {
             ComponentView::Cards => {
                 self.views.unfolded.insert(id);
@@ -442,18 +526,4 @@ impl RichText {
             self.views.reveal = self.selected_component();
         }
     }
-}
-
-/// A component like this one, with nothing filled in.
-fn blank(like: &Node) -> Option<Arc<Node>> {
-    let mut attrs = like.attrs.clone();
-    attrs.insert("props".into(), json!([]));
-    attrs.insert("propsSource".into(), json!(""));
-    attrs.insert("raw".into(), Value::Null);
-    let slots = like.content.iter().map(|slot| {
-        let empty = create_and_fill(NodeKind::Paragraph, &Attrs::new(), Vec::new())?;
-        create_and_fill(slot.kind, &slot.attrs, vec![empty])
-    });
-    let slots = slots.collect::<Option<Vec<_>>>()?;
-    create_and_fill(like.kind, &attrs, slots)
 }

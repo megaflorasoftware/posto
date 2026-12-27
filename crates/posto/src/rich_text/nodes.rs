@@ -1,6 +1,6 @@
 //! The parts of a document that aren't text: images, components and HTML.
 
-use super::components::{Arrange, ComponentView, Facts};
+use super::components::{ComponentView, Facts};
 use super::document::{Frame, TextStyle};
 use super::node_ids::NodeId;
 use super::text_block::InlineContent;
@@ -14,6 +14,7 @@ use gpui_kit::component::tooltip::Tooltip;
 use gpui_kit::component::{h_flex, v_flex, ActiveTheme as _, Icon, Sizable as _};
 use gpui_kit::{prelude::*, *};
 use posto_core::mdx::{import_info, scan_html_element};
+use posto_core::project::adapter::ComponentRef;
 use posto_richtext::markdown::{read_table, ColumnAlign};
 use posto_richtext::model::{Node, NodeKind};
 use posto_richtext::state::Selection;
@@ -48,8 +49,9 @@ pub trait NodeHost {
     ) -> AnyElement;
     /// What a component's props say about it.
     fn facts(&self, target: NodeRef, node: &Node, window: &mut Window, cx: &mut App) -> Facts;
-    /// How a component lays out what's in it.
-    fn arrange(&self, component: &str) -> Arrange;
+    /// The components that one has in it elsewhere on the site, the most
+    /// frequent first.
+    fn usual(&self, component: &str) -> Vec<ComponentRef>;
     /// What the file has, or will have, for a component.
     fn source(&self, node: &Node) -> String;
 }

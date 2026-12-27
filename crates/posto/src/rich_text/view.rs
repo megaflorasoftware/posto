@@ -19,6 +19,7 @@ use gpui_kit::base::input::{self, CorrectSpelling, LearnSpelling};
 use gpui_kit::component::native_menu::NativeMenu;
 use gpui_kit::component::ActiveTheme as _;
 use gpui_kit::{prelude::*, *};
+use posto_core::project::adapter::ComponentRef;
 use posto_richtext::clipboard;
 use posto_richtext::commands::keymap::{self, Direction, KeyView};
 use posto_richtext::commands::media::body_node_move_transaction;
@@ -59,6 +60,17 @@ pub enum RichTextEvent {
     EditLink,
     /// The edit button on an image.
     EditImage(NodeId),
+    AddComponent(AddComponent),
+}
+
+/// A component to add in place of this range.
+#[derive(Clone, Debug)]
+pub struct AddComponent {
+    pub range: Range<usize>,
+    /// The component it goes into.
+    pub inside: Option<String>,
+    /// `None` asks which.
+    pub component: Option<ComponentRef>,
 }
 
 /// What each step of a drag selects, from the number of clicks it began with.
@@ -226,6 +238,7 @@ impl RichText {
         transaction.meta.mdx_schemas = Some(Arc::new(schemas));
         self.state = self.state.apply(transaction);
         self.document_changed(cx);
+        self.settle_added();
         cx.notify();
     }
 
@@ -761,7 +774,8 @@ impl RichText {
         let (nodes, boxes) = (&self.nodes, &self.boxes);
         if let Some(source) = source.filter(|source| self.is_component(*source)) {
             if ComponentView::get(cx) != ComponentView::Current {
-                return locate_block(doc, nodes, boxes, self.bounds, pointer, source)
+                let holds = |node: &Node| self.is_container(node);
+                return locate_block(doc, nodes, boxes, self.bounds, pointer, source, holds)
                     .map_or((None, None), |(location, into)| (Some(location), into));
             }
         }
@@ -1103,7 +1117,7 @@ impl Render for RichText {
             folded: &self.folded,
             blur: self.blur,
             view: ComponentView::get(cx),
-            width: self.bounds.size.width,
+            compact: &self.views.compact,
             unfolded: &self.views.unfolded,
             opened: self.opened_component(cx),
             small: self.views.is_small(cx),
@@ -1237,7 +1251,7 @@ fn follow_selection(editor: &Entity<RichText>, window: &mut Window) {
 #[allow(clippy::single_range_in_vec_init)]
 mod spelling_tests {
     use super::RichText;
-    use crate::rich_text::components::{Arrange, Facts};
+    use crate::rich_text::components::Facts;
     use crate::rich_text::nodes::{NodeHost, NodeRef};
     use crate::rich_text::spelling::IgnoreSpelling;
     use crate::spelling::Spelling;
@@ -1247,6 +1261,7 @@ mod spelling_tests {
         AnyElement, App, Entity, Modifiers, MouseButton, ScrollHandle, TestAppContext,
         VisualTestContext, Window,
     };
+    use posto_core::project::adapter::ComponentRef;
     use posto_richtext::document::LoadedBody;
     use posto_richtext::markdown::BodySyntax;
     use posto_richtext::model::Node;
@@ -1271,7 +1286,7 @@ mod spelling_tests {
             unreachable!()
         }
 
-        fn arrange(&self, _: &str) -> Arrange {
+        fn usual(&self, _: &str) -> Vec<ComponentRef> {
             unreachable!()
         }
 

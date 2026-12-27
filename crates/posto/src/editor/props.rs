@@ -88,11 +88,14 @@ impl PropsForm {
             return;
         }
         let fields: Vec<Field> = rows.iter().map(|row| row.field.clone()).collect();
+        let declared = schema.map_or(&[][..], |schema| &schema.fields);
         let hints = rows.iter().map(|row| {
+            let field = declared.iter().find(|field| field.name == row.field.name);
             let hint = Hint {
                 placeholder: row.declared.clone(),
                 expression: row.is_expression(),
                 read_only: row.is_read_only(),
+                required: field.is_some_and(|field| field.required == Some(true)),
             };
             (row.field.name.clone(), hint)
         });

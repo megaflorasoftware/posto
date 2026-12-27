@@ -97,6 +97,9 @@ pub struct Hint {
     /// The text is a JavaScript expression.
     pub expression: bool,
     pub read_only: bool,
+    /// The component needs it, though the form has no control of its own for
+    /// its type and so doesn't check it.
+    pub required: bool,
 }
 
 pub struct FieldForm {
@@ -294,7 +297,7 @@ impl FieldForm {
             .collect();
         let open = row.label.is_some().then(|| self.open_media(row, &id, cx));
         if self.is_property_list(cx) && row.path.len() == 1 {
-            return property(row, control, actions, cx);
+            return property(row, self.is_needed(row), control, actions, cx);
         }
         let wide = matches!(row.control, Control::List(_) | Control::Object { .. });
         let shown = self.showing.take_if(|(key, _)| *key == row.key);
@@ -899,6 +902,10 @@ impl Render for FieldForm {
 }
 
 impl FieldForm {
+    fn is_needed(&self, row: &FieldRow) -> bool {
+        row.required || self.hints.get(&row.key).is_some_and(|hint| hint.required)
+    }
+
     /// Each prop on a line, pictures first. Optional ones without a value are
     /// only named, and added with a click.
     fn property_list(
@@ -908,7 +915,8 @@ impl FieldForm {
         cx: &mut Context<Self>,
     ) -> Div {
         let (shown, hidden): (Vec<_>, Vec<_>) = rows.iter().partition(|row| {
-            let wanted = row.required || row.error.is_some() || !is_blank(&row.control);
+            let needed = self.is_needed(row) || row.error.is_some();
+            let wanted = needed || !is_blank(&row.control);
             wanted || self.revealed.contains(&row.key)
         });
         // One that's emptied while it's edited doesn't go away.
@@ -970,7 +978,13 @@ fn is_blank(control: &Control) -> bool {
 }
 
 /// A prop's name beside its value, and what's wrong with it below.
-fn property(row: &FieldRow, control: AnyElement, actions: Vec<Button>, cx: &App) -> AnyElement {
+fn property(
+    row: &FieldRow,
+    needed: bool,
+    control: AnyElement,
+    actions: Vec<Button>,
+    cx: &App,
+) -> AnyElement {
     let theme = cx.theme();
     let notes = [
         (&row.inherited, theme.muted_foreground),
@@ -999,7 +1013,7 @@ fn property(row: &FieldRow, control: AnyElement, actions: Vec<Button>, cx: &App)
                         .truncate()
                         .child(field_label(row).to_string()),
                 )
-                .when(row.required, |label| {
+                .when(needed, |label| {
                     label.child(div().pl_0p5().text_color(theme.danger).child("*"))
                 }),
         )

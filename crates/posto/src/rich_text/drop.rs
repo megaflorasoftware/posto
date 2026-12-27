@@ -145,6 +145,7 @@ pub fn locate_block(
     content: Bounds<Pixels>,
     pointer: Point<Pixels>,
     source: usize,
+    is_container: impl Fn(&Node) -> bool,
 ) -> Option<(DropLocation, Option<Bounds<Pixels>>)> {
     let dragged = doc.node_at(source)?;
     let moving = source..source + dragged.node_size();
@@ -158,11 +159,7 @@ pub fn locate_block(
         for child in &holder.0.content {
             let here = position;
             position += child.node_size();
-            let holds = child.content.iter().any(|slot| {
-                let mut inside = slot.content.iter();
-                inside.any(|node| node.kind == NodeKind::MdxComponent)
-            });
-            if child.kind != NodeKind::MdxComponent || !holds || here == source {
+            if child.kind != NodeKind::MdxComponent || !is_container(child) || here == source {
                 continue;
             }
             let Some(bounds) = area(here..position) else {
@@ -544,6 +541,10 @@ mod tests {
         assert_eq!(at(wide, 205., 15.).position, 4);
     }
 
+    fn holds(node: &posto_richtext::model::Node) -> bool {
+        crate::rich_text::components::is_container(node, false)
+    }
+
     /// Two cards side by side in a grid, with a third below the grid.
     fn grid() -> (std::sync::Arc<posto_richtext::model::Node>, NodeBoxes) {
         let options = &BodySyntax::for_path("post.mdx");
@@ -568,7 +569,8 @@ mod tests {
         let content = rect(0., 0., 210., 200.);
         let at = |x, y| {
             let text = TextBoxes::default();
-            locate_block(&doc, &boxes, &text, content, point(px(x), px(y)), outside).unwrap()
+            let at = point(px(x), px(y));
+            locate_block(&doc, &boxes, &text, content, at, outside, holds).unwrap()
         };
         let (left, holder) = at(10., 50.);
         assert_eq!(left.position, 2);
@@ -588,7 +590,7 @@ mod tests {
         let content = rect(0., 0., 210., 200.);
         let text = TextBoxes::default();
         let over = point(px(20.), px(50.));
-        let (location, _) = locate_block(&doc, &boxes, &text, content, over, 2).unwrap();
+        let (location, _) = locate_block(&doc, &boxes, &text, content, over, 2, holds).unwrap();
         assert_eq!(location.caret, Bounds::default());
     }
 

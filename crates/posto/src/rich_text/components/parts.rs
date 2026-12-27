@@ -1,6 +1,6 @@
 //! What the three views have in common.
 
-use super::{Act, Arrange, Facts};
+use super::{holds_short_ones, slot_is_empty, Act, Facts, Spot};
 use crate::rich_text::document::{Frame, TextStyle};
 use crate::rich_text::nodes::{DraggedNode, NodeRef};
 use crate::ui::Thumbnail;
@@ -11,10 +11,15 @@ use gpui_kit::component::popover::Popover;
 use gpui_kit::component::tooltip::Tooltip;
 use gpui_kit::component::{h_flex, v_flex, ActiveTheme as _, Icon, Sizable as _};
 use gpui_kit::{prelude::*, *};
+use posto_core::project::adapter::ComponentRef;
 use posto_richtext::model::{Node, NodeKind};
+use serde_json::Value;
 
-/// The narrowest a column gets before there are fewer of them.
-const MIN_COLUMN: f32 = 200.;
+/// How many of the components it usually holds are offered by name.
+const SUGGESTED: usize = 3;
+
+/// How many props a card names.
+const SHOWN: usize = 3;
 
 /// A component about to be drawn.
 #[derive(Clone)]
@@ -23,6 +28,8 @@ pub struct Part {
     pub node: Node,
     pub position: usize,
     pub facts: Facts,
+    /// What it holds elsewhere on the site, the most frequent first.
+    pub usual: Vec<ComponentRef>,
     pub selected: bool,
     pub dragged: bool,
 }
@@ -32,14 +39,24 @@ impl Part {
         format!("{name}-{}", self.target.id.0).into()
     }
 
-    pub fn label(&self) -> SharedString {
-        self.facts.label(&self.node)
+    pub fn title(&self) -> SharedString {
+        self.facts.title()
+    }
+
+    pub fn takes_content(&self) -> bool {
+        !self.node.content.is_empty()
+    }
+
+    /// Whether it's there to hold others: it does, or is empty and does so
+    /// elsewhere.
+    pub fn is_container(&self) -> bool {
+        super::is_container(&self.node, !self.usual.is_empty())
     }
 
     pub fn drag(&self) -> DraggedNode {
         DraggedNode {
             source: self.target.clone(),
-            label: self.label(),
+            label: self.title(),
             image: None,
         }
     }
@@ -52,7 +69,7 @@ impl Part {
             .cursor_grab()
             .text_color(cx.theme().muted_foreground)
             .role(Role::Button)
-            .aria_label(format!("Move {}", self.label()))
+            .aria_label(format!("Move {}", self.title()))
             .tooltip(|window, cx| Tooltip::new("Drag to move").build(window, cx))
             .on_drag(self.drag(), |dragged, _, _, cx| cx.new(|_| dragged.clone()))
             .child(Icon::new(IconName::GripVertical).small())
@@ -61,59 +78,75 @@ impl Part {
     /// What can be done without dragging.
     pub fn menu(&self) -> impl IntoElement {
         let target = self.target.clone();
+        let takes_content = self.takes_content();
         Button::new(self.key("more"))
             .ghost()
             .xsmall()
             .icon(IconName::Ellipsis)
-            .accessibility_label(format!("Actions for {}", self.label()))
+            .accessibility_label(format!("Actions for {}", self.title()))
             .tab_stop(false)
             .dropdown_menu(move |menu, _, _| {
-                let item = |label: &'static str, icon: IconName, act: Act| {
+                let act = |label: &'static str, icon: IconName, act: Act| {
                     let target = target.clone();
                     PopupMenuItem::new(label)
                         .icon(icon)
                         .on_click(move |_, _, cx| target.act(act, cx))
                 };
-                menu.item(item("Move up", IconName::ArrowUp, Act::MoveUp))
-                    .item(item("Move down", IconName::ArrowDown, Act::MoveDown))
-                    .item(item("Duplicate", IconName::Copy, Act::Duplicate))
+                let add = |label: &'static str, icon: IconName, spot: Spot| {
+                    let target = target.clone();
+                    PopupMenuItem::new(label)
+                        .icon(icon)
+                        .on_click(move |_, _, cx| target.add(spot, None, cx))
+                };
+                menu.item(add("Add above…", IconName::ArrowUpToLine, Spot::Above))
+                    .when(takes_content, |menu| {
+                        menu.item(add("Add inside…", IconName::Plus, Spot::Inside(0)))
+                    })
+                    .item(add("Add below…", IconName::ArrowDownToLine, Spot::Below))
                     .separator()
-                    .item(item("Delete", IconName::Trash, Act::Delete).danger())
+                    .item(act("Move up", IconName::ArrowUp, Act::MoveUp))
+                    .item(act("Move down", IconName::ArrowDown, Act::MoveDown))
+                    .item(act("Duplicate", IconName::Copy, Act::Duplicate))
+                    .separator()
+                    .item(act("Delete", IconName::Trash, Act::Delete).danger())
             })
     }
 
-    /// Adds another of what a container holds.
-    pub fn add(&self, cx: &App) -> Option<Button> {
-        let last = super::components_in(&self.node).last()?;
-        let name = last.attrs.get("name")?.as_str()?;
-        let target = self.target.clone();
-        Some(
-            Button::new(self.key("add"))
-                .ghost()
+    /// Adds to the end of a slot: what's usual there, or any component.
+    pub fn adders(&self, slot: usize) -> Div {
+        let button = |id: String, label: String, component: Option<ComponentRef>| {
+            let target = self.target.clone();
+            Button::new(SharedString::from(id))
+                .outline()
                 .xsmall()
                 .icon(IconName::Plus)
-                .label(format!("Add {name}"))
-                .text_color(cx.theme().muted_foreground)
+                .label(label)
                 .tab_stop(false)
-                .on_click(move |_, _, cx| target.act(Act::AddInside, cx)),
-        )
-    }
-
-    pub fn icon(&self, size: Pixels) -> Option<Icon> {
-        let icon = self.facts.icon.clone()?;
-        Some(Icon::default().path(icon).with_size(size))
-    }
-
-    /// The picture, whole, in a box of its own that it never outgrows.
-    pub fn picture(&self, width: Length, height: Pixels, cover: bool, cx: &App) -> Option<Div> {
-        let picture = self.facts.picture.as_ref()?;
-        let resolution = if height > px(120.) { 960 } else { 320 };
-        let thumbnail = Thumbnail::new(Some(picture.path.clone()), resolution);
-        let thumbnail = if cover {
-            thumbnail
-        } else {
-            thumbnail.contain()
+                .on_click(move |_, _, cx| target.add(Spot::Inside(slot), component.clone(), cx))
         };
+        let id = self.target.id.0;
+        let usual = self.usual.iter().take(SUGGESTED).enumerate();
+        h_flex()
+            .flex_wrap()
+            .gap_1()
+            .children(usual.map(|(index, component)| {
+                button(
+                    format!("add-{id}-{slot}-{index}"),
+                    component.name.clone(),
+                    Some(component.clone()),
+                )
+            }))
+            .child(button(
+                format!("add-{id}-{slot}"),
+                "Component…".to_string(),
+                None,
+            ))
+    }
+
+    /// The whole picture, in a box that it never outgrows.
+    pub fn picture(&self, width: Length, height: Pixels, cx: &App) -> Option<Div> {
+        let resolution = if height > px(120.) { 960 } else { 320 };
+        let picture = Thumbnail::new(Some(self.facts.picture.clone()?), resolution);
         Some(
             div()
                 .flex_none()
@@ -122,11 +155,11 @@ impl Part {
                 .overflow_hidden()
                 .rounded(cx.theme().radius)
                 .bg(cx.theme().muted)
-                .child(thumbnail),
+                .child(picture.contain()),
         )
     }
 
-    /// The component's name, for whoever knows the code.
+    /// The component's name, which is the one thing that's sure.
     pub fn type_name(&self, cx: &App) -> Div {
         div()
             .flex_none()
@@ -136,55 +169,61 @@ impl Part {
             .child(self.facts.name.clone())
     }
 
-    /// Lists such as the roles of a job, a line for each.
-    pub fn entries(&self, cx: &App) -> Option<Div> {
-        let entries = &self.facts.entries;
+    /// Its name, after the text that tells it from others.
+    pub fn heading(&self, cx: &App) -> Div {
+        let label = self.facts.label.clone();
+        h_flex()
+            .min_w_0()
+            .gap_2()
+            .children(label.map(|label| {
+                div()
+                    .min_w_0()
+                    .truncate()
+                    .text_size(px(15.))
+                    .font_weight(FontWeight::SEMIBOLD)
+                    .child(label)
+            }))
+            .child(self.type_name(cx))
+    }
+
+    /// The props it's given, by name.
+    pub fn values(&self, cx: &App) -> Option<Div> {
+        let values = &self.facts.values;
         let muted = cx.theme().muted_foreground;
-        (!entries.is_empty()).then(|| {
-            v_flex()
+        // The first few give an idea. All of them are behind the header.
+        let rest = values.len().saturating_sub(SHOWN);
+        let shown = if rest == 1 { values.len() } else { SHOWN };
+        let more = (rest > 1).then(|| div().text_color(muted).child(format!("+{rest} more")));
+        (!values.is_empty()).then(|| {
+            h_flex()
                 .w_full()
-                .gap_0p5()
-                .text_sm()
-                .children(entries.iter().map(|(title, rest)| {
+                .flex_wrap()
+                .gap_x_3()
+                .gap_y_0p5()
+                .text_xs()
+                .children(values.iter().take(shown).map(|(name, value)| {
                     h_flex()
-                        .w_full()
-                        .gap_2()
-                        .child(div().flex_none().size(px(4.)).rounded_full().bg(muted))
-                        .child(div().flex_1().min_w_0().truncate().child(title.clone()))
+                        .max_w_full()
+                        .min_w_0()
+                        .gap_1()
+                        .child(div().flex_none().text_color(muted).child(name.clone()))
                         .child(
                             div()
-                                .flex_none()
-                                .text_xs()
-                                .text_color(muted)
-                                .child(rest.clone()),
+                                .min_w_0()
+                                .max_w(px(240.))
+                                .truncate()
+                                .child(value.clone()),
                         )
                 }))
+                .children(more)
         })
     }
 
-    pub fn links(&self, cx: &App) -> Option<Div> {
-        let links = &self.facts.links;
-        let muted = cx.theme().muted_foreground;
-        (!links.is_empty()).then(|| {
-            h_flex()
-                .flex_wrap()
-                .gap_x_3()
-                .gap_y_1()
-                .text_xs()
-                .text_color(muted)
-                .children(links.iter().enumerate().map(|(index, (label, url))| {
-                    let url = url.clone();
-                    h_flex()
-                        .id(SharedString::from(format!(
-                            "link-{}-{index}",
-                            self.target.id.0
-                        )))
-                        .gap_1()
-                        .tooltip(move |window, cx| Tooltip::new(url.clone()).build(window, cx))
-                        .child(Icon::new(IconName::Link).xsmall())
-                        .child(label.clone())
-                }))
-        })
+    /// [`Self::values`] as text, for where there's one line.
+    pub fn values_line(&self) -> String {
+        let values = self.facts.values.iter();
+        let values = values.map(|(name, value)| format!("{name} {value}"));
+        values.collect::<Vec<_>>().join(" · ")
     }
 }
 
@@ -199,6 +238,7 @@ impl Frame<'_> {
         let target = self.reference(position);
         let facts = self.host.facts(target.clone(), node, window, cx);
         Part {
+            usual: self.host.usual(&facts.name),
             selected: self.selection.is_node() && self.selection.from() == position,
             dragged: self.dragged == Some(target.id),
             target,
@@ -225,154 +265,208 @@ impl Frame<'_> {
             })
     }
 
-    /// What a component holds, placed the way the component does.
-    pub(super) fn arranged(
+    /// Whether to put what a component holds beside each other. It doesn't
+    /// change while something in there is being edited.
+    fn is_compact(&self, part: &Part) -> bool {
+        let range = part.position..part.position + part.node.node_size();
+        let editing = range.contains(&self.selection.head) && !part.selected;
+        let mut known = self.compact.borrow_mut();
+        let now = || holds_short_ones(&part.node);
+        let compact = match known.get(&part.target.id) {
+            Some(compact) if editing => *compact,
+            _ => now(),
+        };
+        known.insert(part.target.id, compact);
+        compact
+    }
+
+    /// What's in a component's slots, one after the other, each with its name
+    /// if it has one. `add` ends them with a way to add more.
+    pub(super) fn slots(
         &self,
         part: &Part,
         style: &TextStyle,
         gap: Pixels,
+        add: bool,
         window: &mut Window,
         cx: &mut App,
     ) -> Div {
-        let arrange = self.host.arrange(&part.facts.name);
+        let muted = cx.theme().muted_foreground;
+        let compact = self.is_compact(part);
         let mut slots = Vec::new();
         let mut position = part.position + 1;
-        for slot in &part.node.content {
+        for (index, slot) in part.node.content.iter().enumerate() {
             let start = position + 1;
-            slots.push(match arrange {
-                Arrange::Stack => self.stacked(slot, start, style, gap, window, cx),
-                _ => self.placed(slot, start, arrange, style, gap, window, cx),
-            });
             position += slot.node_size();
+            let content = match compact {
+                true => self.compact_slot(slot, start, style, window, cx),
+                false => self.stacked(slot, start, style, gap, window, cx),
+            };
+            let name = slot.attrs.get("slot").and_then(Value::as_str);
+            let name = name.map(|name| SharedString::from(name.to_string()));
+            slots.push(
+                v_flex()
+                    .w_full()
+                    .gap_1()
+                    .children(name.map(|name| {
+                        div()
+                            .text_xs()
+                            .font_family(cx.theme().mono_font_family.clone())
+                            .text_color(muted)
+                            .child(name)
+                    }))
+                    .child(content)
+                    .when(add || part.is_container() && slot_is_empty(slot), |slot| {
+                        slot.child(part.adders(index).pt_1())
+                    }),
+            );
         }
         v_flex().w_full().gap(gap).children(slots)
     }
 
-    #[allow(clippy::too_many_arguments)]
-    fn placed(
+    fn compact_slot(
         &self,
         slot: &Node,
         start: usize,
-        arrange: Arrange,
         style: &TextStyle,
-        gap: Pixels,
         window: &mut Window,
         cx: &mut App,
     ) -> Div {
         let mut position = start;
         let mut items = Vec::new();
-        let mut children = Vec::new();
-        // Text between the components keeps a line of its own.
-        let columns = match arrange {
-            Arrange::Grid(columns) => {
-                let fit = (self.width.as_f32() / MIN_COLUMN).floor().max(1.) as usize;
-                columns.min(fit)
-            }
-            _ => 0,
-        };
-        let place = |items: &mut Vec<AnyElement>| -> Vec<AnyElement> {
-            let items = std::mem::take(items);
-            if items.is_empty() {
-                return Vec::new();
-            }
-            if columns == 0 {
-                let line = h_flex().w_full().flex_wrap().gap_1p5().children(items);
-                return vec![line.into_any_element()];
-            }
-            let mut rows = Vec::new();
-            let mut items = items.into_iter().peekable();
-            while items.peek().is_some() {
-                let row: Vec<_> = items.by_ref().take(columns).collect();
-                let missing = columns - row.len();
-                let cell = || div().flex_1().min_w_0();
-                rows.push(
-                    div()
-                        .w_full()
-                        .flex()
-                        .items_stretch()
-                        .gap(gap)
-                        .children(row.into_iter().map(|item| cell().flex().child(item)))
-                        .children((0..missing).map(|_| cell()))
-                        .into_any_element(),
-                );
-            }
-            rows
-        };
         for child in &slot.content {
-            let element = self.block(child, position, style, None, window, cx);
-            if child.kind == NodeKind::MdxComponent {
-                items.push(element);
-            } else {
-                children.extend(place(&mut items));
-                children.push(element);
-            }
+            items.push(match child.kind {
+                NodeKind::MdxComponent => {
+                    let part = self.part(child, position, window, cx);
+                    self.pill(&part, style, window, cx)
+                }
+                _ => self.block(child, position, style, None, window, cx),
+            });
             position += child.node_size();
         }
-        children.extend(place(&mut items));
-        v_flex().w_full().gap(gap).children(children)
+        h_flex().w_full().flex_wrap().gap_1p5().children(items)
     }
 
-    /// A badge or the like: its text, which is edited in place, and its props
-    /// behind the value beside it.
-    pub(super) fn pill(
+    /// A component of a few words: those, which are edited in place, and its
+    /// props behind what they are.
+    fn pill(
         &self,
         part: &Part,
         style: &TextStyle,
         window: &mut Window,
         cx: &mut App,
     ) -> AnyElement {
-        let text = self.arranged(part, style, px(0.), window, cx).w_auto();
+        let text = self.slots(part, style, px(0.), false, window, cx).w_auto();
         let theme = cx.theme();
-        let value = part.facts.others.first();
-        let value = value.map_or("…".into(), |(_, value)| value.clone());
+        let value = match part.facts.label.clone() {
+            Some(label) => label.to_string(),
+            None => part.values_line(),
+        };
+        let value = if value.is_empty() {
+            "…".into()
+        } else {
+            value
+        };
+        let (muted, border) = (theme.muted_foreground, theme.border);
         let host = self.host.clone();
         let (target, node) = (part.target.clone(), part.node.clone());
         let name = part.facts.name.clone();
-        let props = part.facts.has_props.then(|| {
-            Popover::new(part.key("pill-props"))
-                .trigger(
-                    Button::new(part.key("pill-value"))
-                        .ghost()
-                        .xsmall()
-                        .label(value)
-                        .tab_stop(false)
-                        .accessibility_label(format!("Edit {}", part.label())),
-                )
-                .content(move |_, window, cx| {
-                    v_flex()
-                        .w(px(280.))
-                        .gap_2()
-                        .child(
-                            div()
-                                .text_xs()
-                                .text_color(cx.theme().muted_foreground)
-                                .child(name.clone()),
-                        )
-                        .children(host.card_form(target.clone(), &node, window, cx))
-                })
-        });
-        let border = match part.selected {
-            true => theme.ring,
-            false => theme.border,
-        };
+        let menu = part.clone();
+        let props = Popover::new(part.key("pill-props"))
+            .trigger(
+                Button::new(part.key("pill-value"))
+                    .ghost()
+                    .xsmall()
+                    .text_color(muted)
+                    .label(value)
+                    .tab_stop(false)
+                    .accessibility_label(format!("Edit {}", part.facts.name)),
+            )
+            .content(move |_, window, cx| {
+                v_flex()
+                    .w(px(300.))
+                    .gap_2()
+                    .child(
+                        h_flex()
+                            .justify_between()
+                            .child(
+                                div()
+                                    .text_xs()
+                                    .font_family(cx.theme().mono_font_family.clone())
+                                    .child(name.clone()),
+                            )
+                            .child(menu.menu()),
+                    )
+                    .children(host.card_form(target.clone(), &node, window, cx))
+            });
         let shell = h_flex()
             .id(part.key("pill"))
             .relative()
             .flex_none()
-            .gap_1()
+            .gap_0p5()
             .pl_1()
-            .pr_1p5()
+            .pr_1()
             .py_0p5()
             .border_1()
-            .border_color(border)
-            .rounded_full()
+            .border_color(if part.selected { theme.ring } else { border })
+            .rounded(px(8.))
             .bg(theme.background)
             .child(self.nodes.record(part.position, false))
             .when(part.dragged, |pill| pill.opacity(0.4))
             .child(part.grip(cx))
             .child(text)
-            .children(props);
+            .child(props);
         self.pressable(part, shell).into_any_element()
+    }
+
+    /// A line between two blocks that adds a component there. It shows when
+    /// it's pointed at.
+    pub(in crate::rich_text) fn insert_line(&self, position: usize, cx: &App) -> Stateful<Div> {
+        let editor = self.editor.clone();
+        let theme = cx.theme();
+        let group = SharedString::from(format!("insert-{position}"));
+        let line = || div().flex_1().h(px(1.)).bg(theme.primary.opacity(0.5));
+        div()
+            .id(("insert-line", position))
+            .group(group.clone())
+            .absolute()
+            .left_0()
+            .right_0()
+            .top(relative(0.5))
+            .mt(px(-7.))
+            .h(px(14.))
+            .child(
+                h_flex()
+                    .size_full()
+                    .gap_1()
+                    .invisible()
+                    .group_hover(group, |line| line.visible())
+                    .child(line())
+                    .child(
+                        h_flex()
+                            .id(("insert-button", position))
+                            .flex_none()
+                            .gap_0p5()
+                            .px_1p5()
+                            .h(px(14.))
+                            .rounded_full()
+                            .cursor_pointer()
+                            .bg(theme.primary)
+                            .text_color(theme.primary_foreground)
+                            .text_size(px(10.))
+                            .role(Role::Button)
+                            .aria_label("Add a component here")
+                            .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
+                            .on_click(move |_, _, cx| {
+                                editor
+                                    .update(cx, |editor, cx| editor.add_at(position, cx))
+                                    .ok();
+                            })
+                            .child(Icon::new(IconName::Plus).with_size(px(10.)))
+                            .child("Component"),
+                    )
+                    .child(line()),
+            )
     }
 }
 

@@ -37,7 +37,7 @@ impl BodyEditor {
                 id: *id,
             };
             let facts: Facts = host.facts(step, node, window, cx);
-            let (id, label) = (*id, facts.label(node));
+            let (id, label) = (*id, facts.title());
             if index > 0 {
                 crumbs = crumbs.child(Icon::new(IconName::ChevronRight).xsmall());
             }

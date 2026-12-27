@@ -9,6 +9,7 @@ mod host;
 mod inspector;
 mod props;
 mod toolbar;
+mod usage;
 
 use crate::file_session::FileSession;
 use crate::form::{FieldForm, FormEvent, FormLayout, MediaReference};

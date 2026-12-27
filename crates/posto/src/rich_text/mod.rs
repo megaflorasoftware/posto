@@ -21,4 +21,4 @@ pub use keys::init;
 pub use node_ids::NodeId;
 pub use nodes::{DraggedNode, NodeHost, NodeRef};
 pub use view::components::INSPECTOR;
-pub use view::{RichText, RichTextEvent};
+pub use view::{AddComponent, RichText, RichTextEvent};
