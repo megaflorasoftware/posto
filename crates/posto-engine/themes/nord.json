@@ -2,6 +2,7 @@
   "id": "nord",
   "name": "Nord",
   "author": "insanum",
+  "source": "insanum/obsidian_nord",
   "light": {
     "background-modifier-active-hover": "#bc5e6b26",
     "background-modifier-border": "#e5e9f0",

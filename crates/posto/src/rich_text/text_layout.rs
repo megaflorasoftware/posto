@@ -527,8 +527,8 @@ impl TextLayout {
 mod tests {
     use super::{Inline, Paragraph, TextLayout};
     use gpui_kit::{
-        black, div, font, point, px, size, Bounds, Context, IntoElement, Render, TestAppContext,
-        TextRun, VisualTestContext, Window,
+        div, font, point, px, size, Bounds, Context, IntoElement, Render, TestAppContext, TextRun,
+        VisualTestContext, Window,
     };
 
     struct Blank;
@@ -545,7 +545,7 @@ mod tests {
             TextRun {
                 len: text.len(),
                 font: font(".SystemUIFont"),
-                color: black(),
+                color: gpui_kit::Hsla::default(),
                 background_color: None,
                 underline: None,
                 strikethrough: None,

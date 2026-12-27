@@ -170,7 +170,11 @@ mod tests {
             themes[0].screenshot.as_deref(),
             Some("https://raw.githubusercontent.com/two/pine/HEAD/img/x.png")
         );
-        assert!(themes[2].screenshot.as_ref().unwrap().ends_with("a%20b.png"));
+        assert!(themes[2]
+            .screenshot
+            .as_ref()
+            .unwrap()
+            .ends_with("a%20b.png"));
         assert!(themes[2].dark && !themes[2].light);
         // It's as good without the counts.
         assert_eq!(read_list(LIST, None).unwrap().len(), 3);

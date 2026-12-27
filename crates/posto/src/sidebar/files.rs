@@ -1,9 +1,11 @@
 use crate::preview::WebPreview;
+use crate::theme::{ActiveColors as _, Token, RADIUS, RADIUS_SMALL};
+use crate::ui::{row_muted, RowStates as _};
 use gpui_kit::assets::IconName;
 use gpui_kit::component::button::{Button, ButtonVariants as _};
 use gpui_kit::component::popover::Popover;
 use gpui_kit::component::tooltip::Tooltip;
-use gpui_kit::component::{h_flex, v_flex, ActiveTheme as _, Icon, Sizable as _};
+use gpui_kit::component::{h_flex, v_flex, Icon, Sizable as _};
 use gpui_kit::{prelude::*, *};
 use posto_core::project::layout::SiteLayout;
 use posto_core::{Collection, FileEntry, FileGroup, SiteConfig};
@@ -160,6 +162,12 @@ impl FilesSidebar {
             .map(|(offset, row)| {
                 let line = Line {
                     row,
+                    active: match &row.content {
+                        TreeRowContent::File { file, .. } => {
+                            self.active.as_deref() == Some(file.key())
+                        }
+                        TreeRowContent::Directory { .. } => false,
+                    },
                     at_cursor: Some(start + offset) == cursor,
                     // Its buttons take Tab after the tree while it has the keyboard.
                     tabbable: focused && Some(start + offset) == self.cursor_index(),
@@ -254,7 +262,7 @@ impl FilesSidebar {
             .filter(|_| self.developer_mode && display.exact);
         row_base(&line, cx)
             .font_weight(FontWeight::SEMIBOLD)
-            .text_color(cx.theme().muted_foreground)
+            .text_color(cx.color(Token::TextMuted))
             .aria_expanded(open)
             .on_click(cx.listener({
                 let key = row.key.clone();
@@ -264,7 +272,7 @@ impl FilesSidebar {
                     this.refresh_rows(cx);
                 }
             }))
-            .child(row_icon(icon, cx))
+            .child(row_icon(icon, false, cx))
             .child(row_label(row, group.label.clone()))
             .when(
                 can_create_file_in_group(&self.root, &self.layout, display),
@@ -312,12 +320,9 @@ impl FilesSidebar {
         cx: &mut Context<Self>,
     ) -> impl IntoElement {
         let row = line.row;
-        let active = self.active.as_deref() == Some(file.key());
         // Another entry can have the row since.
         let confirming = self.confirming_delete.as_ref();
         let confirming = confirming.is_some_and(|asked| asked.is_same(file));
-        let theme = cx.theme();
-        let (hover, selected) = (theme.list_hover, theme.sidebar_accent);
         let delete = if confirming {
             div()
                 .id("confirm-delete")
@@ -326,10 +331,10 @@ impl FilesSidebar {
                 .aria_label(format!("Confirm deleting {}", file.name))
                 .flex_none()
                 .px_1p5()
-                .rounded(px(4.))
-                .bg(theme.danger)
-                .text_color(theme.danger_foreground)
-                .text_size(px(11.))
+                .rounded(RADIUS_SMALL)
+                .bg(cx.color(Token::BackgroundModifierError))
+                .text_color(cx.color_on(Token::BackgroundModifierError))
+                .text_xs()
                 .font_weight(FontWeight::SEMIBOLD)
                 .child("Delete?")
                 // The pointer is already here, since this replaces the ×.
@@ -373,9 +378,8 @@ impl FilesSidebar {
                 }))
         };
         row_base(&line, cx)
-            .when(active, |line| line.bg(selected))
-            .when(!active, |line| line.hover(move |style| style.bg(hover)))
-            .aria_selected(active)
+            .row_states(line.active, cx)
+            .aria_selected(line.active)
             .on_click(cx.listener({
                 let (file, key) = (file.clone(), row.key.clone());
                 move |this, _, _, cx| {
@@ -383,9 +387,11 @@ impl FilesSidebar {
                     cx.emit(FilesEvent::Open(file.clone()))
                 }
             }))
-            .child(row_icon(IconName::FileText, cx))
+            .child(row_icon(IconName::FileText, line.active, cx))
             .child(row_label(row, file.name.clone()))
-            .when(pinned, |line| line.child(row_icon(IconName::Pin, cx)))
+            .when(pinned, |row| {
+                row.child(row_icon(IconName::Pin, line.active, cx))
+            })
             .child(delete)
     }
 }
@@ -393,8 +399,7 @@ impl FilesSidebar {
 impl FilesSidebar {
     /// Opens the order of collections, as the old sidebar's footer did.
     fn render_footer(&self, cx: &mut Context<Self>) -> impl IntoElement {
-        let theme = cx.theme();
-        let foreground = theme.foreground;
+        let foreground = cx.color(Token::TextNormal);
         h_flex()
             .id("collection-order")
             .role(Role::Button)
@@ -407,10 +412,10 @@ impl FilesSidebar {
             .py_1p5()
             .gap_1p5()
             .border_t_1()
-            .border_color(theme.border)
-            .text_size(px(12.))
+            .border_color(cx.color(Token::BackgroundModifierBorder))
+            .text_xs()
             .font_weight(FontWeight::SEMIBOLD)
-            .text_color(theme.muted_foreground)
+            .text_color(cx.color(Token::TextMuted))
             .hover(move |style| style.text_color(foreground))
             .child(Icon::new(IconName::SlidersHorizontal).size(px(13.)))
             .child("Collection settings")
@@ -426,7 +431,7 @@ fn site_notices(notices: Rc<Vec<Notice>>, cx: &App) -> impl IntoElement {
     let trigger = Button::new("site-notices-button")
         .ghost()
         .small()
-        .icon(Icon::new(IconName::TriangleAlert).text_color(cx.theme().warning))
+        .icon(Icon::new(IconName::TriangleAlert).text_color(cx.color(Token::TextWarning)))
         .label(label.clone())
         .accessibility_label(label.clone());
     h_flex().flex_none().mb_2().child(
@@ -434,7 +439,7 @@ fn site_notices(notices: Rc<Vec<Notice>>, cx: &App) -> impl IntoElement {
             .anchor(Anchor::BottomLeft)
             .trigger(trigger)
             .content(move |_, _, cx| {
-                let warning = cx.theme().warning;
+                let warning = cx.color(Token::TextWarning);
                 v_flex()
                     .id("site-notices-list")
                     .role(Role::Group)
@@ -468,6 +473,8 @@ fn site_notices(notices: Rc<Vec<Notice>>, cx: &App) -> impl IntoElement {
 #[derive(Clone, Copy)]
 struct Line<'a> {
     row: &'a TreeRow,
+    /// It's the open file's.
+    active: bool,
     /// The keyboard is on it, so it's marked.
     at_cursor: bool,
     /// Its buttons are in the Tab order.
@@ -477,7 +484,10 @@ struct Line<'a> {
 /// A row's frame: its indentation, with a guide line per level above it.
 fn row_base(line: &Line, cx: &App) -> Stateful<Div> {
     let row = line.row;
-    let (border, ring) = (cx.theme().border, cx.theme().ring);
+    let (border, ring) = (
+        cx.color(Token::BackgroundModifierBorder),
+        cx.color(Token::BackgroundModifierBorderFocus),
+    );
     h_flex()
         .id(SharedString::from(row.key.clone()))
         .role(Role::TreeItem)
@@ -493,8 +503,8 @@ fn row_base(line: &Line, cx: &App) -> Stateful<Div> {
         .pl(px(6.) + INDENT * row.depth as f32)
         .pr_1()
         .gap_1p5()
-        .rounded(px(5.))
-        .text_size(px(13.))
+        .rounded(RADIUS)
+        .text_sm()
         .children((0..row.depth).map(|level| {
             div()
                 .absolute()
@@ -506,11 +516,11 @@ fn row_base(line: &Line, cx: &App) -> Stateful<Div> {
         }))
 }
 
-fn row_icon(icon: IconName, cx: &App) -> Icon {
+fn row_icon(icon: IconName, on: bool, cx: &App) -> Icon {
     Icon::new(icon)
         .size(px(13.))
         .flex_none()
-        .text_color(cx.theme().muted_foreground)
+        .text_color(row_muted(on, cx))
 }
 
 /// The row's name, with what it stands for in full on hover: a file's real
@@ -536,9 +546,11 @@ fn row_action(
     line: &Line,
     cx: &App,
 ) -> Stateful<Div> {
-    let theme = cx.theme();
-    let (foreground, hover) = (theme.foreground, theme.foreground.opacity(0.08));
-    let ring = theme.ring;
+    let (foreground, hover) = (
+        cx.color(Token::TextNormal),
+        cx.color(Token::BackgroundModifierHover),
+    );
+    let ring = cx.color(Token::BackgroundModifierBorderFocus);
     let tooltip = tooltip.into();
     h_flex()
         .id(id)
@@ -548,8 +560,8 @@ fn row_action(
         .flex_none()
         .size_5()
         .justify_center()
-        .rounded(px(4.))
-        .text_color(theme.muted_foreground)
+        .rounded(RADIUS_SMALL)
+        .text_color(row_muted(line.active, cx))
         .hover(move |style| style.bg(hover).text_color(foreground))
         .focus_visible(move |style| {
             style

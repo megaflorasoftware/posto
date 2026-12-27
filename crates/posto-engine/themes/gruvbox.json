@@ -2,6 +2,7 @@
   "id": "gruvbox",
   "name": "Gruvbox",
   "author": "insanum",
+  "source": "insanum/obsidian_gruvbox",
   "light": {
     "background-modifier-active-hover": "#a81b0026",
     "background-modifier-border": "#d5c4a1",

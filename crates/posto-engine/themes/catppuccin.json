@@ -2,6 +2,7 @@
   "id": "catppuccin",
   "name": "Catppuccin",
   "author": "Catppuccin",
+  "source": "catppuccin/obsidian",
   "light": {
     "background-modifier-active-hover": "#ccd0da",
     "background-modifier-border": "#ccd0da",

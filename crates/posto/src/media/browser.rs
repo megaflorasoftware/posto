@@ -4,7 +4,8 @@ use super::drag::DragContents;
 use super::grid::{file_cards, library_cards, CardGrid, CardState, GridEvent};
 use super::index::{FolderListing, MediaIndex};
 use super::{problem, MediaContext, MediaDrag};
-use gpui_kit::component::{v_flex, ActiveTheme as _, WindowExt as _};
+use crate::theme::{ActiveColors as _, Token};
+use gpui_kit::component::{v_flex, WindowExt as _};
 use gpui_kit::{prelude::*, *};
 use posto_core::project::media_library::ImageLibraryAsset;
 use posto_core::{FileEntry, MediaLibrary};
@@ -616,7 +617,7 @@ impl Render for MediaBrowser {
                     .py_4()
                     .text_sm()
                     .text_center()
-                    .text_color(cx.theme().muted_foreground)
+                    .text_color(cx.color(Token::TextMuted))
                     .child(empty)
             }))
             .child(div().flex_1().min_h_0().child(grid))

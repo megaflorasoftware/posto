@@ -6973,6 +6973,7 @@ dependencies = [
  "async-channel",
  "embed-resource",
  "env_logger",
+ "futures",
  "git2",
  "gpui-kit",
  "gpui-webview",

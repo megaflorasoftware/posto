@@ -6,6 +6,7 @@ use super::nodes::NodeHost;
 use super::spelling::Misspellings;
 use super::text_block::{Decorations, InlineContent, TextBlock, TextBoxes, TextMetrics};
 use super::view::RichText;
+use crate::theme::{ActiveColors as _, Token, RADIUS};
 use gpui_kit::assets::IconName;
 use gpui_kit::component::checkbox::Checkbox;
 use gpui_kit::component::{h_flex, v_flex, ActiveTheme as _, Icon, Sizable as _};
@@ -64,7 +65,7 @@ pub fn render_document(frame: &Frame, window: &mut Window, cx: &mut App) -> Div 
     let style = TextStyle {
         metrics: BODY,
         font: font(cx.theme().font_family.clone()),
-        color: cx.theme().foreground,
+        color: cx.color(Token::TextNormal),
     };
     let empty = matches!(&doc.content[..], [only] if only.kind == NodeKind::Paragraph && only.content.is_empty());
     let placeholder = empty.then_some("Start writing…");
@@ -129,7 +130,9 @@ impl Frame<'_> {
         match node.kind {
             NodeKind::Heading => {
                 let mut style = style.clone();
-                style.metrics = heading_metrics(node);
+                let (metrics, color) = heading_style(node);
+                style.metrics = metrics;
+                style.color = cx.color(color);
                 style.font.weight = FontWeight::BOLD;
                 self.text(node, start, &style, None, window, cx)
                     .into_any_element()
@@ -141,13 +144,14 @@ impl Frame<'_> {
                     line_height: px(20.),
                 };
                 style.font = font(cx.theme().mono_font_family.clone());
+                style.color = cx.color(Token::CodeNormal);
                 let text = self.text(node, start, &style, None, window, cx);
                 div()
                     .w_full()
                     .px_3()
                     .py_2()
-                    .rounded(cx.theme().radius)
-                    .bg(cx.theme().muted)
+                    .rounded(RADIUS)
+                    .bg(cx.color(Token::CodeBackground))
                     .child(text)
                     .into_any_element()
             }
@@ -155,7 +159,7 @@ impl Frame<'_> {
                 .w_full()
                 .pl_4()
                 .border_l(px(3.))
-                .border_color(cx.theme().border)
+                .border_color(cx.color(Token::BackgroundModifierBorder))
                 .child(self.blocks(node, start, style, BLOCK_GAP, None, window, cx))
                 .into_any_element(),
             NodeKind::BulletList | NodeKind::OrderedList => {
@@ -232,7 +236,7 @@ impl Frame<'_> {
                             .text_right()
                             .text_size(style.metrics.font_size)
                             .line_height(style.metrics.line_height)
-                            .text_color(cx.theme().muted_foreground)
+                            .text_color(cx.color(Token::TextMuted))
                             .child(marker),
                     )
                     .child(div().flex_1().min_w_0().child(self.blocks(
@@ -273,13 +277,12 @@ impl Frame<'_> {
         window: &mut Window,
         cx: &mut App,
     ) -> TextBlock {
-        let theme = cx.theme();
-        let (link, muted) = (theme.link, theme.muted_foreground);
+        let (link, muted) = (cx.color(Token::LinkColor), cx.color(Token::TextMuted));
         let end = start + node.content_size();
         let mut decorations = Decorations {
-            selection_color: theme.selection,
-            caret_color: theme.caret,
-            code_color: theme.muted,
+            selection_color: cx.color(Token::TextSelection),
+            caret_color: cx.color(Token::CaretColor),
+            code_color: cx.color(Token::CodeBackground),
             ..Decorations::default()
         };
         if self.selection.is_gap() || self.selection.is_node() {
@@ -296,16 +299,14 @@ impl Frame<'_> {
                 true,
             );
         }
+        let found = cx.color(Token::TextHighlightBg);
         for (index, range) in self.matches.iter().enumerate() {
-            let strength = if self.current_match == Some(index) {
-                0.55
-            } else {
-                0.22
+            let strength = match self.current_match == Some(index) {
+                true => 1.,
+                false => OTHER_MATCHES,
             };
             if let Some(range) = self.within(range, start, end, false) {
-                decorations
-                    .matches
-                    .push((range, theme.warning.opacity(strength)));
+                decorations.matches.push((range, found.opacity(strength)));
             }
         }
         let typing = |range: &&Range<usize>| {
@@ -316,8 +317,8 @@ impl Frame<'_> {
             .filter(|range| !typing(range))
             .map(|range| range.start - start..range.end - start)
             .collect();
-        decorations.misspelled_color = misspelled_color(theme.is_dark());
-        let mono = font(theme.mono_font_family.clone());
+        decorations.misspelled_color = cx.color(Token::TextError);
+        let mono = font(cx.theme().mono_font_family.clone());
         let run = |font: Font, color: Hsla, len: usize| TextRun {
             len,
             font,
@@ -445,12 +446,10 @@ impl Frame<'_> {
     }
 }
 
-/// The system's red, which macOS marks misspelled words in.
-fn misspelled_color(dark: bool) -> Hsla {
-    rgb(if dark { 0xff453a } else { 0xff3b30 }).into()
-}
+/// How strongly what was found is marked, beside the one the search is at.
+const OTHER_MATCHES: f32 = 0.4;
 
-fn heading_metrics(node: &Node) -> TextMetrics {
+fn heading_style(node: &Node) -> (TextMetrics, Token) {
     let level = node
         .attrs
         .get("level")
@@ -462,21 +461,30 @@ fn heading_metrics(node: &Node) -> TextMetrics {
         3 => (16.5, 24.),
         _ => (15., 22.),
     };
-    TextMetrics {
+    let color = match level {
+        1 => Token::H1Color,
+        2 => Token::H2Color,
+        3 => Token::H3Color,
+        4 => Token::H4Color,
+        5 => Token::H5Color,
+        _ => Token::H6Color,
+    };
+    let metrics = TextMetrics {
         font_size: px(font_size),
         line_height: px(line_height),
-    }
+    };
+    (metrics, color)
 }
 
 fn unknown_block(node: &Node, cx: &App) -> Div {
     h_flex()
         .gap_1()
         .px_2()
-        .rounded(cx.theme().radius)
+        .rounded(RADIUS)
         .border_1()
-        .border_color(cx.theme().border)
+        .border_color(cx.color(Token::BackgroundModifierBorder))
         .text_xs()
-        .text_color(cx.theme().muted_foreground)
+        .text_color(cx.color(Token::TextMuted))
         .child(Icon::new(IconName::SquareCode).xsmall())
         .child(format!("{:?}", node.kind))
 }

@@ -21,6 +21,8 @@ pub(super) enum Otherwise {
 pub(super) enum Role {
     /// Lies below other things, so nothing may show through it.
     Surface,
+    /// The same, and the page has to stand out from it.
+    Track,
     /// Can't be lost against the page.
     Text,
     /// Marks where a control is.
@@ -77,8 +79,8 @@ tokens! {
     BackgroundPrimaryAlt = "background-primary-alt", Surface, Faded(TextNormal, 0.04);
     /// Around the page: the window's header, sidebars and strips.
     BackgroundSecondary = "background-secondary", Surface, Faded(TextNormal, 0.03);
-    /// What stands out from the sidebars: the track of the pane switch.
-    BackgroundSecondaryAlt = "background-secondary-alt", Surface, Faded(TextNormal, 0.08);
+    /// The track of a switch between views, whose handle is as the page.
+    BackgroundSecondaryAlt = "background-secondary-alt", Track, Faded(TextNormal, 0.08);
     /// Menus, popovers and what's being dragged.
     ModalBackground = "modal-background", Surface, Same(BackgroundPrimary);
     /// Labels and buttons on top of a picture, whatever the picture is.
@@ -182,10 +184,13 @@ tokens! {
 /// Below this, text can't be made out. A theme may well mean its faint text to
 /// be faint, so only what's as good as invisible is replaced.
 const INVISIBLE: f32 = 1.35;
-/// The same for the line around a control.
+/// The same for the line around a control, and the track of a switch.
 const LOST_OUTLINE: f32 = 1.08;
 /// Below this, what's on a strong color is hard to read.
 const UNREADABLE: f32 = 2.5;
+/// The same for a name in a list, which is smaller than a button's icon. Themes
+/// may set its color and not what's below it.
+const UNREADABLE_NAME: f32 = 3.;
 
 /// All colors of a theme, in light or in dark.
 #[derive(Clone, Debug, PartialEq)]
@@ -195,7 +200,12 @@ impl ThemeColors {
     /// Completes what a theme sets, by the names of its variables.
     pub fn resolve(dark: bool, set: impl Fn(&str) -> Option<Color>) -> Self {
         let resolver = Resolver { dark, set };
-        Self(Token::ALL.iter().map(|token| resolver.get(*token)).collect())
+        Self(
+            Token::ALL
+                .iter()
+                .map(|token| resolver.get(*token))
+                .collect(),
+        )
     }
 
     pub fn get(&self, token: Token) -> Color {
@@ -231,7 +241,7 @@ impl<F: Fn(&str) -> Option<Color>> Resolver<F> {
         let set = (self.set)(token.key()).filter(|color| self.usable(token, *color));
         let color = set.unwrap_or_else(|| self.otherwise(token));
         match token.role() {
-            Role::Surface => self.on_page(token, color),
+            Role::Surface | Role::Track => self.on_page(token, color),
             Role::OnAccent => readable(color, self.get(Token::InteractiveAccent)),
             Role::OnActive => {
                 let page = self.get(Token::BackgroundPrimary);
@@ -267,12 +277,12 @@ impl<F: Fn(&str) -> Option<Color>> Resolver<F> {
             Role::Surface if token == Token::BackgroundPrimary => color.is_solid(),
             Role::Surface | Role::Tint => true,
             Role::Text => stands_out(INVISIBLE),
-            Role::Outline => stands_out(LOST_OUTLINE),
+            Role::Outline | Role::Track => stands_out(LOST_OUTLINE),
             Role::OnAccent => color.alpha > 0,
             Role::OnActive => {
                 let page = self.get(Token::BackgroundPrimary);
                 let below = self.get(Token::NavItemBackgroundActive).over(page);
-                color.over(below).contrast(below) >= UNREADABLE
+                color.over(below).contrast(below) >= UNREADABLE_NAME
             }
         }
     }
@@ -308,7 +318,7 @@ mod tests {
             let text = colors.get(Token::TextNormal);
             assert!(text.contrast(page) > 7.);
             for token in Token::ALL {
-                if token.role() == Role::Surface {
+                if matches!(token.role(), Role::Surface | Role::Track) {
                     assert!(colors.get(*token).is_solid(), "{token:?}");
                 }
             }
@@ -348,6 +358,7 @@ mod tests {
             ("text-normal", "#fefefe"),
             ("text-muted", "#00000000"),
             ("background-modifier-border-hover", "#00000000"),
+            ("background-secondary-alt", "#fefefe"),
             // Faint is fine.
             ("text-faint", "#bbbbbb"),
         ];
@@ -357,6 +368,8 @@ mod tests {
         assert_eq!(colors.get(Token::TextFaint).to_string(), "#bbbbbb");
         let outline = colors.get(Token::BackgroundModifierBorderHover);
         assert_eq!(outline.to_string(), "#22222233");
+        let track = colors.get(Token::BackgroundSecondaryAlt);
+        assert_eq!(track.to_string(), "#eeeeee");
     }
 
     #[test]

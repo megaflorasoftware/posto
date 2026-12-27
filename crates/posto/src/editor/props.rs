@@ -3,6 +3,7 @@
 
 use crate::form::{FieldForm, FormEvent, FormLayout, Hint, ImageRequest, MediaReference};
 use crate::site::SiteSession;
+use crate::theme::{ActiveColors as _, Token};
 use gpui_kit::component::input::{InputEvent, Textarea, TextareaState};
 use gpui_kit::component::{v_flex, ActiveTheme as _};
 use gpui_kit::{prelude::*, *};
@@ -137,7 +138,7 @@ impl Render for PropsForm {
 pub fn unparsed_props(source: &str, cx: &App) -> Div {
     div()
         .text_xs()
-        .text_color(cx.theme().muted_foreground)
+        .text_color(cx.color(Token::TextMuted))
         .font_family(cx.theme().mono_font_family.clone())
         .child(source.trim().to_string())
 }
@@ -326,7 +327,7 @@ impl Render for ChipForm {
                             div()
                                 .text_xs()
                                 .font_weight(FontWeight::MEDIUM)
-                                .text_color(cx.theme().muted_foreground)
+                                .text_color(cx.color(Token::TextMuted))
                                 .child(label.clone()),
                         )
                         .child(area(text, label))

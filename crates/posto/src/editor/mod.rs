@@ -15,6 +15,7 @@ use crate::preferences::{developer_mode, Preferences};
 use crate::rich_text::DropLocation;
 use crate::sidebar::SidebarView;
 use crate::site::{SiteEvent, SiteSession};
+use crate::theme::{ActiveColors as _, Token, RADIUS};
 use crate::ui::{icon_button, icon_toggle, pane_frame, pane_toolbar, quiet_button, Slide, ICON};
 use crate::workspace::Place;
 use body::{BodyEditor, BodyEvent};
@@ -1034,7 +1035,7 @@ impl EditorPane {
     fn render_unsaved(&self, cx: &mut Context<Self>) -> Option<impl IntoElement> {
         let file = self.file.as_ref()?;
         let notice = unsaved_notice(&file.fields.read(cx).form().unsaved())?;
-        let warning = cx.theme().warning;
+        let warning = cx.color(Token::TextWarning);
         let button = icon_button("unsaved-fields", IconName::TriangleAlert, notice)
             .text_color(warning)
             .on_click(cx.listener(|this, _, window, cx| {
@@ -1078,8 +1079,8 @@ impl EditorPane {
         let left_over = left_over.map(|text| {
             div()
                 .p_3()
-                .rounded(px(6.))
-                .bg(cx.theme().muted)
+                .rounded(RADIUS)
+                .bg(cx.color(Token::BackgroundPrimaryAlt))
                 .font_family(cx.theme().mono_font_family.clone())
                 .text_sm()
                 .child(text)
@@ -1148,10 +1149,12 @@ impl EditorPane {
                     div()
                         .w_full()
                         .map(|fields| match file.body {
-                            Some(_) => fields.border_b_1().border_color(cx.theme().border),
+                            Some(_) => fields
+                                .border_b_1()
+                                .border_color(cx.color(Token::BackgroundModifierBorder)),
                             None => fields.min_h_full(),
                         })
-                        .bg(cx.theme().muted)
+                        .bg(cx.color(Token::BackgroundPrimaryAlt))
                         .child(column().p_3().child(file.fields.clone()))
                 });
                 let body = file.body.as_ref().map(|body| match body {
@@ -1169,7 +1172,7 @@ impl EditorPane {
                             div()
                                 .text_xs()
                                 .font_weight(FontWeight::MEDIUM)
-                                .text_color(cx.theme().muted_foreground)
+                                .text_color(cx.color(Token::TextMuted))
                                 .child("Body"),
                         )
                         .child(
@@ -1220,7 +1223,7 @@ impl Render for EditorPane {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         if let Some(library) = self.library.clone() {
             let toolbar = self.render_library_toolbar(&library, cx).into_any_element();
-            let backdrop = cx.theme().sidebar;
+            let backdrop = cx.color(Token::BackgroundSecondary);
             return pane_frame(toolbar, library.into_any_element(), backdrop, true, cx);
         }
         let state = self.header(cx);
@@ -1280,7 +1283,7 @@ impl Render for EditorPane {
         pane_frame(
             toolbar,
             content.into_any_element(),
-            cx.theme().sidebar,
+            cx.color(Token::BackgroundSecondary),
             true,
             cx,
         )

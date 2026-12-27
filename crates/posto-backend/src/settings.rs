@@ -241,7 +241,12 @@ mod tests {
         assert_eq!(get_theme(&backend), choice);
         assert!(get_developer_mode(&backend));
         // Settings by a later version, which this one can't read.
-        set(&backend, "theme", serde_json::json!({"appearance": "sepia"})).unwrap();
+        set(
+            &backend,
+            "theme",
+            serde_json::json!({"appearance": "sepia"}),
+        )
+        .unwrap();
         assert_eq!(get_theme(&backend), ThemeChoice::default());
     }
 

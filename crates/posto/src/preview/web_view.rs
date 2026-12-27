@@ -51,22 +51,7 @@ impl WebPreview {
     /// handle them, and what's typed meanwhile would be lost.
     #[cfg(target_os = "windows")]
     pub async fn create(cx: &mut AsyncWindowContext) -> anyhow::Result<Entity<Self>> {
-        use wry::raw_window_handle::{HandleError, HasWindowHandle, RawWindowHandle, WindowHandle};
-
-        struct Parent(RawWindowHandle);
-
-        impl HasWindowHandle for Parent {
-            fn window_handle(&self) -> Result<WindowHandle<'_>, HandleError> {
-                // SAFETY: the handle is only looked up, which fails should the
-                // window have closed.
-                Ok(unsafe { WindowHandle::borrow_raw(self.0) })
-            }
-        }
-
-        let parent = cx.update(|window, _| {
-            HasWindowHandle::window_handle(window).map(|handle| Parent(handle.as_raw()))
-        })??;
-        let page = Self::builder().build_as_child(&parent)?;
+        let page = Self::builder().build_as_child(&Parent::of(cx)?)?;
         cx.update(|window, cx| {
             let view = gpui_webview::WebView::new(page, window, cx);
             let view = cx.new(|_| view);
@@ -153,6 +138,99 @@ impl WebPreview {
             };
             self.set_background(color.into(), cx);
         }
+    }
+}
+
+/// A window by its handle, to put a page in it outside of any update.
+#[cfg(target_os = "windows")]
+struct Parent(wry::raw_window_handle::RawWindowHandle);
+
+#[cfg(target_os = "windows")]
+impl Parent {
+    fn of(cx: &mut AsyncWindowContext) -> anyhow::Result<Self> {
+        use wry::raw_window_handle::HasWindowHandle;
+
+        let handle = cx.update(|window, _| {
+            HasWindowHandle::window_handle(window).map(|handle| Self(handle.as_raw()))
+        })??;
+        Ok(handle)
+    }
+}
+
+#[cfg(target_os = "windows")]
+impl wry::raw_window_handle::HasWindowHandle for Parent {
+    fn window_handle(
+        &self,
+    ) -> Result<wry::raw_window_handle::WindowHandle<'_>, wry::raw_window_handle::HandleError> {
+        // SAFETY: the handle is only looked up, which fails should the window
+        // have closed.
+        Ok(unsafe { wry::raw_window_handle::WindowHandle::borrow_raw(self.0) })
+    }
+}
+
+/// How long a page may take to answer. The largest themes take well under a
+/// second, but starting a browser on a slow computer can take a few.
+const ANSWER_TIME: std::time::Duration = std::time::Duration::from_secs(20);
+
+/// Runs a script in a page that's never shown, and returns the first message it
+/// posts. The page is gone after that.
+pub async fn ask_page(
+    html: &'static str,
+    script: &str,
+    cx: &mut AsyncWindowContext,
+) -> anyhow::Result<String> {
+    use futures::future::{select, Either};
+
+    enum Said {
+        Loaded,
+        Answer(String),
+    }
+
+    let (say, said) = async_channel::unbounded();
+    let answer = say.clone();
+    let builder = wry::WebViewBuilder::new()
+        .with_html(html)
+        .with_visible(false)
+        .with_incognito(true)
+        .with_on_page_load_handler(move |event, _| {
+            if matches!(event, wry::PageLoadEvent::Finished) {
+                say.try_send(Said::Loaded).ok();
+            }
+        })
+        .with_ipc_handler(move |request| {
+            answer.try_send(Said::Answer(request.into_body())).ok();
+        });
+    #[cfg(target_os = "macos")]
+    let page = cx.update(|window, _| builder.build_as_child(window))??;
+    #[cfg(target_os = "windows")]
+    let page = builder.build_as_child(&Parent::of(cx)?)?;
+    #[cfg(target_os = "linux")]
+    let page = cx.update(|window, cx| {
+        let page = gpui_webview::WebView::build(builder, window, cx);
+        x_errors::outlive_closed_windows();
+        page
+    })??;
+    let conversation = async {
+        let mut asked = false;
+        loop {
+            match said.recv().await? {
+                Said::Loaded if !asked => {
+                    asked = true;
+                    #[cfg(target_os = "linux")]
+                    page.raw().evaluate_script(script)?;
+                    #[cfg(not(target_os = "linux"))]
+                    page.evaluate_script(script)?;
+                }
+                Said::Loaded => {}
+                Said::Answer(answer) => return Ok(answer),
+            }
+        }
+    };
+    let timer = cx.background_executor().timer(ANSWER_TIME);
+    let first = select(Box::pin(conversation), timer).await;
+    match first {
+        Either::Left((answer, _)) => answer,
+        Either::Right(_) => anyhow::bail!("the page didn't answer"),
     }
 }
 

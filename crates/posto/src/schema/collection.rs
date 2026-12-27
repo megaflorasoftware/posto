@@ -3,14 +3,13 @@
 
 use super::{labeled, save_error, OnSaved};
 use crate::backend::run;
+use crate::theme::{ActiveColors as _, Token, RADIUS, RADIUS_SMALL};
 use gpui_kit::assets::IconName;
 use gpui_kit::component::button::{Button, ButtonVariants as _};
 use gpui_kit::component::input::{Input, InputEvent, InputState};
 use gpui_kit::component::searchable_list::{SearchableListItem, SearchableVec};
 use gpui_kit::component::select::{Select, SelectEvent, SelectState};
-use gpui_kit::component::{
-    h_flex, v_flex, ActiveTheme as _, Disableable as _, Icon, Sizable as _, WindowExt as _,
-};
+use gpui_kit::component::{h_flex, v_flex, Disableable as _, Icon, Sizable as _, WindowExt as _};
 use gpui_kit::{prelude::*, *};
 use posto_core::{Collection, FileEntry, SortDirection};
 use posto_engine::collection_settings::CollectionSettings;
@@ -270,7 +269,6 @@ impl CollectionSettingsDialog {
     }
 
     fn render_pinned(&self, settings: &CollectionSettings, cx: &mut Context<Self>) -> Div {
-        let theme = cx.theme();
         let tags = settings.pinned.iter().enumerate().map(|(index, name)| {
             let remove = format!("Remove {name}");
             h_flex()
@@ -278,8 +276,8 @@ impl CollectionSettingsDialog {
                 .pl_2()
                 .pr_0p5()
                 .h(px(22.))
-                .rounded(theme.radius)
-                .bg(theme.secondary)
+                .rounded(RADIUS)
+                .bg(cx.color(Token::InteractiveNormal))
                 .text_xs()
                 .child(name.clone())
                 .child(
@@ -289,9 +287,9 @@ impl CollectionSettingsDialog {
                         .aria_label(remove.clone())
                         .size(px(16.))
                         .justify_center()
-                        .rounded(px(3.))
-                        .text_color(theme.muted_foreground)
-                        .hover(|style| style.text_color(theme.foreground))
+                        .rounded(RADIUS_SMALL)
+                        .text_color(cx.color(Token::TextMuted))
+                        .hover(|style| style.text_color(cx.color(Token::TextNormal)))
                         .child(Icon::new(IconName::X).size(px(11.)))
                         .on_click(cx.listener({
                             let name = name.clone();
@@ -312,7 +310,7 @@ impl CollectionSettingsDialog {
                         div()
                             .p_2()
                             .text_sm()
-                            .text_color(cx.theme().muted_foreground)
+                            .text_color(cx.color(Token::TextMuted))
                             .child("No files to pin")
                     }),
             )

@@ -24,6 +24,7 @@ anyhow = "1"
 arboard = { version = "3", default-features = false }
 jiff = "1"
 async-channel = "2"
+futures = { version = "0.3", default-features = false, features = ["std"] }
 log = "0.4"
 env_logger = { version = "0.11", default-features = false, features = ["humantime"] }
 serde.workspace = true

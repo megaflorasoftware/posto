@@ -2,6 +2,7 @@
   "id": "rose-pine",
   "name": "Rosé Pine",
   "author": "Rosé Pine",
+  "source": "rose-pine/obsidian",
   "light": {
     "background-modifier-active-hover": "#8d5ef826",
     "background-modifier-border": "#dfdad9",

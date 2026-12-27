@@ -5,6 +5,7 @@ use super::node_ids::NodeId;
 use super::text_block::InlineContent;
 use super::view::{RichText, RichTextEvent};
 use crate::media::MediaDrag;
+use crate::theme::{ActiveColors as _, Token, RADIUS};
 use crate::ui::ImagePreview;
 use gpui_kit::assets::IconName;
 use gpui_kit::component::button::{Button, ButtonVariants as _};
@@ -74,16 +75,15 @@ pub struct DraggedNode {
 /// The label that follows the pointer.
 impl Render for DraggedNode {
     fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
-        let theme = cx.theme();
         h_flex()
             .gap_1p5()
             .px_2()
             .py_1()
-            .rounded(theme.radius)
+            .rounded(RADIUS)
             .border_1()
-            .border_color(theme.border)
-            .bg(theme.popover)
-            .text_color(theme.popover_foreground)
+            .border_color(cx.color(Token::BackgroundModifierBorder))
+            .bg(cx.color(Token::ModalBackground))
+            .text_color(cx.color(Token::TextNormal))
             .shadow_md()
             .text_sm()
             .child(Icon::new(IconName::Blocks).small())
@@ -152,7 +152,12 @@ impl Frame<'_> {
                 .selectable(("rule", position), position, cx)
                 .w_full()
                 .py_2()
-                .child(div().h(px(1.)).w_full().bg(cx.theme().border))
+                .child(
+                    div()
+                        .h(px(1.))
+                        .w_full()
+                        .bg(cx.color(Token::BackgroundModifierBorder)),
+                )
                 .into_any_element(),
             _ => return None,
         };
@@ -185,7 +190,7 @@ impl Frame<'_> {
     fn selectable(&self, id: impl Into<ElementId>, position: usize, cx: &App) -> Stateful<Div> {
         let selected = self.selection.is_node() && self.selection.from() == position;
         let editor = self.editor.clone();
-        let ring = cx.theme().ring;
+        let ring = cx.color(Token::BackgroundModifierBorderFocus);
         div()
             .id(id)
             .relative()
@@ -201,7 +206,7 @@ impl Frame<'_> {
                     div()
                         .absolute()
                         .inset(px(-2.))
-                        .rounded(px(6.))
+                        .rounded(RADIUS)
                         .border_2()
                         .border_color(ring),
                 )
@@ -224,13 +229,13 @@ impl Frame<'_> {
             .w_full()
             .px_3()
             .py_2()
-            .rounded(cx.theme().radius)
+            .rounded(RADIUS)
             .border_1()
             .border_dashed()
-            .border_color(cx.theme().border)
+            .border_color(cx.color(Token::BackgroundModifierBorder))
             .font_family(cx.theme().mono_font_family.clone())
             .text_xs()
-            .text_color(cx.theme().muted_foreground)
+            .text_color(cx.color(Token::TextMuted))
             .child(source)
             .into_any_element()
     }
@@ -239,11 +244,11 @@ impl Frame<'_> {
     /// tab.
     fn markdown_block(&self, node: &Node, position: usize, cx: &App) -> AnyElement {
         let source = attr(node, "source");
-        let border = cx.theme().border;
+        let border = cx.color(Token::BackgroundModifierBorder);
         let selectable = self
             .selectable(("table", position), position, cx)
             .w_full()
-            .rounded(cx.theme().radius)
+            .rounded(RADIUS)
             .border_1()
             .border_color(border)
             .text_sm();
@@ -253,7 +258,7 @@ impl Frame<'_> {
                 .py_2()
                 .font_family(cx.theme().mono_font_family.clone())
                 .text_xs()
-                .text_color(cx.theme().muted_foreground)
+                .text_color(cx.color(Token::TextMuted))
                 .child(source.to_string())
                 .into_any_element();
         };
@@ -279,7 +284,7 @@ impl Frame<'_> {
         };
         let header = row(&table.header)
             .font_weight(FontWeight::MEDIUM)
-            .bg(cx.theme().muted);
+            .bg(cx.color(Token::BackgroundPrimaryAlt));
         let rows = table
             .rows
             .iter()
@@ -318,12 +323,12 @@ impl Frame<'_> {
                     .gap_2()
                     .px_3()
                     .py_2()
-                    .rounded(cx.theme().radius)
+                    .rounded(RADIUS)
                     .border_1()
                     .border_dashed()
-                    .border_color(cx.theme().border)
+                    .border_color(cx.color(Token::BackgroundModifierBorder))
                     .text_sm()
-                    .text_color(cx.theme().muted_foreground)
+                    .text_color(cx.color(Token::TextMuted))
                     .child(Icon::new(icon).small())
                     .child(label.clone())
             }
@@ -350,7 +355,7 @@ impl Frame<'_> {
             Button::new(SharedString::from(format!("{id}-{}", target.id.0)))
                 .icon(icon)
                 .small()
-                .bg(cx.theme().popover)
+                .bg(cx.color(Token::ModalBackground))
                 .tooltip(label)
                 .accessibility_label(label)
                 .tab_stop(false)
@@ -441,7 +446,7 @@ impl Frame<'_> {
         let trigger = Button::new(("chip-button", target.id.0))
             .outline()
             .xsmall()
-            .rounded(px(999.))
+            .rounded_full()
             .icon(icon)
             .label(label)
             .tooltip(source)
@@ -495,8 +500,11 @@ impl Frame<'_> {
         let folded = self.folded.contains(&id);
         let toggle = target.editor.clone();
         let remove = target.clone();
-        let theme = cx.theme();
-        let (border, radius, muted) = (theme.border, theme.radius, theme.muted_foreground);
+        let (border, radius, muted) = (
+            cx.color(Token::BackgroundModifierBorder),
+            RADIUS,
+            cx.color(Token::TextMuted),
+        );
         let dragged = DraggedNode {
             source: target,
             label: name.clone().into(),
@@ -511,7 +519,7 @@ impl Frame<'_> {
             .rounded(radius)
             .on_drag(dragged, |dragged, _, _, cx| cx.new(|_| dragged.clone()))
             .when(has_form, |title| {
-                let hover = theme.muted;
+                let hover = cx.color(Token::BackgroundPrimaryAlt);
                 let label = if folded { "Show props" } else { "Hide props" };
                 title
                     .role(Role::Button)
@@ -566,7 +574,7 @@ impl Frame<'_> {
                     .border_dashed()
                     .border_color(border)
                     .rounded(radius)
-                    .bg(cx.theme().background)
+                    .bg(cx.color(Token::BackgroundPrimary))
                     .px_2p5()
                     .py_1p5()
                     .children(label.map(|label| {
@@ -585,9 +593,13 @@ impl Frame<'_> {
         v_flex()
             .w_full()
             .border_1()
-            .border_color(if selected { cx.theme().ring } else { border })
+            .border_color(if selected {
+                cx.color(Token::BackgroundModifierBorderFocus)
+            } else {
+                border
+            })
             .rounded(radius)
-            .bg(cx.theme().group_box)
+            .bg(cx.color(Token::BackgroundPrimaryAlt))
             .relative()
             .child(self.nodes.record(position, false))
             .when(self.dragged == Some(id), faded)
@@ -619,7 +631,7 @@ impl Frame<'_> {
         }
         let editor = self.editor.clone();
         let here = self.selection.is_gap() && self.selection.head == position;
-        let caret = cx.theme().caret;
+        let caret = cx.color(Token::CaretColor);
         gap.child(
             // Easier to hit than the gap alone.
             div()
@@ -659,10 +671,9 @@ fn faded<E: Styled>(element: E) -> E {
 
 /// Tells whether a component's form shows all of its props, and if not, why.
 fn fields_status(id: NodeId, unknown: Option<SharedString>, cx: &App) -> impl IntoElement {
-    let theme = cx.theme();
     let (icon, color) = match unknown {
-        None => (IconName::Check, theme.success),
-        Some(_) => (IconName::CircleSlash, theme.muted_foreground),
+        None => (IconName::Check, cx.color(Token::TextSuccess)),
+        Some(_) => (IconName::CircleSlash, cx.color(Token::TextMuted)),
     };
     let hint = unknown.unwrap_or(KNOWN_FIELDS.into());
     div()
@@ -693,13 +704,13 @@ fn pill(icon: IconName, label: String, cx: &App) -> Div {
         .py_0p5()
         .rounded_full()
         .border_1()
-        .border_color(cx.theme().border)
+        .border_color(cx.color(Token::BackgroundModifierBorder))
         .text_xs()
         .font_family(cx.theme().mono_font_family.clone())
         .child(
             Icon::new(icon)
                 .xsmall()
-                .text_color(cx.theme().muted_foreground),
+                .text_color(cx.color(Token::TextMuted)),
         )
         .child(label)
 }

@@ -13,15 +13,14 @@ use super::manage::{
 use super::{media_changed, problem, with_changes, MediaContext, MediaDrag};
 use crate::form::{FieldForm, FormEvent};
 use crate::site::{SiteEvent, SiteSession};
-use crate::ui::{icon_button, notify_error, Thumbnail};
+use crate::theme::{ActiveColors as _, Token, RADIUS, RADIUS_SMALL};
+use crate::ui::{icon_button, notify_error, row_muted, RowStates as _, Thumbnail};
 use gpui_kit::assets::IconName;
 use gpui_kit::component::alert::Alert;
 use gpui_kit::component::button::Button;
 use gpui_kit::component::input::{Escape, Input, InputEvent, InputState, SelectAll};
 use gpui_kit::component::notification::Notification;
-use gpui_kit::component::{
-    h_flex, v_flex, ActiveTheme as _, Disableable as _, Icon, Sizable as _, WindowExt as _,
-};
+use gpui_kit::component::{h_flex, v_flex, Disableable as _, Icon, Sizable as _, WindowExt as _};
 use gpui_kit::{prelude::*, *};
 use posto_backend::devserver::DevServerSession;
 use posto_core::project::routes::{readable_route, routes_equal};
@@ -1381,14 +1380,12 @@ impl LibraryPane {
         let Some(row) = self.columns.row(column, index) else {
             return div().into_any_element();
         };
-        let theme = cx.theme();
-        let muted = theme.muted_foreground;
-        let (hover, selected) = (theme.list_hover, theme.sidebar_accent);
+        let hover = cx.color(Token::BackgroundModifierHover);
         // Only one row stands out while files are dragged over them.
         let at = self.columns.is_selected(row.key()) && self.drop_into.is_none();
         let (drag, dragged) = (self.row_drag(row, cx), self.is_dragged(row, cx));
         let line = |name: &str| {
-            list_row(("media-row", index), name, cx)
+            list_row(("media-row", index), name)
                 .when(dragged, |line| line.opacity(0.4))
                 .when_some(drag, |line, drag| {
                     line.on_drag(drag, |drag, _, _, cx| {
@@ -1397,10 +1394,7 @@ impl LibraryPane {
                         cx.new(|_| drag)
                     })
                 })
-                .map(|line| match at {
-                    true => line.bg(selected),
-                    false => line.hover(move |line| line.bg(hover)),
-                })
+                .row_states(at, cx)
                 .on_click(cx.listener(move |this, event: &ClickEvent, window, cx| {
                     this.press(column, index, event.modifiers(), window, cx)
                 }))
@@ -1418,14 +1412,14 @@ impl LibraryPane {
                     .aria_selected(at)
                     .when(open && !at, |line| line.bg(hover))
                     .when(self.drops_into(directory), |line| {
-                        line.bg(cx.theme().primary.opacity(0.2))
+                        line.bg(cx.color(Token::BackgroundModifierActiveHover))
                     })
-                    .child(row_face(Icon::new(icon).with_size(px(15.)), cx))
+                    .child(row_face(Icon::new(icon).with_size(px(15.)), at, cx))
                     .child(row_label(name))
                     .child(
                         Icon::new(IconName::ChevronRight)
                             .with_size(px(12.))
-                            .text_color(muted),
+                            .text_color(row_muted(at, cx)),
                     )
                     .into_any_element()
             }
@@ -1446,13 +1440,13 @@ impl LibraryPane {
                     .aria_selected(at)
                     // Still what the details are of, with the keyboard at a folder.
                     .when(shown && !at, |row| row.bg(hover))
-                    .child(row_face(face, cx))
+                    .child(row_face(face, at, cx))
                     .child(row_label(&entry.name))
                     .when(entry.problems.is_some(), |row| {
                         row.child(
                             Icon::new(IconName::TriangleAlert)
                                 .with_size(px(13.))
-                                .text_color(cx.theme().warning),
+                                .text_color(cx.color(Token::TextWarning)),
                         )
                     })
                     .into_any_element()
@@ -1471,25 +1465,28 @@ impl LibraryPane {
             Some(name) if !name.is_empty() => name.to_string(),
             _ => self.label.to_string(),
         };
-        let theme = cx.theme();
-        let (hover, target) = (theme.list_hover, theme.primary.opacity(0.2));
+        let (hover, target) = (
+            cx.color(Token::BackgroundModifierHover),
+            cx.color(Token::BackgroundModifierActiveHover),
+        );
         div()
             .flex_none()
             .relative()
             .w_full()
             .p(LIST_PADDING)
             .border_b_1()
-            .border_color(theme.border)
+            .border_color(cx.color(Token::BackgroundModifierBorder))
             .child(measure.absolute().inset_0())
             .child(
-                list_row("media-up", &format!("Up to {name}"), cx)
-                    .text_color(theme.muted_foreground)
+                list_row("media-up", &format!("Up to {name}"))
+                    .text_color(cx.color(Token::TextMuted))
                     .map(|line| match self.drops_into(above) {
                         true => line.bg(target),
                         false => line.hover(move |line| line.bg(hover)),
                     })
                     .child(row_face(
                         Icon::new(IconName::FolderUp).with_size(px(15.)),
+                        false,
                         cx,
                     ))
                     .child(row_label(&name))
@@ -1508,7 +1505,7 @@ impl LibraryPane {
         let directory = column.directory.clone();
         let id = SharedString::from(format!("media-column:{directory}"));
         let into = self.drops_into(&directory);
-        let target = cx.theme().primary.opacity(0.08);
+        let target = cx.color(Token::BackgroundModifierActiveHover);
         let pane = cx.entity();
         let measure = canvas(
             move |bounds, _, cx| {
@@ -1536,7 +1533,7 @@ impl LibraryPane {
                             div()
                                 .p_3()
                                 .text_sm()
-                                .text_color(cx.theme().muted_foreground)
+                                .text_color(cx.color(Token::TextMuted))
                                 .child(message),
                         )
                     })
@@ -1566,7 +1563,7 @@ impl LibraryPane {
             .child(
                 div()
                     .text_sm()
-                    .text_color(cx.theme().muted_foreground)
+                    .text_color(cx.color(Token::TextMuted))
                     .child(format!("{count} items selected")),
             )
             .when(self.editable, |selection| {
@@ -1588,27 +1585,30 @@ impl LibraryPane {
 
     /// Below the columns: what to do in the folder that's open.
     fn render_footer(&self, stacked: bool, cx: &mut Context<Self>) -> impl IntoElement {
-        let theme = cx.theme();
-        let (hover, focused) = (theme.list_hover, theme.primary.opacity(0.12));
+        let (hover, focused) = (
+            cx.color(Token::BackgroundModifierHover),
+            cx.color(Token::BackgroundModifierActiveHover),
+        );
         h_flex()
             .flex_none()
             .w_full()
             .p(LIST_PADDING)
             .border_t_1()
             .when(!stacked, |footer| footer.border_r_1())
-            .border_color(theme.border)
+            .border_color(cx.color(Token::BackgroundModifierBorder))
             .child(
-                list_row("new-media-folder", "New folder", cx)
+                list_row("new-media-folder", "New folder")
                     .role(Role::Button)
                     .focusable()
                     .tab_index(0)
-                    .text_color(theme.muted_foreground)
+                    .text_color(cx.color(Token::TextMuted))
                     .hover(move |line| line.bg(hover))
                     .focus_visible(move |line| line.bg(focused))
                     // A press leaves the keyboard with the columns.
                     .on_mouse_down(MouseButton::Left, |_, window, _| window.prevent_default())
                     .child(row_face(
                         Icon::new(IconName::FolderPlus).with_size(px(15.)),
+                        false,
                         cx,
                     ))
                     .child(row_label("New folder"))
@@ -1623,7 +1623,6 @@ impl LibraryPane {
             "" => self.label.to_string(),
             folder => format!("{}/{folder}", self.label),
         };
-        let theme = cx.theme();
         Some(
             h_flex()
                 .absolute()
@@ -1639,8 +1638,8 @@ impl LibraryPane {
                         .px_3()
                         .py_1()
                         .rounded_full()
-                        .bg(theme.primary)
-                        .text_color(theme.primary_foreground)
+                        .bg(cx.color(Token::InteractiveAccent))
+                        .text_color(cx.color(Token::TextOnAccent))
                         .text_sm()
                         .child(format!("{} into {place}", into.verb)),
                 ),
@@ -1653,7 +1652,7 @@ impl LibraryPane {
         details: &Details,
         cx: &mut Context<Self>,
     ) -> impl IntoElement {
-        let muted = cx.theme().muted_foreground;
+        let muted = cx.color(Token::TextMuted);
         let published = matches!(
             &details.entry.item,
             MediaItem::Asset(asset) if asset.image_url.is_some()
@@ -1684,7 +1683,7 @@ impl LibraryPane {
             .px_1()
             .gap_2()
             .border_b_1()
-            .border_color(cx.theme().border)
+            .border_color(cx.color(Token::BackgroundModifierBorder))
             .child(name.flex_1().min_w_0())
             .when(self.editable, |toolbar| {
                 toolbar.child(
@@ -1698,9 +1697,11 @@ impl LibraryPane {
 
     /// The pages the image is on, to open in the preview.
     fn render_pages(&self, details: &Details, cx: &mut Context<Self>) -> impl IntoElement {
-        let theme = cx.theme();
-        let (plain, here) = (theme.foreground.opacity(0.07), theme.primary.opacity(0.14));
-        let (muted, link) = (theme.muted_foreground, theme.link);
+        let (plain, here) = (
+            cx.color(Token::BackgroundModifierHover),
+            cx.color(Token::BackgroundModifierActiveHover),
+        );
+        let (muted, link) = (cx.color(Token::TextMuted), cx.color(Token::TextAccent));
         let badges = details.pages.iter().enumerate().map(|(index, route)| {
             let page = self.page.as_ref();
             let shown = page.is_some_and(|page| routes_equal(page, route));
@@ -1743,7 +1744,7 @@ impl LibraryPane {
     }
 
     fn render_details(&self, details: &Details, cx: &mut Context<Self>) -> impl IntoElement {
-        let (muted, danger) = (cx.theme().muted_foreground, cx.theme().danger);
+        let (muted, danger) = (cx.color(Token::TextMuted), cx.color(Token::TextError));
         let url = match &details.entry.item {
             MediaItem::Asset(asset) => asset.image_url.clone(),
             MediaItem::File(_) => None,
@@ -1796,7 +1797,7 @@ impl LibraryPane {
                                 } else {
                                     260.
                                 }))
-                                .bg(cx.theme().background),
+                                .bg(cx.color(Token::BackgroundPrimary)),
                         )
                         .children(details.about.clone().map(|about| {
                             div().text_xs().text_center().text_color(muted).child(about)
@@ -1824,7 +1825,7 @@ impl Render for LibraryPane {
         self.chosen_drag = several
             .then(|| self.drag_of(self.columns.chosen_rows(), cx))
             .flatten();
-        let border = cx.theme().border;
+        let border = cx.color(Token::BackgroundModifierBorder);
         let details = self.details.as_ref();
         let details = match self.columns.selected().len() {
             0 | 1 => details.map(|details| self.render_details(details, cx).into_any_element()),
@@ -1903,7 +1904,7 @@ impl Render for LibraryPane {
             .flex_1()
             .min_w_0()
             .min_h_0()
-            .bg(cx.theme().muted)
+            .bg(cx.color(Token::BackgroundPrimaryAlt))
             .map(|side| match stacked {
                 true => side.w_full(),
                 false => side.h_full(),
@@ -1932,7 +1933,7 @@ fn rendered_page(
 }
 
 /// A row of a column, for its icon and name.
-fn list_row(id: impl Into<ElementId>, name: &str, cx: &App) -> Stateful<Div> {
+fn list_row(id: impl Into<ElementId>, name: &str) -> Stateful<Div> {
     h_flex()
         .id(id)
         .role(Role::TreeItem)
@@ -1941,12 +1942,12 @@ fn list_row(id: impl Into<ElementId>, name: &str, cx: &App) -> Stateful<Div> {
         .h(ROW_HEIGHT)
         .px_1p5()
         .gap_1p5()
-        .rounded(cx.theme().radius)
-        .text_size(px(13.))
+        .rounded(RADIUS)
+        .text_sm()
         .cursor_pointer()
 }
 
-fn row_face(face: impl IntoElement, cx: &App) -> impl IntoElement {
+fn row_face(face: impl IntoElement, on: bool, cx: &App) -> impl IntoElement {
     div()
         .flex_none()
         .size(px(20.))
@@ -1954,8 +1955,8 @@ fn row_face(face: impl IntoElement, cx: &App) -> impl IntoElement {
         .items_center()
         .justify_center()
         .overflow_hidden()
-        .rounded(px(3.))
-        .text_color(cx.theme().muted_foreground)
+        .rounded(RADIUS_SMALL)
+        .text_color(row_muted(on, cx))
         .child(face)
 }
 

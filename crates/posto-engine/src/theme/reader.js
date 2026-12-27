@@ -1,6 +1,6 @@
 // Says what a stylesheet's variables come down to, in light and in dark.
-// Runs in a page of its own, after the function's arguments are filled in.
-((base, css, keys) => {
+// Runs in a page of its own, where reader.rs calls it.
+globalThis.readTheme = (base, css, keys) => {
   const sheet = (text) => {
     const style = document.createElement("style");
     style.textContent = text;
@@ -38,4 +38,4 @@
     return colors;
   };
   window.ipc.postMessage(JSON.stringify({ light: read("light"), dark: read("dark") }));
-})
+};

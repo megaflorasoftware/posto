@@ -29,7 +29,9 @@ packages/, apps/ios, apps/mobile
   app calls them through `cx.background_spawn`.
 - **State belongs to a window.** Each window owns a `Workspace` entity with its
   own site, open file, dev server and preview. The only globals are settings,
-  the GitHub session and the update check.
+  the themes, the GitHub session and the update check.
+- **Colors and sizes come from the [design system](design-system.md)**, never from
+  a number in a view. A test checks that.
 - **Rust is the specification** for what a site is: detection, schemas,
   `.posto/`, which files belong to a collection, routes, entry IDs, components,
   template tags, new files, the sidebar and what a reference offers. The mobile

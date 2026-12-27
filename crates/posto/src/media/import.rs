@@ -7,6 +7,7 @@ use super::tabs::tabs;
 use super::{choose_files, media_changed, path_strings, problem, MediaContext};
 use crate::backend::run;
 use crate::form::{FieldForm, FormEvent};
+use crate::theme::{ActiveColors as _, Token, RADIUS};
 use crate::ui::notify_error;
 use gpui_kit::assets::IconName;
 use gpui_kit::component::alert::Alert;
@@ -15,8 +16,7 @@ use gpui_kit::component::input::{Input, InputEvent, InputState};
 use gpui_kit::component::notification::Notification;
 use gpui_kit::component::spinner::Spinner;
 use gpui_kit::component::{
-    h_flex, v_flex, ActiveTheme as _, Disableable as _, Icon, Selectable as _, Sizable as _,
-    WindowExt as _,
+    h_flex, v_flex, Disableable as _, Icon, Selectable as _, Sizable as _, WindowExt as _,
 };
 use gpui_kit::{prelude::*, *};
 use posto_backend::heif::prepare_image_source;
@@ -623,8 +623,10 @@ impl ImportDialog {
     }
 
     fn render_source(&self, cx: &mut Context<Self>) -> AnyElement {
-        let theme = cx.theme();
-        let highlight = theme.primary;
+        let (highlight, chosen) = (
+            cx.color(Token::InteractiveAccent),
+            cx.color(Token::BackgroundModifierActiveHover),
+        );
         if self.busy {
             return h_flex()
                 .h(px(220.))
@@ -637,12 +639,12 @@ impl ImportDialog {
             .h(px(220.))
             .justify_center()
             .gap_8()
-            .rounded(theme.radius)
+            .rounded(RADIUS)
             .border_2()
             .border_dashed()
-            .border_color(theme.border)
+            .border_color(cx.color(Token::BackgroundModifierBorder))
             .drag_over::<ExternalPaths>(move |area, _, _, _| {
-                area.border_color(highlight).bg(highlight.opacity(0.08))
+                area.border_color(highlight).bg(chosen)
             })
             .on_drop(cx.listener(|this, files: &ExternalPaths, window, cx| {
                 cx.stop_propagation();
@@ -662,7 +664,7 @@ impl ImportDialog {
                         div()
                             .pb_3()
                             .text_sm()
-                            .text_color(theme.muted_foreground)
+                            .text_color(cx.color(Token::TextMuted))
                             .child("or choose them from your device"),
                     )
                     .child(
@@ -758,8 +760,8 @@ impl ImportDialog {
                         div()
                             .px_2()
                             .rounded_full()
-                            .bg(black().opacity(0.6))
-                            .text_color(white())
+                            .bg(cx.color(Token::BackgroundModifierMessage))
+                            .text_color(cx.color_on(Token::BackgroundModifierMessage))
                             .text_xs()
                             .child(format!("{} / {count}", index + 1)),
                     )
@@ -771,7 +773,7 @@ impl ImportDialog {
                     )),
             )
         });
-        let muted = cx.theme().muted_foreground;
+        let muted = cx.color(Token::TextMuted);
         let note = match self.import.folder.as_str() {
             "" => "Importing at the library root".to_string(),
             folder => format!("Importing into {folder}"),

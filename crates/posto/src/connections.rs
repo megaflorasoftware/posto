@@ -6,8 +6,9 @@ use crate::backend::run;
 use crate::github::{self, Account, GitHub, SignInPanel};
 use crate::media::{CredentialInput, CredentialSubmitted};
 use crate::site::SiteSession;
+use crate::theme::{ActiveColors as _, Token, RADIUS_LARGE};
 use gpui_kit::component::button::{Button, ButtonVariants as _};
-use gpui_kit::component::{h_flex, v_flex, ActiveTheme as _, Sizable as _};
+use gpui_kit::component::{h_flex, v_flex, Sizable as _};
 use gpui_kit::{prelude::*, *};
 use posto_core::{CdnProvider, CdnSource};
 use posto_engine::media::media_browser::CredentialPurpose;
@@ -162,12 +163,15 @@ impl ConnectionsPanel {
             CdnProvider::Bunny => "Bunny Storage",
             CdnProvider::S3 => "S3",
         };
-        let theme = cx.theme();
-        let (muted, danger) = (theme.muted_foreground, theme.danger);
+        let faint = cx.color(Token::TextFaint);
+        let (muted, danger) = (cx.color(Token::TextMuted), cx.color(Token::TextError));
         let (color, status): (Hsla, SharedString) = match &saved {
-            Saved::Checking => (muted.opacity(0.4), "Checking…".into()),
-            Saved::Yes => (theme.success, "Connected on this device".into()),
-            Saved::No => (muted.opacity(0.6), "Not connected".into()),
+            Saved::Checking => (faint, "Checking…".into()),
+            Saved::Yes => (
+                cx.color(Token::TextSuccess),
+                "Connected on this device".into(),
+            ),
+            Saved::No => (faint, "Not connected".into()),
             Saved::Failed(error) => (danger, error.clone()),
         };
         let connected = saved == Saved::Yes;
@@ -249,7 +253,7 @@ impl Render for ConnectionsPanel {
             .into_iter()
             .map(|source| self.render_source(source, cx))
             .collect();
-        let muted = cx.theme().muted_foreground;
+        let muted = cx.color(Token::TextMuted);
         let no_storage = storage.is_empty().then(|| {
             div().text_sm().text_color(muted).child(
                 "This site doesn't use any image storage. Storage is set up in its \
@@ -296,7 +300,7 @@ fn section(title: &'static str, cx: &App) -> Div {
         div()
             .text_xs()
             .font_weight(FontWeight::MEDIUM)
-            .text_color(cx.theme().muted_foreground)
+            .text_color(cx.color(Token::TextMuted))
             .child(title),
     )
 }
@@ -306,8 +310,8 @@ fn card(cx: &App) -> Div {
         .w_full()
         .p_3()
         .gap_2p5()
-        .rounded(cx.theme().radius_lg)
+        .rounded(RADIUS_LARGE)
         .border_1()
-        .border_color(cx.theme().border)
-        .bg(cx.theme().background)
+        .border_color(cx.color(Token::BackgroundModifierBorder))
+        .bg(cx.color(Token::BackgroundPrimary))
 }

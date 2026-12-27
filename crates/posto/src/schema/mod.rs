@@ -10,8 +10,9 @@ pub use collection::CollectionSettingsDialog;
 pub use order::CollectionOrderDialog;
 pub use template::{FieldTarget, RowsDialog, TemplateDialog};
 
+use crate::theme::{ActiveColors as _, Token};
 use gpui_kit::component::alert::Alert;
-use gpui_kit::component::{v_flex, ActiveTheme as _};
+use gpui_kit::component::v_flex;
 use gpui_kit::{prelude::*, *};
 use std::rc::Rc;
 
@@ -26,14 +27,13 @@ fn labeled(
     control: impl IntoElement,
     cx: &App,
 ) -> Div {
-    let theme = cx.theme();
     v_flex()
         .gap_1()
         .child(div().text_sm().font_weight(FontWeight::MEDIUM).child(label))
         .children(description.map(|description| {
             div()
                 .text_xs()
-                .text_color(theme.muted_foreground)
+                .text_color(cx.color(Token::TextMuted))
                 .child(description)
         }))
         .child(control)

@@ -5,6 +5,7 @@
 //! server, so whatever the layout puts there is what they show. The page is
 //! fetched again after each save, which autosave makes shortly after typing.
 
+use crate::theme::{ActiveColors as _, Token};
 use crate::ui::preview_image;
 use gpui_kit::component::alert::Alert;
 use gpui_kit::component::button::{Button, ButtonVariants as _};
@@ -182,7 +183,7 @@ impl SeoPreview {
             div()
                 .pl_1p5()
                 .font_weight(FontWeight::NORMAL)
-                .text_color(cx.theme().warning)
+                .text_color(cx.color(Token::TextWarning))
                 .child(format!("(twitter:card is \"{card}\")"))
         });
         let image = |large: bool, radius: f32, window: &mut Window, cx: &mut App| {
@@ -203,7 +204,7 @@ impl SeoPreview {
             .gap_1()
             .rounded(px(8.))
             .border_1()
-            .border_color(cx.theme().border)
+            .border_color(cx.color(Token::BackgroundModifierBorder))
             .bg(white())
             .text_color(rgb(0x202124))
             .child(
@@ -371,7 +372,7 @@ fn section(
             h_flex()
                 .text_xs()
                 .font_weight(FontWeight::SEMIBOLD)
-                .text_color(cx.theme().muted_foreground)
+                .text_color(cx.color(Token::TextMuted))
                 .child(title.to_uppercase())
                 .children(note),
         )
@@ -478,7 +479,7 @@ impl Render for SeoPreview {
                                     .truncate()
                                     .font_family(cx.theme().mono_font_family.clone())
                                     .text_xs()
-                                    .text_color(cx.theme().muted_foreground)
+                                    .text_color(cx.color(Token::TextMuted))
                                     .child(route),
                             )
                             .child(

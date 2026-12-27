@@ -2,7 +2,7 @@ use super::browser::BrowserToolbar;
 use super::page_width::{device_buttons, fitted, resizable, PageWidth};
 use super::{DevServer, ServerStatus, SetupStep, StepId, StepStatus, WebPreview};
 use crate::seo::{SeoPreview, SeoSite};
-use crate::theme::GUTTER;
+use crate::theme::{ActiveColors as _, Token, GUTTER, RADIUS};
 use crate::ui::{icon_button, icon_toggle, pane_frame};
 use gpui_kit::assets::IconName;
 use gpui_kit::component::alert::Alert;
@@ -270,7 +270,7 @@ impl PreviewPane {
         if let Some(page) = &self.page {
             #[cfg(target_os = "macos")]
             {
-                let background = cx.theme().background;
+                let background = cx.color(Token::BackgroundPrimary);
                 page.update(cx, |page, cx| page.set_background(background, cx));
             }
             let url = self.server.read(cx).session().page_url(port, &route);
@@ -453,7 +453,7 @@ impl PreviewPane {
 
     /// The browser window around `page`, with some room around it.
     fn render_window(&mut self, page: AnyElement, cx: &mut Context<Self>) -> impl IntoElement {
-        let muted = cx.theme().muted_foreground;
+        let muted = cx.color(Token::TextMuted);
         let in_setup = matches!(self.server.read(cx).status(), ServerStatus::Setup { .. });
         let refresh = icon_button("restart-preview", IconName::RotateCw, "Restart Preview")
             .text_color(muted)
@@ -488,7 +488,7 @@ impl PreviewPane {
             devices: device_buttons(&self.page_width, cx).into_any_element(),
         };
         let page = fitted(&self.page_width, page, cx);
-        let backdrop = cx.theme().sidebar;
+        let backdrop = cx.color(Token::BackgroundSecondary);
         // A page that is always on top would cover rounded corners.
         let round = !WebPreview::ALWAYS_ON_TOP;
         let window = pane_frame(toolbar.render(cx), page, backdrop, round, cx);
@@ -527,7 +527,7 @@ impl PreviewPane {
         awaiting_install: bool,
         cx: &mut Context<Self>,
     ) -> Div {
-        let muted = cx.theme().muted_foreground;
+        let muted = cx.color(Token::TextMuted);
         let failed = steps.iter().any(|step| step.status == StepStatus::Error);
         let server_failed = steps
             .iter()
@@ -543,11 +543,11 @@ impl PreviewPane {
                             StepStatus::Active => Spinner::new().small().into_any_element(),
                             StepStatus::Done => Icon::new(IconName::Check)
                                 .small()
-                                .text_color(cx.theme().success)
+                                .text_color(cx.color(Token::TextSuccess))
                                 .into_any_element(),
                             StepStatus::Error => Icon::new(IconName::X)
                                 .small()
-                                .text_color(cx.theme().danger)
+                                .text_color(cx.color(Token::TextError))
                                 .into_any_element(),
                             StepStatus::Pending => div().into_any_element(),
                         };
@@ -562,7 +562,7 @@ impl PreviewPane {
                             .child(div().flex_none().child(step.label.clone()))
                             .children(step.detail.clone().map(|detail| {
                                 let color = if step.status == StepStatus::Error {
-                                    cx.theme().danger
+                                    cx.color(Token::TextError)
                                 } else {
                                     muted
                                 };
@@ -651,10 +651,10 @@ impl PreviewPane {
                     .max_h(px(320.))
                     .overflow_y_scroll()
                     .p_3()
-                    .rounded(cx.theme().radius)
+                    .rounded(RADIUS)
                     .border_1()
-                    .border_color(cx.theme().border)
-                    .bg(cx.theme().muted)
+                    .border_color(cx.color(Token::BackgroundModifierBorder))
+                    .bg(cx.color(Token::BackgroundPrimaryAlt))
                     .font_family(cx.theme().mono_font_family.clone())
                     .text_xs()
                     .child(text),
@@ -697,7 +697,7 @@ impl Render for PreviewPane {
             PreviewTab::Seo if self.port.is_some() => self.seo.clone().into_any_element(),
             PreviewTab::Seo => placeholder()
                 .text_sm()
-                .text_color(cx.theme().muted_foreground)
+                .text_color(cx.color(Token::TextMuted))
                 .child("Search/social previews need the dev server running.")
                 .into_any_element(),
         };

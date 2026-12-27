@@ -20,8 +20,8 @@ pub fn question(css: &str) -> String {
     let keys: Vec<_> = Token::ALL.iter().map(|token| token.key()).collect();
     let text = |value: &str| serde_json::Value::from(value).to_string();
     format!(
-        "{}({}, {}, {})",
-        include_str!("reader.js").trim_end(),
+        "{}readTheme({}, {}, {});",
+        include_str!("reader.js"),
         text(include_str!("reader.css")),
         text(css),
         serde_json::json!(keys),
@@ -66,7 +66,12 @@ pub fn read_answer(
 ) -> Result<ThemeFile, String> {
     let answer: Answer = serde_json::from_str(answer).map_err(|error| error.to_string())?;
     let solid = |set: ColorSet| -> ColorSet {
-        let short = |value: String| value.strip_suffix("ff").map(str::to_string).unwrap_or(value);
+        let short = |value: String| {
+            value
+                .strip_suffix("ff")
+                .map(str::to_string)
+                .unwrap_or(value)
+        };
         set.into_iter()
             .map(|(key, value)| (key, short(value)))
             .collect()
@@ -75,6 +80,7 @@ pub fn read_answer(
         id: id.to_string(),
         name: name.to_string(),
         author: author.to_string(),
+        source: None,
         light: sides.light.then(|| solid(answer.light)),
         dark: sides.dark.then(|| solid(answer.dark)),
     })
@@ -105,7 +111,8 @@ mod tests {
 
     #[test]
     fn makes_a_theme_of_the_answer() {
-        let answer = r##"{"light": {"text-normal": "#112233ff"}, "dark": {"text-normal": "#11223380"}}"##;
+        let answer =
+            r##"{"light": {"text-normal": "#112233ff"}, "dark": {"text-normal": "#11223380"}}"##;
         let both = Sides {
             light: true,
             dark: true,

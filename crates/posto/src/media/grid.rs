@@ -1,9 +1,10 @@
 //! Folders and files as cards, as many to a row as fit.
 
 use super::{path_strings, MediaDrag};
+use crate::theme::{ActiveColors as _, Token, RADIUS, RADIUS_SMALL};
 use crate::ui::Thumbnail;
 use gpui_kit::assets::IconName;
-use gpui_kit::component::{h_flex, v_flex, ActiveTheme as _, Icon, Sizable as _};
+use gpui_kit::component::{h_flex, v_flex, Icon, Sizable as _};
 use gpui_kit::{prelude::*, IntoElement, *};
 use posto_engine::media::media_browser::{show_card_actions, CardAction, CardModes};
 use posto_engine::media::media_browser::{
@@ -323,8 +324,12 @@ impl CardGrid {
     fn card(&self, index: usize, width: f32, actions: bool, cx: &mut App) -> Stateful<Div> {
         let card = &self.cards[index];
         let modes = self.modes;
-        let theme = cx.theme();
-        let (primary, border, muted) = (theme.primary, theme.border, theme.muted_foreground);
+        let (primary, border, muted) = (
+            cx.color(Token::InteractiveAccent),
+            cx.color(Token::BackgroundModifierBorder),
+            cx.color(Token::TextMuted),
+        );
+        let chosen = cx.color(Token::BackgroundModifierActiveHover);
         let group = SharedString::from(format!("{}-{index}", self.id));
         let interactive = card.enabled
             && match card.target {
@@ -350,14 +355,14 @@ impl CardGrid {
             .items_center()
             .justify_center()
             .overflow_hidden()
-            .rounded(theme.radius)
+            .rounded(RADIUS)
             .border_1()
             .border_color(if card.selected { primary } else { border })
             .when(takes && !card.selected, |preview| {
-                preview.border_dashed().border_color(primary.opacity(0.6))
+                preview.border_dashed().border_color(primary)
             })
             .when(card.faded, |preview| preview.opacity(0.45))
-            .bg(theme.muted)
+            .bg(cx.color(Token::BackgroundPrimaryAlt))
             .text_color(muted)
             .when(interactive, |preview| {
                 preview.group_hover(group.clone(), move |preview| preview.border_color(primary))
@@ -366,7 +371,7 @@ impl CardGrid {
             .children(self.selection_mark(index, &group, cx))
             .when(
                 actions && matches!(card.target, Target::Item(_)) && card.enabled,
-                |preview| preview.children(self.actions(index, &group)),
+                |preview| preview.children(self.actions(index, &group, cx)),
             );
         let click = {
             let on_event = self.on_event.clone();
@@ -422,7 +427,7 @@ impl CardGrid {
                     .h(px(DETAIL_HEIGHT))
                     .w_full()
                     .truncate()
-                    .text_size(px(11.))
+                    .text_xs()
                     .line_height(px(DETAIL_HEIGHT))
                     .text_color(muted)
                     .child(detail)
@@ -434,8 +439,8 @@ impl CardGrid {
                     .focusable()
                     .tab_index(0)
                     .cursor_pointer()
-                    .rounded(theme.radius)
-                    .focus_visible(|card| card.bg(primary.opacity(0.12)))
+                    .rounded(RADIUS)
+                    .focus_visible(|card| card.bg(chosen))
                     .on_click(click)
             })
             .when_some(card.drag.clone(), |element, drag| {
@@ -494,7 +499,6 @@ impl CardGrid {
                     1 | 2 => vec![previews.as_slice()],
                     _ => vec![&previews[..half], &previews[half..]],
                 };
-                let theme = cx.theme();
                 v_flex()
                     .size_full()
                     .gap(px(2.))
@@ -518,8 +522,8 @@ impl CardGrid {
                             .size(px(24.))
                             .rounded_full()
                             .border_1()
-                            .border_color(theme.border)
-                            .bg(theme.background.opacity(0.9))
+                            .border_color(cx.color(Token::BackgroundModifierBorder))
+                            .bg(cx.color(Token::BackgroundModifierMessage))
                             .child(Icon::new(IconName::Folder).small()),
                     )
                     .into_any_element()
@@ -540,7 +544,8 @@ impl CardGrid {
             Target::Item(item) => Ok(*item),
         };
         let on_event = self.on_event.clone();
-        let (selected, primary) = (card.selected, cx.theme().primary);
+        let (selected, primary) = (card.selected, cx.color(Token::InteractiveAccent));
+        let on_picture = cx.color_on(Token::BackgroundModifierMessage);
         let verb = if selected { "Deselect" } else { "Select" };
         Some(
             div()
@@ -556,13 +561,13 @@ impl CardGrid {
                 .justify_center()
                 .rounded_full()
                 .border_2()
-                .border_color(if selected { primary } else { white() })
+                .border_color(if selected { primary } else { on_picture })
                 .bg(if selected {
                     primary
                 } else {
-                    black().opacity(0.28)
+                    cx.color(Token::BackgroundModifierMessage).opacity(0.4)
                 })
-                .text_color(cx.theme().primary_foreground)
+                .text_color(cx.color(Token::TextOnAccent))
                 .when(!selected && !self.modes.selection_mode, |mark| {
                     mark.invisible()
                         .group_hover(group.clone(), |mark| mark.visible())
@@ -583,12 +588,12 @@ impl CardGrid {
         )
     }
 
-    fn actions(&self, index: usize, group: &SharedString) -> Vec<AnyElement> {
+    fn actions(&self, index: usize, group: &SharedString, cx: &App) -> Vec<AnyElement> {
         let card = &self.cards[index];
         let Target::Item(item) = card.target else {
             return Vec::new();
         };
-        let button = |name: &str, icon: IconName, color: Hsla, event: fn(usize) -> GridEvent| {
+        let button = |name: &str, icon: IconName, color: Token, event: fn(usize) -> GridEvent| {
             let on_event = self.on_event.clone();
             div()
                 .id(SharedString::from(format!("{group}-{name}")))
@@ -600,9 +605,9 @@ impl CardGrid {
                 .flex()
                 .items_center()
                 .justify_center()
-                .rounded(px(5.))
-                .bg(color)
-                .text_color(white())
+                .rounded(RADIUS_SMALL)
+                .bg(cx.color(color))
+                .text_color(cx.color_on(color))
                 .shadow_sm()
                 .invisible()
                 .group_hover(group.clone(), |button| button.visible())
@@ -616,12 +621,12 @@ impl CardGrid {
         };
         let mut buttons = Vec::new();
         if self.modes.can_edit {
-            let color = black().opacity(0.72);
+            let color = Token::BackgroundModifierMessage;
             let edit = button("Edit", IconName::Pencil, color, GridEvent::Edit);
             buttons.push(edit.top(px(5.)).into_any_element());
         }
         if self.modes.can_delete {
-            let red = hsla(0., 0.7, 0.5, 1.);
+            let red = Token::BackgroundModifierError;
             let delete = button("Delete", IconName::Trash, red, GridEvent::Delete);
             buttons.push(delete.bottom(px(5.)).into_any_element());
         }
@@ -629,7 +634,7 @@ impl CardGrid {
     }
 
     fn drop_target(&self, element: Stateful<Div>, path: &str, cx: &App) -> Stateful<Div> {
-        let highlight = cx.theme().primary.opacity(0.18);
+        let highlight = cx.color(Token::BackgroundModifierActiveHover);
         element
             .when_some(self.scope.clone(), |element, scope| {
                 let (on_event, path) = (self.on_event.clone(), path.to_string());

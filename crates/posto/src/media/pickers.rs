@@ -10,15 +10,14 @@ use super::{choose_files, problem, MediaContext};
 use crate::backend::run;
 use crate::form::{FieldForm, ImageRequest, ImageTarget};
 use crate::rich_text::NodeRef;
+use crate::theme::{ActiveColors as _, Token};
 use crate::ui::{notify_error, notify_warning};
 use gpui_kit::component::alert::Alert;
 use gpui_kit::component::button::{Button, ButtonVariants as _};
 use gpui_kit::component::dialog::DialogId;
 use gpui_kit::component::input::{Input, InputEvent, InputState};
 use gpui_kit::component::spinner::Spinner;
-use gpui_kit::component::{
-    h_flex, v_flex, ActiveTheme as _, Disableable as _, Sizable as _, WindowExt as _,
-};
+use gpui_kit::component::{h_flex, v_flex, Disableable as _, Sizable as _, WindowExt as _};
 use gpui_kit::{prelude::*, *};
 use posto_core::{CdnSource, MediaEntry, MediaLibrary, ValuePath};
 use posto_engine::media::image_library_assets::load_library;
@@ -203,7 +202,7 @@ impl Render for FieldImagePicker {
                         .py_8()
                         .text_sm()
                         .text_center()
-                        .text_color(cx.theme().muted_foreground)
+                        .text_color(cx.color(Token::TextMuted))
                         .child(empty)
                 }));
             }
@@ -359,7 +358,7 @@ impl Render for StorageBrowser {
             return div()
                 .py_4()
                 .text_sm()
-                .text_color(cx.theme().muted_foreground)
+                .text_color(cx.color(Token::TextMuted))
                 .child(message)
                 .into_any_element();
         }

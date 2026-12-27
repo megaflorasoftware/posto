@@ -14,6 +14,9 @@ pub struct ThemeFile {
     pub name: String,
     #[serde(default, skip_serializing_if = "String::is_empty")]
     pub author: String,
+    /// The repository of one that comes with Posto.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub source: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub light: Option<ColorSet>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -21,6 +24,14 @@ pub struct ThemeFile {
 }
 
 impl ThemeFile {
+    /// Whether it's what's in this repository.
+    pub fn is_from(&self, repo: &str) -> bool {
+        self.source
+            .as_ref()
+            .unwrap_or(&self.id)
+            .eq_ignore_ascii_case(repo)
+    }
+
     pub fn has(&self, dark: bool) -> bool {
         self.side(dark).is_some()
     }
@@ -68,6 +79,7 @@ mod tests {
     fn bundled_themes_have_both_sides_and_only_known_colors() {
         let themes = bundled();
         assert_eq!(themes[0].id, DEFAULT_THEME);
+        assert!(themes[1].is_from("Catppuccin/obsidian"));
         for theme in &themes {
             for dark in [false, true] {
                 let set = theme.side(dark).expect(&theme.id);
@@ -117,7 +129,7 @@ mod tests {
                 on(
                     Token::NavItemColorActive,
                     Token::NavItemBackgroundActive,
-                    2.5,
+                    3.,
                 );
             }
         }

@@ -2,6 +2,7 @@
   "id": "flexoki",
   "name": "Flexoki",
   "author": "Steph Ango",
+  "source": "kepano/flexoki-obsidian",
   "light": {
     "background-modifier-active-hover": "#22867926",
     "background-modifier-border": "#e6e4d9",

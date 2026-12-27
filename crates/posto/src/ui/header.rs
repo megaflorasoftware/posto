@@ -1,6 +1,6 @@
 use crate::app::OWN_TITLE_BAR;
-use crate::theme::HEADER_HEIGHT;
-use gpui_kit::component::{h_flex, ActiveTheme as _};
+use crate::theme::{ActiveColors as _, Token, HEADER_HEIGHT};
+use gpui_kit::component::h_flex;
 use gpui_kit::{prelude::*, *};
 
 /// A pane's header row. On a Mac the headers are together the window's title
@@ -14,7 +14,7 @@ pub fn header(id: impl Into<ElementId>, cx: &App) -> Stateful<Div> {
         .px_2()
         .gap_1p5()
         .border_b_1()
-        .border_color(cx.theme().border)
+        .border_color(cx.color(Token::BackgroundModifierBorder))
         .when(OWN_TITLE_BAR, |header| {
             header
                 .window_control_area(WindowControlArea::Drag)

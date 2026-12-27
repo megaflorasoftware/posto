@@ -1,6 +1,7 @@
 use crate::backend::backend;
+use crate::theme::{ActiveColors as _, Token};
 use gpui_kit::assets::IconName;
-use gpui_kit::component::{ActiveTheme as _, Icon};
+use gpui_kit::component::Icon;
 use gpui_kit::{prelude::*, IntoElement, *};
 use posto_backend::fs::image_thumbnail;
 use posto_core::media::sources::{closest_size, is_remote_media_url};
@@ -110,7 +111,7 @@ impl RenderOnce for Thumbnail {
         let preview = self
             .path
             .map(|path| preview_image(&path, self.resolution, window, cx));
-        let color = cx.theme().muted_foreground;
+        let color = cx.color(Token::TextMuted);
         let (missing, missing_text) = (self.missing.clone(), self.missing);
         let placeholder = move |gone: Option<SharedString>| {
             let face = match gone {

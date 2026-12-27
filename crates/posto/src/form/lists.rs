@@ -1,13 +1,13 @@
 //! Fields that repeat: rows to add, remove and drag into order.
 
 use super::fields::FieldForm;
+use crate::theme::{ActiveColors as _, Token, RADIUS, RADIUS_SMALL};
 use crate::ui::Thumbnail;
 use gpui_kit::assets::IconName;
 use gpui_kit::component::button::{Button, ButtonVariants as _};
 use gpui_kit::component::tooltip::Tooltip;
 use gpui_kit::component::{
-    h_flex, v_flex, ActiveTheme as _, Disableable as _, Icon, Sizable as _, Size as FieldSize,
-    StyleSized as _,
+    h_flex, v_flex, Disableable as _, Icon, Sizable as _, Size as FieldSize, StyleSized as _,
 };
 use gpui_kit::{prelude::*, *};
 use posto_engine::form::{FieldRow, ListControl, ListItem};
@@ -23,16 +23,15 @@ struct DraggedRow {
 
 impl Render for DraggedRow {
     fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
-        let theme = cx.theme();
         h_flex()
             .gap_2()
             .px_2()
             .py_1()
             .max_w(px(260.))
-            .rounded(theme.radius)
+            .rounded(RADIUS)
             .border_1()
-            .border_color(theme.primary)
-            .bg(theme.popover)
+            .border_color(cx.color(Token::InteractiveAccent))
+            .bg(cx.color(Token::ModalBackground))
             .shadow_md()
             .text_sm()
             .child(Icon::new(IconName::GripVertical).small())
@@ -95,8 +94,8 @@ impl FieldForm {
                             .size(px(32.))
                             .flex_none()
                             .overflow_hidden()
-                            .rounded(px(4.))
-                            .bg(cx.theme().muted)
+                            .rounded(RADIUS_SMALL)
+                            .bg(cx.color(Token::BackgroundPrimaryAlt))
                             .child(Thumbnail::new(item.thumbnail.clone(), 96)),
                     )
                 })
@@ -161,7 +160,8 @@ impl FieldForm {
             let (form, list) = (dragged.form, dragged.list.clone());
             move |row: &DraggedRow| row.form == form && row.list == list
         };
-        let accent = cx.theme().primary;
+        let accent = cx.color(Token::InteractiveAccent);
+        let chosen = cx.color(Token::BackgroundModifierActiveHover);
         // Level with the first field, however tall the rest is.
         let beside_field = |controls: Div| match summarized {
             true => controls,
@@ -175,14 +175,14 @@ impl FieldForm {
             .px_1p5()
             .py(if summarized { px(4.) } else { px(7.) })
             .border_1()
-            .border_color(cx.theme().border)
-            .rounded(cx.theme().radius)
+            .border_color(cx.color(Token::BackgroundModifierBorder))
+            .rounded(RADIUS)
             .can_drop({
                 let same_list = same_list.clone();
                 move |row, _, _| row.downcast_ref().is_some_and(&same_list)
             })
             .drag_over::<DraggedRow>(move |style, row, _, _| match same_list(row) {
-                true => style.border_color(accent).bg(accent.opacity(0.08)),
+                true => style.border_color(accent).bg(chosen),
                 false => style,
             })
             .on_drop(cx.listener({
@@ -201,7 +201,7 @@ impl FieldForm {
                     .flex()
                     .items_center()
                     .cursor_grab()
-                    .text_color(cx.theme().muted_foreground)
+                    .text_color(cx.color(Token::TextMuted))
                     .tooltip(|window, cx| Tooltip::new("Drag to reorder").build(window, cx))
                     .on_drag(dragged, |row, _, _, cx| cx.new(|_| row.clone()))
                     .child(Icon::new(IconName::GripVertical).small()),

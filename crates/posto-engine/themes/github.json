@@ -2,6 +2,7 @@
   "id": "github",
   "name": "GitHub",
   "author": "Vladimir Kidyaev",
+  "source": "krios2146/obsidian-theme-github",
   "light": {
     "background-modifier-active-hover": "#076bdd26",
     "background-modifier-border": "#d0d7de",

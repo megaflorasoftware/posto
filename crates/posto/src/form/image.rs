@@ -2,9 +2,10 @@
 
 use crate::media::MediaDrag;
 use crate::rich_text::DraggedNode;
+use crate::theme::{ActiveColors as _, Token, RADIUS};
 use crate::ui::Thumbnail;
 use gpui_kit::assets::IconName;
-use gpui_kit::component::{ActiveTheme as _, Icon};
+use gpui_kit::component::Icon;
 use gpui_kit::{prelude::*, *};
 use posto_engine::media::media_browser::{accepts_media_drop, MediaDropCategory};
 use std::rc::Rc;
@@ -15,7 +16,6 @@ pub fn image_button(
     empty: bool,
     cx: &App,
 ) -> Stateful<Div> {
-    let theme = cx.theme();
     div()
         .id(id.clone())
         .group(id.clone())
@@ -31,11 +31,11 @@ pub fn image_button(
         .size(px(128.))
         .flex_none()
         .overflow_hidden()
-        .rounded(theme.radius)
+        .rounded(RADIUS)
         .border_1()
-        .border_color(theme.border)
-        .bg(theme.muted)
-        .focus_visible(|image| image.border_color(theme.ring))
+        .border_color(cx.color(Token::BackgroundModifierBorder))
+        .bg(cx.color(Token::BackgroundPrimaryAlt))
+        .focus_visible(|image| image.border_color(cx.color(Token::BackgroundModifierBorderFocus)))
         .child(thumbnail)
         .child(
             div()
@@ -44,8 +44,8 @@ pub fn image_button(
                 .flex()
                 .items_center()
                 .justify_center()
-                .bg(black().opacity(0.45))
-                .text_color(white())
+                .bg(cx.color(Token::BackgroundModifierMessage))
+                .text_color(cx.color_on(Token::BackgroundModifierMessage))
                 .invisible()
                 .group_hover(id, |cover| cover.visible())
                 .child(Icon::new(IconName::Pencil)),
@@ -59,9 +59,11 @@ pub fn takes_image(
     on_drop: impl Fn(&MediaDrag, &mut Window, &mut App) + 'static,
     cx: &App,
 ) -> Stateful<Div> {
-    let primary = cx.theme().primary;
-    let highlight =
-        move |button: StyleRefinement| button.border_color(primary).bg(primary.opacity(0.18));
+    let (primary, chosen) = (
+        cx.color(Token::InteractiveAccent),
+        cx.color(Token::BackgroundModifierActiveHover),
+    );
+    let highlight = move |button: StyleRefinement| button.border_color(primary).bg(chosen);
     let on_drop = Rc::new(on_drop);
     button
         .can_drop(move |dragged, _, _| {

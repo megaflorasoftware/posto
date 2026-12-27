@@ -6,6 +6,7 @@ use super::number::number_field;
 use crate::media::MediaDrag;
 use crate::site::{SiteEvent, SiteSession};
 use crate::spelling;
+use crate::theme::{ActiveColors as _, Token, RADIUS};
 use crate::ui::Thumbnail;
 use gpui_kit::assets::IconName;
 use gpui_kit::component::button::{Button, ButtonVariants as _};
@@ -281,7 +282,6 @@ impl FieldForm {
         let open = row.label.is_some().then(|| self.open_media(row, &id, cx));
         let wide = matches!(row.control, Control::List(_) | Control::Object { .. });
         let shown = self.showing.take_if(|(key, _)| *key == row.key);
-        let theme = cx.theme();
         v_flex()
             .gap_1()
             .when_some(shown, |shell, (_, scroll)| {
@@ -300,10 +300,15 @@ impl FieldForm {
                             .flex_1()
                             .text_xs()
                             .font_weight(FontWeight::MEDIUM)
-                            .text_color(theme.muted_foreground)
+                            .text_color(cx.color(Token::TextMuted))
                             .child(label)
                             .when(row.required, |label| {
-                                label.child(div().pl_0p5().text_color(theme.danger).child("*"))
+                                label.child(
+                                    div()
+                                        .pl_0p5()
+                                        .text_color(cx.color(Token::TextError))
+                                        .child("*"),
+                                )
                             }),
                     )
                     .children(open.flatten())
@@ -317,7 +322,7 @@ impl FieldForm {
                     .map(|text| {
                         div()
                             .text_xs()
-                            .text_color(theme.muted_foreground)
+                            .text_color(cx.color(Token::TextMuted))
                             .child(text.clone())
                     }),
             )
@@ -326,13 +331,17 @@ impl FieldForm {
                     true => format!("Not saved: {error}"),
                     false => error,
                 };
-                div().text_xs().text_color(theme.danger).child(error)
+                div()
+                    .text_xs()
+                    .text_color(cx.color(Token::TextError))
+                    .child(error)
             }))
-            .children(
-                row.hint
-                    .clone()
-                    .map(|hint| div().text_xs().text_color(theme.warning).child(hint)),
-            )
+            .children(row.hint.clone().map(|hint| {
+                div()
+                    .text_xs()
+                    .text_color(cx.color(Token::TextWarning))
+                    .child(hint)
+            }))
             .into_any_element()
     }
 
@@ -478,7 +487,7 @@ impl FieldForm {
                         input.prefix(
                             div()
                                 .text_xs()
-                                .text_color(cx.theme().muted_foreground)
+                                .text_color(cx.color(Token::TextMuted))
                                 .font_family(cx.theme().mono_font_family.clone())
                                 .child("{}"),
                         )
@@ -580,21 +589,20 @@ impl FieldForm {
                         group
                             .p_2p5()
                             .border_1()
-                            .border_color(cx.theme().border)
-                            .rounded(cx.theme().radius)
+                            .border_color(cx.color(Token::BackgroundModifierBorder))
+                            .rounded(RADIUS)
                     })
                     .children(children)
                     .into_any_element()
             }
             Control::List(list) => self.list(row, id, list, window, cx),
             Control::Unsupported { value } => {
-                let theme = cx.theme();
                 let lines = value.lines().map(|line| div().child(line.to_string()));
                 v_flex()
                     .w_full()
                     .gap_1()
                     .text_xs()
-                    .text_color(theme.muted_foreground)
+                    .text_color(cx.color(Token::TextMuted))
                     .when(!value.is_empty(), |shown| {
                         shown.child(
                             v_flex()
@@ -602,9 +610,9 @@ impl FieldForm {
                                 .p_2()
                                 .max_h(px(160.))
                                 .overflow_y_scroll()
-                                .bg(theme.muted)
-                                .rounded(theme.radius)
-                                .font_family(theme.mono_font_family.clone())
+                                .bg(cx.color(Token::BackgroundPrimaryAlt))
+                                .rounded(RADIUS)
+                                .font_family(cx.theme().mono_font_family.clone())
                                 .children(lines),
                         )
                     })
@@ -642,7 +650,7 @@ impl FieldForm {
                 div()
                     .p_2()
                     .text_sm()
-                    .text_color(cx.theme().muted_foreground)
+                    .text_color(cx.color(Token::TextMuted))
                     .child("No matches")
             })
             .into_any_element()
@@ -699,7 +707,6 @@ impl FieldForm {
                 input.focus(window, cx);
             }))
         });
-        let theme = cx.theme();
         // Over the page: it would move otherwise, also under a click on it,
         // which ends the suggestions.
         let menu = shown.then(|| {
@@ -713,10 +720,10 @@ impl FieldForm {
                 .flex_wrap()
                 .gap_1()
                 .occlude()
-                .bg(theme.popover)
+                .bg(cx.color(Token::ModalBackground))
                 .border_1()
-                .border_color(theme.border)
-                .rounded(theme.radius)
+                .border_color(cx.color(Token::BackgroundModifierBorder))
+                .rounded(RADIUS)
                 .shadow_md()
                 .children(choices);
             deferred(menu)

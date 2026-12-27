@@ -2,6 +2,7 @@
 
 use super::controller::SiteGit;
 use super::dialog::PublishDialog;
+use crate::theme::{ActiveColors as _, Token};
 use gpui_kit::component::button::{Button, ButtonVariants as _};
 use gpui_kit::component::dialog::DialogFooter;
 use gpui_kit::component::{v_flex, ActiveTheme as _, WindowExt as _};
@@ -57,7 +58,7 @@ impl SiteGit {
         };
         let git = cx.entity();
         window.open_dialog(cx, move |modal, _, cx| {
-            let muted = cx.theme().muted_foreground;
+            let muted = cx.color(Token::TextMuted);
             let (cancel, discard) = (git.clone(), git.clone());
             let on_close = git.clone();
             modal
@@ -95,8 +96,8 @@ impl SiteGit {
                             // Filled red, as the old app's; the kit's danger button is a tint.
                             Button::new("conflict-discard")
                                 .danger()
-                                .bg(cx.theme().danger)
-                                .text_color(cx.theme().danger_foreground)
+                                .bg(cx.color(Token::BackgroundModifierError))
+                                .text_color(cx.color_on(Token::BackgroundModifierError))
                                 .label(conflict_dialog::DISCARD)
                                 .on_click(move |_, window, cx| {
                                     discard.update(cx, |git, cx| git.force_switch(window, cx));

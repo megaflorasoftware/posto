@@ -23,6 +23,7 @@ mod sidebar;
 mod site;
 mod spelling;
 mod theme;
+mod themes;
 mod ui;
 mod updater;
 mod web_images;

@@ -2,6 +2,7 @@
 //! inside it (`CdnCredentialForm.tsx`).
 
 use super::controller::SiteGit;
+use crate::theme::{ActiveColors as _, Token};
 use crate::ui::icon_button;
 use gpui_kit::assets::IconName;
 use gpui_kit::component::alert::Alert;
@@ -10,9 +11,7 @@ use gpui_kit::component::input::{Input, InputEvent, InputState};
 use gpui_kit::component::progress::Progress;
 use gpui_kit::component::spinner::Spinner;
 use gpui_kit::component::tag::Tag;
-use gpui_kit::component::{
-    h_flex, v_flex, ActiveTheme as _, ColorName, Disableable as _, Icon, Sizable as _,
-};
+use gpui_kit::component::{h_flex, v_flex, ActiveTheme as _, Disableable as _, Icon, Sizable as _};
 use gpui_kit::{prelude::*, IntoElement, *};
 use posto_backend::git::ChangedFile;
 use posto_engine::media::media_browser::{
@@ -132,7 +131,7 @@ impl PublishDialog {
                 .id(("change", index))
                 .gap_2()
                 .py_0p5()
-                .child(badge(&label, color))
+                .child(badge(&label, color, cx))
                 .child(
                     div()
                         .id(("change-path", index))
@@ -166,7 +165,7 @@ impl PublishDialog {
         publishing: bool,
         cx: &mut Context<Self>,
     ) -> AnyElement {
-        let muted = cx.theme().muted_foreground;
+        let muted = cx.color(Token::TextMuted);
         match body {
             PublishBody::Error(message) => {
                 Alert::error("changes-error", message).into_any_element()
@@ -212,7 +211,7 @@ impl PublishDialog {
         publishing: bool,
         cx: &mut Context<Self>,
     ) -> impl IntoElement {
-        let muted = cx.theme().muted_foreground;
+        let muted = cx.color(Token::TextMuted);
         let mono = cx.theme().mono_font_family.clone();
         let open = self.left_out_open;
         let paths = note.paths.into_iter().map(move |path| {
@@ -330,7 +329,7 @@ impl Render for PublishDialog {
             &self.message.read(cx).value(),
             scope.as_deref(),
         );
-        let muted = cx.theme().muted_foreground;
+        let muted = cx.color(Token::TextMuted);
         let has_media = state.media_notes != MediaNotes::default();
         let bottom = match credential {
             Some(request) => {
@@ -428,19 +427,23 @@ fn note(icon: Icon, text: impl Into<SharedString>) -> Div {
         .child(div().flex_1().min_w_0().text_sm().child(text.into()))
 }
 
-/// A change's status, colored as Mantine's light badges were.
-fn badge(label: &str, color: &str) -> Tag {
-    let color = match color {
-        "green" => ColorName::Green,
-        "yellow" => ColorName::Yellow,
-        "red" => ColorName::Red,
-        "blue" => ColorName::Blue,
-        _ => ColorName::Gray,
-    };
-    Tag::color(color)
-        .small()
-        .flex_none()
-        .child(label.to_string())
+/// A change's status.
+fn badge(label: &str, color: &str, cx: &App) -> Tag {
+    let color = cx.color(match color {
+        "green" => Token::TextSuccess,
+        "yellow" => Token::TextWarning,
+        "red" => Token::TextError,
+        "blue" => Token::TextAccent,
+        _ => Token::TextMuted,
+    });
+    Tag::custom(
+        cx.color(Token::BackgroundPrimaryAlt),
+        color,
+        transparent_black(),
+    )
+    .small()
+    .flex_none()
+    .child(label.to_string())
 }
 
 /// Asks for the storage password that lets this device upload to a CDN
