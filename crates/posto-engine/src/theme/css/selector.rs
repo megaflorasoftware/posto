@@ -1,38 +1,33 @@
-//! Tells whether a rule is for the page's root or its body, which is where
-//! themes set their variables. Nothing else is in the page.
+//! Tells which elements of a page a rule is for.
 
+use super::dom::Dom;
 use super::lexer::{end_of, inside, parts, trim, Piece};
-/// The elements there are. Nothing is set on the head, but the body comes after it.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub enum Element {
-    Root,
-    Head,
-    Body,
-}
+use std::cell::Cell;
+use std::rc::Rc;
 
 /// How much a selector counts for beside others: IDs, then classes, then types.
 pub type Weight = (u32, u32, u32);
 
-/// What the selectors of a rule come to. It's worked out once, as rules inside
-/// of this one may ask for it many times over.
-#[derive(Clone, Copy, Debug, Default)]
+/// What the selectors of a rule come to on a page. It's worked out once, as rules
+/// inside of this one may ask for it many times over.
+#[derive(Clone, Debug, Default)]
 pub struct Selectors {
-    root: Option<Weight>,
-    head: Option<Weight>,
-    body: Option<Weight>,
+    /// The elements it's for, in their order, with what it weighs for each.
+    matched: Rc<[(usize, Weight)]>,
     /// Of any of them, whether or not it matches.
     heaviest: Weight,
 }
 
-/// Parts with what's between them, the last one first.
+/// Parts with how each relates to the one before it, the last one first.
 type Selector = Vec<(Vec<Test>, Combinator)>;
 
-/// How a part relates to the one before it.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum Combinator {
     Inside,
     DirectlyInside,
-    /// After another element. For the body, that's the head.
+    /// Right after another element.
+    Next,
+    /// Somewhere after another element.
     After,
 }
 
@@ -41,44 +36,45 @@ enum Test {
     Any,
     Type(String),
     Class(String),
-    /// An ID, which neither element has.
-    Id,
-    /// About the class as a whole, which is the only attribute there is: a sign
-    /// before the `=`, what comes after, and whether case matters. `None` if there
-    /// only has to be one.
-    Classes(Option<(char, String, bool)>),
-    /// Another attribute.
-    Attribute,
+    Id(String),
+    /// A sign before the `=`, what comes after, and whether case matters. `None` if
+    /// there only has to be one.
+    Attribute(String, Option<(char, String, bool)>),
     Root,
     /// `&`, the rule around this one.
     Around,
     Is(Vec<Selector>),
     Where(Vec<Selector>),
     Not(Vec<Selector>),
-    /// A state or place that these elements aren't in, with what it weighs.
-    Never(Weight),
-    /// One that all of them are in, or only the root, or only the body.
+    /// What's to be in it, or after it.
+    Has(Vec<(Combinator, Selector)>),
+    /// Its place is some multiple of the first number, and the second.
+    Nth {
+        every: i64,
+        from: i64,
+        last: bool,
+        of_type: bool,
+    },
+    Empty,
+    Checked,
+    Link,
+    /// A state that no element of a page that's just there is in.
+    Never,
     Always,
-    OnlyRoot,
-    OnlyBody,
-    /// The same for a part of an element, such as `::before`.
+    /// A part of an element, such as `::before`.
     Part,
 }
 
 /// Those that aren't true of any element of a page that's just there.
 const NEVER: &[&str] = &[
     "active",
-    "any-link",
     "autofill",
-    "checked",
     "corner-present",
     "current",
     "decrement",
     "default",
     "disabled",
     "double-button",
-    "empty",
-    "enabled",
     "end",
     "focus",
     "focus-visible",
@@ -92,7 +88,6 @@ const NEVER: &[&str] = &[
     "increment",
     "indeterminate",
     "invalid",
-    "link",
     "modal",
     "no-button",
     "open",
@@ -114,26 +109,15 @@ const NEVER: &[&str] = &[
     "valid",
     "vertical",
     "visited",
-    "-webkit-any-link",
     "-webkit-autofill",
     "window-inactive",
 ];
-const ALWAYS: &[&str] = &[
-    "defined",
-    "first-of-type",
-    "last-of-type",
-    "only-of-type",
-    "read-only",
-];
+const ALWAYS: &[&str] = &["defined", "enabled", "read-only"];
 const NEVER_OF: &[&str] = &[
     "active-view-transition-type",
     "host",
     "host-context",
     "lang",
-    "nth-child",
-    "nth-last-child",
-    "nth-last-of-type",
-    "nth-of-type",
     "state",
 ];
 /// Parts of an element that are written like a state.
@@ -167,118 +151,175 @@ const PARTS: &[&str] = &[
     "view-transition-new",
     "view-transition-old",
 ];
+/// Selectors in selectors in selectors.
+const DEEPEST: usize = 24;
+
+/// A page to match selectors on, and how many more tests that may take. Real
+/// themes take a few million.
+pub struct Matcher<'a> {
+    pub dom: &'a Dom,
+    pub tests_left: Cell<usize>,
+}
 
 impl Selectors {
     /// `None` if any of it isn't CSS, which makes the whole rule void.
-    pub fn read(pieces: &[Piece], around: Option<&Selectors>, classes: &[&str]) -> Option<Self> {
+    pub fn read(pieces: &[Piece], around: Option<&Selectors>, matcher: &Matcher) -> Option<Self> {
         let any: Vec<Selector> = parts(pieces, ',')
             .into_iter()
             .map(|part| read_selector(part, around.is_some(), 0))
             .collect::<Option<_>>()?;
-        let page = Page { classes, around };
+        let page = Page {
+            dom: matcher.dom,
+            tests_left: &matcher.tests_left,
+            around,
+        };
         let weights: Vec<_> = any.iter().map(|selector| page.weight(selector)).collect();
-        let of = |element: Element| {
+        let mut matched = Vec::new();
+        for node in 0..page.dom.nodes.len() {
             let mut found = None;
             for (selector, weight) in any.iter().zip(&weights) {
-                if found < Some(*weight) && page.matches(selector, element) {
+                if found < Some(*weight) && page.matches(selector, node) {
                     found = Some(*weight);
                 }
             }
-            found
-        };
+            matched.extend(found.map(|weight| (node, weight)));
+        }
         Some(Self {
-            root: of(Element::Root),
-            head: of(Element::Head),
-            body: of(Element::Body),
+            matched: matched.into(),
             heaviest: weights.iter().copied().max().unwrap_or_default(),
         })
     }
 
-    /// What the rule weighs for an element, if it's for that one.
-    pub fn matches(&self, element: Element) -> Option<Weight> {
-        match element {
-            Element::Root => self.root,
-            Element::Head => self.head,
-            Element::Body => self.body,
-        }
+    pub fn matched(&self) -> &[(usize, Weight)] {
+        &self.matched
+    }
+
+    fn is_for(&self, node: usize) -> bool {
+        self.matched
+            .binary_search_by_key(&node, |(node, _)| *node)
+            .is_ok()
     }
 }
 
 struct Page<'a> {
-    classes: &'a [&'a str],
+    dom: &'a Dom,
+    tests_left: &'a Cell<usize>,
     around: Option<&'a Selectors>,
 }
 
 impl Page<'_> {
-    fn matches(&self, selector: &[(Vec<Test>, Combinator)], element: Element) -> bool {
+    fn matches(&self, selector: &[(Vec<Test>, Combinator)], node: usize) -> bool {
         let Some(((tests, before), rest)) = selector.split_first() else {
             return true;
         };
-        if !tests.iter().all(|test| self.passes(test, element)) {
+        if !tests.iter().all(|test| self.passes(test, node)) {
             return false;
         }
         if rest.is_empty() {
             return true;
         }
-        match (before, element) {
-            (Combinator::Inside | Combinator::DirectlyInside, Element::Head | Element::Body) => {
-                self.matches(rest, Element::Root)
+        let here = &self.dom.nodes[node];
+        let earlier = || self.dom.beside(node)[..here.place].iter().rev();
+        match before {
+            Combinator::DirectlyInside => {
+                here.parent.is_some_and(|parent| self.matches(rest, parent))
             }
-            (Combinator::After, Element::Body) => self.matches(rest, Element::Head),
-            _ => false,
+            Combinator::Inside => {
+                let mut around = here.parent;
+                while let Some(parent) = around {
+                    if self.matches(rest, parent) {
+                        return true;
+                    }
+                    around = self.dom.nodes[parent].parent;
+                }
+                false
+            }
+            Combinator::Next => earlier()
+                .next()
+                .is_some_and(|node| self.matches(rest, *node)),
+            Combinator::After => earlier().any(|node| self.matches(rest, *node)),
         }
     }
 
-    fn passes(&self, test: &Test, element: Element) -> bool {
+    fn passes(&self, test: &Test, node: usize) -> bool {
+        let Some(left) = self.tests_left.get().checked_sub(1) else {
+            return false;
+        };
+        self.tests_left.set(left);
         let any = |selectors: &[Selector]| {
             let mut selectors = selectors.iter();
-            selectors.any(|selector| self.matches(selector, element))
+            selectors.any(|selector| self.matches(selector, node))
+        };
+        let here = &self.dom.nodes[node];
+        let attribute = |wanted: &str| {
+            let mut attributes = here.attributes.iter();
+            attributes.find(|(name, _)| name == wanted)
         };
         match test {
-            Test::Any => true,
-            Test::Type(name) => match element {
-                Element::Root => name == "html",
-                Element::Head => name == "head",
-                Element::Body => name == "body",
-            },
-            Test::Class(name) => element == Element::Body && self.classes.contains(&name.as_str()),
-            Test::Classes(wanted) => {
-                element == Element::Body
-                    && !self.classes.is_empty()
-                    && wanted
+            Test::Any | Test::Always => true,
+            Test::Type(name) => here.tag == *name,
+            Test::Class(name) => here.classes.contains(name),
+            Test::Id(name) => attribute("id").is_some_and(|(_, id)| id == name),
+            Test::Attribute(name, wanted) => {
+                let classes =
+                    (name == "class" && !here.classes.is_empty()).then(|| here.classes.join(" "));
+                let value = classes.or_else(|| Some(attribute(name)?.1.clone()));
+                value.is_some_and(|value| {
+                    wanted
                         .as_ref()
-                        .is_none_or(|(sign, text, exactly)| self.classes_are(*sign, text, *exactly))
+                        .is_none_or(|(sign, text, exactly)| is(&value, *sign, text, *exactly))
+                })
             }
-            Test::Root => element == Element::Root,
+            Test::Root => node == 0,
             Test::Around => match self.around {
-                Some(around) => around.matches(element).is_some(),
-                None => element == Element::Root,
+                Some(around) => around.is_for(node),
+                None => node == 0,
             },
             Test::Is(selectors) | Test::Where(selectors) => any(selectors),
             Test::Not(selectors) => !any(selectors),
-            Test::Always => true,
-            Test::OnlyRoot => element == Element::Root,
-            Test::OnlyBody => element != Element::Head,
-            Test::Never(_) | Test::Id | Test::Attribute | Test::Part => false,
+            Test::Has(selectors) => selectors
+                .iter()
+                .any(|(how, selector)| self.has(node, *how, selector)),
+            Test::Nth {
+                every,
+                from,
+                last,
+                of_type,
+            } => {
+                let beside = self.dom.beside(node);
+                let alike = |other: &&usize| !of_type || self.dom.nodes[**other].tag == here.tag;
+                let place = match last {
+                    false => beside[..=here.place].iter().filter(alike).count(),
+                    true => beside[here.place..].iter().filter(alike).count(),
+                };
+                let more = place as i64 - from;
+                match every {
+                    0 => more == 0,
+                    every => more % every == 0 && more / every >= 0,
+                }
+            }
+            Test::Empty => here.children.is_empty(),
+            Test::Checked => attribute("checked").is_some(),
+            Test::Link => here.tag == "a" && attribute("href").is_some(),
+            Test::Never | Test::Part => false,
         }
     }
 
-    fn classes_are(&self, sign: char, text: &str, exactly: bool) -> bool {
-        let mut all = self.classes.join(" ");
-        let mut text = text.to_string();
-        if !exactly {
-            all.make_ascii_lowercase();
-            text.make_ascii_lowercase();
-        }
-        let text = text.as_str();
-        match sign {
-            '=' => all == text,
-            '~' => all.split(' ').any(|class| class == text),
-            '|' => all == text || all.starts_with(&format!("{text}-")),
-            _ if text.is_empty() => false,
-            '^' => all.starts_with(text),
-            '$' => all.ends_with(text),
-            _ => all.contains(text),
+    fn has(&self, node: usize, how: Combinator, selector: &Selector) -> bool {
+        let here = &self.dom.nodes[node];
+        let later = || &self.dom.beside(node)[here.place + 1..];
+        match how {
+            Combinator::Inside => here.children.iter().any(|child| {
+                self.matches(selector, *child) || self.has(*child, Combinator::Inside, selector)
+            }),
+            Combinator::DirectlyInside => {
+                let mut children = here.children.iter();
+                children.any(|child| self.matches(selector, *child))
+            }
+            Combinator::Next => later()
+                .first()
+                .is_some_and(|node| self.matches(selector, *node)),
+            Combinator::After => later().iter().any(|node| self.matches(selector, *node)),
         }
     }
 
@@ -292,20 +333,38 @@ impl Page<'_> {
             let (ids, classes, types) = match test {
                 Test::Any | Test::Where(_) => (0, 0, 0),
                 Test::Type(_) | Test::Part => (0, 0, 1),
-                Test::Class(_) | Test::Classes(_) | Test::Attribute | Test::Root => (0, 1, 0),
-                Test::Always | Test::OnlyRoot | Test::OnlyBody => (0, 1, 0),
-                Test::Id => (1, 0, 0),
+                Test::Id(_) => (1, 0, 0),
                 Test::Is(selectors) | Test::Not(selectors) => heaviest(selectors),
-                Test::Never(weight) => *weight,
+                Test::Has(selectors) => {
+                    let weights = selectors.iter().map(|(_, selector)| self.weight(selector));
+                    weights.max().unwrap_or_default()
+                }
                 Test::Around => self.around.map_or((0, 0, 0), |around| around.heaviest),
+                _ => (0, 1, 0),
             };
             (sum.0 + ids, sum.1 + classes, sum.2 + types)
         })
     }
 }
 
-/// Selectors in selectors in selectors.
-const DEEPEST: usize = 24;
+/// Whether an attribute's value is what a selector asks for.
+fn is(value: &str, sign: char, text: &str, exactly: bool) -> bool {
+    let (mut value, mut text) = (value.to_string(), text.to_string());
+    if !exactly {
+        value.make_ascii_lowercase();
+        text.make_ascii_lowercase();
+    }
+    let text = text.as_str();
+    match sign {
+        '=' => value == text,
+        '~' => value.split_whitespace().any(|word| word == text),
+        '|' => value == text || value.starts_with(&format!("{text}-")),
+        _ if text.is_empty() => false,
+        '^' => value.starts_with(text),
+        '$' => value.ends_with(text),
+        _ => value.contains(text),
+    }
+}
 
 fn read_selector(pieces: &[Piece], nested: bool, depth: usize) -> Option<Selector> {
     let mut parts: Selector = Vec::new();
@@ -366,10 +425,12 @@ fn read_combinator(pieces: &[Piece], at: usize) -> (Option<Combinator>, usize) {
     while let Some(piece) = pieces.get(next) {
         found = match (piece, found) {
             (Piece::Space, found) => found.or(Some(Combinator::Inside)),
-            (Piece::Symbol('>'), None | Some(Combinator::Inside)) => {
-                Some(Combinator::DirectlyInside)
-            }
-            (Piece::Symbol('+' | '~'), None | Some(Combinator::Inside)) => Some(Combinator::After),
+            (Piece::Symbol(symbol), None | Some(Combinator::Inside)) => match symbol {
+                '>' => Some(Combinator::DirectlyInside),
+                '+' => Some(Combinator::Next),
+                '~' => Some(Combinator::After),
+                _ => break,
+            },
             _ => break,
         };
         next += 1;
@@ -389,7 +450,7 @@ fn read_test(
         Piece::Symbol('*') => Test::Any,
         Piece::Symbol('&') => Test::Around,
         Piece::Ident(name) if tests.is_empty() => Test::Type(name.to_ascii_lowercase()),
-        Piece::Hash(_) => Test::Id,
+        Piece::Hash(name) => Test::Id(name.clone()),
         Piece::Symbol('[') => read_attribute(inside(pieces, at))?,
         Piece::Symbol('.') => match pieces.get(at + 1)? {
             Piece::Ident(name) => {
@@ -451,28 +512,36 @@ fn read_attribute(content: &[Piece]) -> Option<Test> {
         },
         None => None,
     };
-    Some(match name.eq_ignore_ascii_case("class") {
-        true => Test::Classes(wanted),
-        false => Test::Attribute,
-    })
+    Some(Test::Attribute(name.to_ascii_lowercase(), wanted))
 }
 
 fn read_state(pieces: &[Piece], at: usize, depth: usize) -> Option<(Test, usize)> {
+    let nth = |every: i64, from: i64, last: bool, of_type: bool| Test::Nth {
+        every,
+        from,
+        last,
+        of_type,
+    };
     match pieces.get(at)? {
         Piece::Ident(name) => {
             let name = name.to_ascii_lowercase();
             let name = name.as_str();
             let test = match name {
                 "root" | "scope" => Test::Root,
-                "only-child" => Test::OnlyRoot,
-                "first-child" => Test::Not(vec![vec![(
-                    vec![Test::Type("body".to_string())],
-                    Combinator::Inside,
-                )]]),
-                "last-child" => Test::OnlyBody,
+                "first-child" => nth(0, 1, false, false),
+                "last-child" => nth(0, 1, true, false),
+                "first-of-type" => nth(0, 1, false, true),
+                "last-of-type" => nth(0, 1, true, true),
+                "only-child" | "only-of-type" => {
+                    let of_type = name == "only-of-type";
+                    Test::Not(vec![only_not(of_type, false), only_not(of_type, true)])
+                }
+                "empty" => Test::Empty,
+                "checked" => Test::Checked,
+                "link" | "any-link" | "-webkit-any-link" => Test::Link,
                 _ if OLD_PARTS.contains(&name) => Test::Part,
                 _ if ALWAYS.contains(&name) => Test::Always,
-                _ if NEVER.contains(&name) => Test::Never((0, 1, 0)),
+                _ if NEVER.contains(&name) => Test::Never,
                 _ => return None,
             };
             Some((test, at + 1))
@@ -496,27 +565,25 @@ fn read_state(pieces: &[Piece], at: usize, depth: usize) -> Option<(Test, usize)
                         .map(|part| read_selector(part, false, depth + 1))
                         .collect::<Option<_>>()?,
                 ),
-                "has" => {
-                    let weigh = |part: &[Piece]| {
-                        let part = match trim(part) {
-                            [Piece::Symbol('>' | '+' | '~'), rest @ ..] => trim(rest),
-                            part => part,
-                        };
-                        let page = Page {
-                            classes: &[],
-                            around: None,
-                        };
-                        Some(page.weight(&read_selector(part, false, depth + 1)?))
-                    };
-                    let weights: Option<Vec<_>> =
-                        parts(content, ',').into_iter().map(weigh).collect();
-                    Test::Never(weights?.into_iter().max_by(Ord::cmp)?)
+                "has" => Test::Has(
+                    parts(content, ',')
+                        .into_iter()
+                        .map(|part| {
+                            let (how, next) = read_combinator(part, 0);
+                            let selector = read_selector(&part[next..], false, depth + 1)?;
+                            Some((how.unwrap_or(Combinator::Inside), selector))
+                        })
+                        .collect::<Option<_>>()?,
+                ),
+                "nth-child" | "nth-last-child" | "nth-of-type" | "nth-last-of-type" => {
+                    let (every, from) = read_nth(content)?;
+                    nth(every, from, name.contains("last"), name.ends_with("type"))
                 }
                 "dir" if matches!(content, [Piece::Ident(way)] if way.eq_ignore_ascii_case("ltr")) => {
                     Test::Always
                 }
-                "dir" => Test::Never((0, 1, 0)),
-                name if NEVER_OF.contains(&name) => Test::Never((0, 1, 0)),
+                "dir" => Test::Never,
+                name if NEVER_OF.contains(&name) => Test::Never,
                 _ => return None,
             };
             Some((test, end_of(pieces, at)))
@@ -525,13 +592,81 @@ fn read_state(pieces: &[Piece], at: usize, depth: usize) -> Option<(Test, usize)
     }
 }
 
+/// True of one that has another before it, or after it.
+fn only_not(of_type: bool, last: bool) -> Selector {
+    let first = Test::Nth {
+        every: 0,
+        from: 1,
+        last,
+        of_type,
+    };
+    let first = vec![vec![(vec![first], Combinator::Inside)]];
+    vec![(vec![Test::Not(first)], Combinator::Inside)]
+}
+
+/// Reads `odd`, `3` and `2n + 1`. The pieces come apart in odd ways: `2n-1` is a
+/// number with the unit `n-1`.
+fn read_nth(content: &[Piece]) -> Option<(i64, i64)> {
+    let mut text = String::new();
+    for piece in content {
+        match piece {
+            Piece::Space => {}
+            Piece::Ident(word) => text.push_str(word),
+            Piece::Number(number) => {
+                if !text.is_empty() && *number >= 0. && !text.ends_with(['+', '-']) {
+                    text.push('+');
+                }
+                text.push_str(&number.to_string());
+            }
+            Piece::Dimension(number, unit) => text.push_str(&format!("{number}{unit}")),
+            Piece::Symbol(sign @ ('+' | '-')) => text.push(*sign),
+            _ => return None,
+        }
+    }
+    let text = text.to_ascii_lowercase();
+    match text.as_str() {
+        "odd" => return Some((2, 1)),
+        "even" => return Some((2, 0)),
+        _ => {}
+    }
+    let Some((every, from)) = text.split_once('n') else {
+        return Some((0, text.parse().ok()?));
+    };
+    let every = match every {
+        "" | "+" => 1,
+        "-" => -1,
+        every => every.parse().ok()?,
+    };
+    let from = match from {
+        "" => 0,
+        from => from.trim_start_matches('+').parse().ok()?,
+    };
+    Some((every, from))
+}
+
 #[cfg(test)]
 mod tests {
     use super::super::lexer::split;
     use super::*;
 
-    fn weight(selector: &str, element: Element) -> Option<Weight> {
-        Selectors::read(&split(selector), None, &["theme-dark"])?.matches(element)
+    const PAGE: &str = "html\n  head\n  body.theme-dark = body\n    ul\n      li = one\n      li.x = two\n      li = three\n    a[href=#] = link\n";
+
+    fn weight_of(selector: &str, around: Option<&str>, name: &str) -> Option<Weight> {
+        let dom = Dom::read(PAGE);
+        let matcher = Matcher {
+            dom: &dom,
+            tests_left: Cell::new(100_000),
+        };
+        let around = match around {
+            Some(around) => Some(Selectors::read(&split(around), None, &matcher)?),
+            None => None,
+        };
+        let selectors = Selectors::read(&split(selector), around.as_ref(), &matcher)?;
+        let node = if name == "root" { 0 } else { dom.named(name)? };
+        let mut matched = selectors.matched().iter();
+        matched
+            .find(|(other, _)| *other == node)
+            .map(|(_, weight)| *weight)
     }
 
     #[test]
@@ -549,45 +684,71 @@ mod tests {
             ("body:not(.a, .theme-dark)", None),
             (":is(#x, body)", Some((1, 0, 0))),
             (":where(body)", Some((0, 0, 0))),
-            ("body:has(.x)", None),
+            ("body:has(.y)", None),
+            ("body:has(.x)", Some((0, 1, 1))),
+            ("body:has(> .x)", None),
             ("body::before", None),
             ("body:hover", None),
-            (".theme-dark .workspace", None),
             ("head + body", Some((0, 0, 2))),
             ("html + body", None),
             ("body:last-child:first-of-type", Some((0, 2, 1))),
             ("body:first-child", None),
+            ("body:only-of-type", Some((0, 1, 1))),
+            ("body:only-child", None),
             ("[class*='DARK' i]", Some((0, 1, 0))),
             ("[class*='DARK']", None),
-            ("body, ::nonsense", None),
             ("body[class]", Some((0, 1, 1))),
-            ("[class*=dark]", Some((0, 1, 0))),
             ("[class ^= 'theme-l']", None),
             ("body[data-x]", None),
             ("body[3]", None),
             // One that isn't CSS spoils the others.
+            ("body, ::nonsense", None),
             ("body, :nonsense", None),
             ("body,", None),
             ("body >", None),
         ] {
-            assert_eq!(weight(selector, Element::Body), expected, "{selector}");
+            assert_eq!(weight_of(selector, None, "body"), expected, "{selector}");
         }
-        assert_eq!(weight(":root", Element::Root), Some((0, 1, 0)));
-        assert_eq!(weight(":root", Element::Body), None);
+        assert_eq!(weight_of(":root", None, "root"), Some((0, 1, 0)));
+        assert_eq!(weight_of(":root", None, "body"), None);
+    }
+
+    #[test]
+    fn matches_by_place() {
+        let names = |selector: &str| -> Vec<&str> {
+            let all = ["one", "two", "three", "link"];
+            all.into_iter()
+                .filter(|name| weight_of(selector, None, name).is_some())
+                .collect()
+        };
+        for (selector, expected) in [
+            ("li:nth-child(odd)", &["one", "three"][..]),
+            ("li:nth-child(2n)", &["two"]),
+            ("li:nth-child(2n + 1)", &["one", "three"]),
+            ("li:nth-child(2n-1)", &["one", "three"]),
+            ("li:nth-child(n+2)", &["two", "three"]),
+            ("li:nth-child(-n + 2)", &["one", "two"]),
+            ("li:nth-last-child(1)", &["three"]),
+            (".x + li", &["three"]),
+            ("li ~ li", &["two", "three"]),
+            ("li:has(+ .x)", &["one"]),
+            ("a:any-link", &["link"]),
+            ("ul ~ a[href^='#']", &["link"]),
+            ("li:nth-child(x)", &[]),
+        ] {
+            assert_eq!(names(selector), expected, "{selector}");
+        }
     }
 
     #[test]
     fn matches_rules_inside_of_others() {
-        let nested = |around: &str, selector: &str| {
-            let classes = &["theme-dark"];
-            let around = Selectors::read(&split(around), None, classes)?;
-            Selectors::read(&split(selector), Some(&around), classes)?.matches(Element::Body)
-        };
+        let nested = |around: &str, selector: &str| weight_of(selector, Some(around), "body");
         assert_eq!(nested("body", "&.theme-dark"), Some((0, 1, 1)));
         assert_eq!(nested(".theme-dark", "body&"), Some((0, 1, 1)));
         assert_eq!(nested(":root", "body"), Some((0, 1, 1)));
         assert_eq!(nested(":root", "> body"), Some((0, 1, 1)));
         assert_eq!(nested("body", ".theme-dark"), None);
         assert_eq!(nested(".x", "&.theme-dark"), None);
+        assert_eq!(weight_of("li", Some("body"), "two"), Some((0, 0, 2)));
     }
 }

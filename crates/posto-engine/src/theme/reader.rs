@@ -4,7 +4,8 @@
 //!
 //! <https://docs.obsidian.md/themes/native-interface>
 
-use super::css::Page;
+use super::css::dom::Dom;
+use super::css::Sheets;
 use super::{ColorSet, ThemeFile, Token};
 
 /// Which of light and dark a theme is made for.
@@ -55,18 +56,27 @@ pub fn read_theme(css: &str, sides: Sides, id: &str, name: &str, author: &str) -
 }
 
 fn read_sides(css: &str, sides: Sides) -> (Option<ColorSet>, Option<ColorSet>) {
-    let page = Page::new(&[include_str!("reader.css"), css]);
-    let side = |class: &str, dark: bool| -> ColorSet {
-        let names = Token::ALL.iter().map(|token| token.key());
-        page.colors(&["obsidian-app", class], dark, names)
-            .into_iter()
-            .filter_map(|(name, color)| Some((name.to_string(), color?.to_string())))
-            .collect()
+    let sheets = Sheets::new(&[include_str!("reader.css"), css]);
+    let side = |dark: bool| -> ColorSet {
+        let dom = page(dark);
+        let mut styles = sheets.on(&dom, dark);
+        let body = dom.named("body").expect("the page has a body");
+        let colors = Token::ALL.iter().filter_map(|token| {
+            let color = styles.color(body, token.key())?;
+            Some((token.key().to_string(), color.to_string()))
+        });
+        colors.collect()
     };
     (
-        sides.light.then(|| side("theme-light", false)),
-        sides.dark.then(|| side("theme-dark", true)),
+        sides.light.then(|| side(false)),
+        sides.dark.then(|| side(true)),
     )
+}
+
+/// Obsidian's window, as far as Posto has something like it.
+pub fn page(dark: bool) -> Dom {
+    let class = if dark { "theme-dark" } else { "theme-light" };
+    Dom::read(&include_str!("reader.page").replace("CLASS", class))
 }
 
 #[cfg(test)]

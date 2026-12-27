@@ -1,21 +1,27 @@
-//! Works out what the variables of a stylesheet come down to on a page's body,
-//! as a browser would: which rule wins, what variables refer to each other, and
-//! the colors computed from them.
+//! Works out what a stylesheet makes of a page, as a browser would: which rule
+//! wins, what variables refer to each other, and what colors, sizes and fonts the
+//! page's elements get.
 //!
-//! It's for what themes write. A rule about anything but the root and the body
-//! has no say, and neither does one that depends on what's in the page.
+//! It's for what themes write. The page is one to try them on, and only knows what
+//! makes up the look of an element, not where it is or how large.
 
 mod color;
 mod conditions;
+pub mod dom;
 mod lexer;
 mod names;
 mod number;
+pub mod property;
 mod selector;
 
 use super::Color;
+use color::Around;
 use conditions::{media, supports};
+use dom::Dom;
 use lexer::{end_of, inside, parts, split, trim, Piece};
-use selector::{Element, Selectors, Weight};
+use property::{part_of, properties_of, Computed, Context, LineStyle, Property};
+use selector::{Matcher, Selectors, Weight};
+use std::cell::Cell;
 use std::cmp::Ordering;
 use std::collections::hash_map::Entry;
 use std::collections::HashMap;
@@ -27,46 +33,40 @@ use std::rc::Rc;
 const MOST_WORK: usize = 4_000_000;
 /// How far variables may refer to others, and offer others in their place.
 const LONGEST_CHAIN: usize = 200;
+/// How often an element may be held against a part of a selector.
+const MOST_TESTS: usize = 80_000_000;
 /// How deep rules may be in others.
 const DEEPEST: usize = 24;
 
-/// Stylesheets for one page, the first of them the weakest.
-pub struct Page {
+/// Stylesheets for a page, the first of them the weakest.
+pub struct Sheets {
     sheets: Vec<Vec<Piece>>,
 }
 
-impl Page {
+impl Sheets {
     pub fn new(sheets: &[&str]) -> Self {
         Self {
             sheets: sheets.iter().map(|css| split(css)).collect(),
         }
     }
 
-    /// The colors of variables, named without the dashes before them, while the
-    /// body has these classes. One that isn't set, or isn't a color, is `None`.
-    pub fn colors<'a>(
-        &self,
-        classes: &[&str],
-        dark: bool,
-        names: impl IntoIterator<Item = &'a str>,
-    ) -> Vec<(&'a str, Option<Color>)> {
+    /// What they make of a page, for people who like it light or dark.
+    pub fn on<'a>(&self, dom: &'a Dom, dark: bool) -> Styles<'a> {
         let mut rules = Rules {
+            matcher: Matcher {
+                dom,
+                tests_left: Cell::new(MOST_TESTS),
+            },
             dark,
-            classes: classes.iter().map(|class| class.to_string()).collect(),
-            ..Rules::default()
+            declarations: Vec::new(),
+            layers: Vec::new(),
+            named: HashMap::new(),
+            inside: HashMap::new(),
         };
         for sheet in &self.sheets {
             rules.read(sheet, &Place::default(), 0);
         }
-        let root = Values::new(&rules, Element::Root, None);
-        let mut body = Values::new(&rules, Element::Body, Some(Box::new(root)));
-        names
-            .into_iter()
-            .map(|name| {
-                let value = body.get(&format!("--{name}"));
-                (name, value.and_then(|value| color::read(&value, dark)))
-            })
-            .collect()
+        Styles::new(rules)
     }
 }
 
@@ -84,25 +84,26 @@ struct Declaration {
     important: bool,
     layer: Option<usize>,
     selectors: Selectors,
+    /// What it's about, or nothing for a variable.
+    properties: Rc<[Property]>,
 }
 
 /// Where a layer is among all: its place among those beside it, after that of
 /// the layer it's in, and so on.
 type Path = Rc<[usize]>;
 
-#[derive(Default)]
-struct Rules {
+struct Rules<'a> {
+    matcher: Matcher<'a>,
     declarations: Vec<Declaration>,
     layers: Vec<Path>,
     /// Layers by the one they're in and their name.
     named: HashMap<(Option<usize>, String), usize>,
     /// How many layers are in each.
     inside: HashMap<Option<usize>, usize>,
-    classes: Vec<String>,
     dark: bool,
 }
 
-impl Rules {
+impl Rules<'_> {
     /// Reads rules, and in a rule its declarations as well.
     fn read(&mut self, pieces: &[Piece], place: &Place, depth: usize) {
         if depth > DEEPEST {
@@ -134,8 +135,7 @@ impl Rules {
 
     fn read_rule(&mut self, pieces: &[Piece], at: usize, place: &Place, depth: usize) -> usize {
         let (prelude, block, next) = rule(pieces, at, place.around.is_some());
-        let classes: Vec<&str> = self.classes.iter().map(String::as_str).collect();
-        let selectors = Selectors::read(prelude, place.around.as_ref(), &classes);
+        let selectors = Selectors::read(prelude, place.around.as_ref(), &self.matcher);
         if let (Some(block), Some(selectors)) = (block, selectors) {
             let place = Place {
                 around: Some(selectors),
@@ -218,8 +218,22 @@ impl Rules {
 
     /// `rest` starts at the colon.
     fn declare(&mut self, name: &str, rest: &[Piece], place: &Place) {
-        let Some(around) = place.around.as_ref().filter(|_| name.starts_with("--")) else {
+        let Some(around) = &place.around else {
             return;
+        };
+        if around.matched().is_empty() {
+            return;
+        }
+        let (name, properties) = match name.starts_with("--") {
+            true => (name.to_string(), Vec::new()),
+            false => {
+                let name = name.to_ascii_lowercase();
+                let properties = properties_of(&name);
+                if properties.is_empty() {
+                    return;
+                }
+                (name, properties)
+            }
         };
         let colon = rest.iter().position(|piece| *piece == Piece::Symbol(':'));
         let mut value = trim(&rest[colon.map_or(rest.len(), |at| at + 1)..]);
@@ -232,16 +246,61 @@ impl Rules {
                 }
             }
         }
-        if !is_value(value) {
+        if !is_value(value) || !properties.is_empty() && !makes_sense(&name, &properties, value) {
             return;
         }
         self.declarations.push(Declaration {
-            name: name.to_string(),
+            name,
             value: value.into(),
             important,
             layer: place.layer,
-            selectors: *around,
+            selectors: around.clone(),
+            properties: properties.into(),
         });
+    }
+}
+
+/// Whether a property can have a value. One with variables may turn out to be
+/// anything.
+fn makes_sense(name: &str, properties: &[Property], value: &[Piece]) -> bool {
+    let has_variables =
+        |piece: &Piece| matches!(piece, Piece::Function(name) if name.eq_ignore_ascii_case("var"));
+    if value.iter().any(has_variables) || word_for_all(value).is_some() {
+        return !value.is_empty();
+    }
+    let context = Context {
+        around: Around {
+            dark: false,
+            current: Some(Color::BLACK),
+        },
+        em: 16.,
+        root: 16.,
+        weight: 400.,
+    };
+    properties.iter().all(|property| {
+        part_of(name, *property, value)
+            .and_then(|part| property::compute(*property, &part, &context))
+            .is_some()
+    })
+}
+
+/// The words that any property can have.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum ForAll {
+    Inherit,
+    Initial,
+    Unset,
+}
+
+fn word_for_all(value: &[Piece]) -> Option<ForAll> {
+    let [Piece::Ident(word)] = trim(value) else {
+        return None;
+    };
+    match word.to_ascii_lowercase().as_str() {
+        "inherit" => Some(ForAll::Inherit),
+        "initial" => Some(ForAll::Initial),
+        "unset" | "revert" | "revert-layer" => Some(ForAll::Unset),
+        _ => None,
     }
 }
 
@@ -360,20 +419,42 @@ impl Ord for Strength<'_> {
     }
 }
 
+fn keep_stronger<'a, K>(
+    entry: Entry<K, (Strength<'a>, &'a Declaration)>,
+    strength: Strength<'a>,
+    declaration: &'a Declaration,
+) {
+    match entry {
+        Entry::Occupied(winner) if winner.get().0 > strength => {}
+        Entry::Occupied(mut winner) => {
+            winner.insert((strength, declaration));
+        }
+        Entry::Vacant(none) => {
+            none.insert((strength, declaration));
+        }
+    }
+}
+
 impl PartialOrd for Strength<'_> {
     fn partial_cmp(&self, other: &Self) -> Option<Ordering> {
         Some(self.cmp(other))
     }
 }
 
-/// The variables of one element, worked out as they're asked for.
-struct Values<'a> {
-    declared: HashMap<&'a str, Rc<[Piece]>>,
-    /// Those of the element around it.
-    around: Option<Box<Values<'a>>>,
-    known: HashMap<String, Value>,
-    /// Those being worked out, each for the one before.
-    open: Vec<String>,
+type Declared = (Rc<str>, Rc<[Piece]>);
+
+/// What stylesheets make of a page, worked out as it's asked for.
+pub struct Styles<'a> {
+    dom: &'a Dom,
+    dark: bool,
+    /// The declarations that won, by the element and the variable.
+    variables: HashMap<(usize, Rc<str>), Rc<[Piece]>>,
+    /// The same for properties, with the name of the declaration.
+    properties: HashMap<(usize, Property), Declared>,
+    known: HashMap<(usize, Rc<str>), Value>,
+    computed: HashMap<(usize, Property), Computed>,
+    /// Those variables being worked out, each for the one before.
+    open: Vec<(usize, Rc<str>)>,
     /// How far back in those one was found that's needed for itself.
     circle: Option<usize>,
     /// How deep the work is in variables, and in what's offered for them.
@@ -381,36 +462,48 @@ struct Values<'a> {
     work: usize,
 }
 
-impl<'a> Values<'a> {
-    fn new(rules: &'a Rules, element: Element, around: Option<Box<Values<'a>>>) -> Self {
-        let mut winners: HashMap<&str, (Strength, &Rc<[Piece]>)> = HashMap::new();
+impl<'a> Styles<'a> {
+    fn new(rules: Rules<'a>) -> Self {
+        let mut variables: HashMap<(usize, &str), (Strength, &Declaration)> = HashMap::new();
+        let mut properties: HashMap<(usize, Property), (Strength, &Declaration)> = HashMap::new();
         for (order, declaration) in rules.declarations.iter().enumerate() {
-            let Some(weight) = declaration.selectors.matches(element) else {
-                continue;
-            };
-            let strength = Strength {
-                important: declaration.important,
-                layer: declaration.layer.map(|layer| &rules.layers[layer][..]),
-                weight,
-                order,
-            };
-            match winners.entry(&declaration.name) {
-                Entry::Occupied(winner) if winner.get().0 > strength => {}
-                Entry::Occupied(mut winner) => {
-                    winner.insert((strength, &declaration.value));
+            for (node, weight) in declaration.selectors.matched() {
+                let strength = || Strength {
+                    important: declaration.important,
+                    layer: declaration.layer.map(|layer| &rules.layers[layer][..]),
+                    weight: *weight,
+                    order,
+                };
+                if declaration.properties.is_empty() {
+                    let key = (*node, declaration.name.as_str());
+                    keep_stronger(variables.entry(key), strength(), declaration);
                 }
-                Entry::Vacant(none) => {
-                    none.insert((strength, &declaration.value));
+                for property in declaration.properties.iter() {
+                    let key = (*node, *property);
+                    keep_stronger(properties.entry(key), strength(), declaration);
                 }
             }
         }
         Self {
-            declared: winners
+            dom: rules.matcher.dom,
+            dark: rules.dark,
+            variables: variables
                 .into_iter()
-                .map(|(name, (_, value))| (name, value.clone()))
+                .map(|((node, name), (_, declaration))| {
+                    ((node, name.into()), declaration.value.clone())
+                })
                 .collect(),
-            around,
+            properties: properties
+                .into_iter()
+                .map(|(key, (_, declaration))| {
+                    (
+                        key,
+                        (declaration.name.as_str().into(), declaration.value.clone()),
+                    )
+                })
+                .collect(),
             known: HashMap::new(),
+            computed: HashMap::new(),
             open: Vec::new(),
             circle: None,
             depth: 0,
@@ -418,57 +511,178 @@ impl<'a> Values<'a> {
         }
     }
 
-    fn inherited(&mut self, name: &str) -> Value {
-        self.around.as_mut()?.get(name)
+    /// The color a variable has on an element, named without the dashes before it.
+    /// `None` if it isn't set, or isn't a color.
+    pub fn color(&mut self, node: usize, name: &str) -> Option<Color> {
+        let value = self.variable(node, &format!("--{name}"))?;
+        let around = Around {
+            dark: self.dark,
+            current: None,
+        };
+        color::read(&value, around)
     }
 
-    fn get(&mut self, name: &str) -> Value {
-        if let Some(value) = self.known.get(name) {
+    /// What a property of an element comes to.
+    pub fn get(&mut self, node: usize, property: Property) -> Computed {
+        if let Some(computed) = self.computed.get(&(node, property)) {
+            return computed.clone();
+        }
+        let set = self.set(node, property);
+        let computed = match set {
+            Some(computed) => computed,
+            None => self.unset(node, property),
+        };
+        let computed = match property {
+            // A line that isn't there has no width.
+            Property::BorderWidth(side)
+                if self.get(node, Property::BorderStyle(side))
+                    == Computed::Line(LineStyle::None) =>
+            {
+                Computed::Number(0.)
+            }
+            _ => computed,
+        };
+        self.computed.insert((node, property), computed.clone());
+        computed
+    }
+
+    /// What rules say of it. `None` if they don't, or make no sense.
+    fn set(&mut self, node: usize, property: Property) -> Option<Computed> {
+        let (name, value) = self.properties.get(&(node, property)).cloned()?;
+        let mut whole = Vec::new();
+        if !self.fill_in(node, &value, &mut whole) {
+            return None;
+        }
+        match word_for_all(&whole) {
+            Some(ForAll::Inherit) => return Some(self.of_parent(node, property)),
+            Some(ForAll::Initial) => return Some(self.initial(node, property)),
+            Some(ForAll::Unset) => return None,
+            None => {}
+        }
+        let part = part_of(&name, property, trim(&whole))?;
+        let around = Around {
+            dark: self.dark,
+            current: Some(match property {
+                Property::Color => match self.of_parent(node, Property::Color) {
+                    Computed::Color(color) => color,
+                    _ => Color::BLACK,
+                },
+                // A color may ask for the size, so this can't ask for the color.
+                Property::FontSize => Color::BLACK,
+                _ => self.text_color(node),
+            }),
+        };
+        let parent = self.dom.nodes[node].parent;
+        let context = Context {
+            around,
+            em: match (property, parent) {
+                (Property::FontSize, None) => 16.,
+                (Property::FontSize, Some(parent)) => self.size(parent),
+                _ => self.size(node),
+            },
+            root: match (property, node) {
+                (Property::FontSize, 0) => 16.,
+                _ => self.size(0),
+            },
+            weight: match property {
+                Property::FontWeight => match self.of_parent(node, property) {
+                    Computed::Number(weight) => weight,
+                    _ => 400.,
+                },
+                _ => 400.,
+            },
+        };
+        property::compute(property, &part, &context)
+    }
+
+    fn unset(&mut self, node: usize, property: Property) -> Computed {
+        match property.is_inherited() {
+            true => self.of_parent(node, property),
+            false => self.initial(node, property),
+        }
+    }
+
+    fn of_parent(&mut self, node: usize, property: Property) -> Computed {
+        match self.dom.nodes[node].parent {
+            Some(parent) => self.get(parent, property),
+            None => property::initial(property, Color::BLACK, self.dark),
+        }
+    }
+
+    fn initial(&mut self, node: usize, property: Property) -> Computed {
+        let current = match property {
+            Property::BorderColor(_) => self.text_color(node),
+            _ => Color::BLACK,
+        };
+        property::initial(property, current, self.dark)
+    }
+
+    pub fn text_color(&mut self, node: usize) -> Color {
+        match self.get(node, Property::Color) {
+            Computed::Color(color) => color,
+            _ => Color::BLACK,
+        }
+    }
+
+    /// The size of an element's text, in pixels.
+    pub fn size(&mut self, node: usize) -> f64 {
+        match self.get(node, Property::FontSize) {
+            Computed::Number(size) => size,
+            _ => 16.,
+        }
+    }
+
+    fn inherited(&mut self, node: usize, name: &str) -> Value {
+        let parent = self.dom.nodes[node].parent?;
+        self.variable(parent, name)
+    }
+
+    fn variable(&mut self, node: usize, name: &str) -> Value {
+        let key: (usize, Rc<str>) = (node, name.into());
+        if let Some(value) = self.known.get(&key) {
             return value.clone();
         }
-        let Some(value) = self.declared.get(name).cloned() else {
-            return self.inherited(name);
+        let Some(value) = self.variables.get(&key).cloned() else {
+            return self.inherited(node, name);
         };
-        if let Some(start) = self.open.iter().position(|open| open == name) {
+        if let Some(start) = self.open.iter().position(|open| *open == key) {
             let circle = self.circle.map_or(start, |circle| circle.min(start));
             self.circle = Some(circle);
             return None;
         }
         let place = self.open.len();
-        self.open.push(name.to_string());
+        self.open.push(key.clone());
         let mut whole = Vec::new();
-        let valid = self.fill_in(&value, &mut whole);
+        let valid = self.fill_in(node, &value, &mut whole);
         self.open.pop();
         let in_circle = self.circle.is_some_and(|start| start <= place);
         if self.circle.is_some_and(|start| start >= place) {
             self.circle = None;
         }
-        let value = match trim(&whole) {
+        let whole = trim(&whole);
+        let value = match word_for_all(whole) {
             _ if !valid || in_circle => None,
-            [Piece::Ident(word)] => match word.to_ascii_lowercase().as_str() {
-                "initial" => None,
-                "inherit" | "unset" | "revert" | "revert-layer" => self.inherited(name),
-                _ => Some(whole.into()),
-            },
-            whole => Some(whole.into()),
+            Some(ForAll::Initial) => None,
+            Some(ForAll::Inherit | ForAll::Unset) => self.inherited(node, name),
+            None => Some(whole.into()),
         };
-        self.known.insert(name.to_string(), value.clone());
+        self.known.insert(key, value.clone());
         value
     }
 
     /// Copies a value with what its variables stand for. `false` if one stands
     /// for nothing, which makes nothing of the whole value.
-    fn fill_in(&mut self, value: &[Piece], whole: &mut Vec<Piece>) -> bool {
+    fn fill_in(&mut self, node: usize, value: &[Piece], whole: &mut Vec<Piece>) -> bool {
         if self.depth >= LONGEST_CHAIN {
             return false;
         }
         self.depth += 1;
-        let filled = self.fill_in_all(value, whole);
+        let filled = self.fill_in_all(node, value, whole);
         self.depth -= 1;
         filled
     }
 
-    fn fill_in_all(&mut self, value: &[Piece], whole: &mut Vec<Piece>) -> bool {
+    fn fill_in_all(&mut self, node: usize, value: &[Piece], whole: &mut Vec<Piece>) -> bool {
         let mut at = 0;
         while at < value.len() {
             let is_variable =
@@ -487,10 +701,10 @@ impl<'a> Values<'a> {
             let Some((Piece::Ident(name), rest)) = content.split_first() else {
                 return false;
             };
-            let filled = match (self.get(name), trim(rest)) {
+            let filled = match (self.variable(node, name), trim(rest)) {
                 (Some(value), _) => self.copy(&value, whole),
                 (None, [Piece::Symbol(','), otherwise @ ..]) => {
-                    self.fill_in(trim(otherwise), whole)
+                    self.fill_in(node, trim(otherwise), whole)
                 }
                 _ => false,
             };
@@ -526,8 +740,9 @@ mod tests {
     use super::*;
 
     fn color(css: &str) -> Option<String> {
-        let colors = Page::new(&[css]).colors(&["theme-dark"], true, ["x"]);
-        colors[0].1.map(|color| color.to_string())
+        let dom = Dom::read("html\n  head\n  body.theme-dark");
+        let mut styles = Sheets::new(&[css]).on(&dom, true);
+        styles.color(2, "x").map(|color| color.to_string())
     }
 
     #[test]

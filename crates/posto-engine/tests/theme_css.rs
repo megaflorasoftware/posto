@@ -1,7 +1,7 @@
 //! Holds `theme::css` to what Chromium says, as `scripts/golden/theme-css.mjs`
 //! recorded it.
 
-use posto_engine::theme::css::Page;
+use posto_engine::theme::css::{dom::Dom, Sheets};
 use serde::Deserialize;
 
 #[derive(Deserialize)]
@@ -25,9 +25,11 @@ fn alike(one: [u8; 4], other: [u8; 4]) -> bool {
 fn reads_what_chromium_reads() {
     let cases: Vec<Case> = serde_json::from_str(include_str!("golden/theme_css.json")).unwrap();
     assert!(cases.len() > 100);
+    let dom = Dom::read("html\n  head\n  body.theme-dark");
     let mut wrong = Vec::new();
     for Case { css, color } in cases {
-        let read = Page::new(&[&css]).colors(&["theme-dark"], true, ["x"])[0].1;
+        let mut styles = Sheets::new(&[&css]).on(&dom, true);
+        let read = styles.color(2, "x");
         let read = read.map(|color| [color.red, color.green, color.blue, color.alpha]);
         let same = match (read, color) {
             (Some(read), Some(color)) => alike(read, color),
