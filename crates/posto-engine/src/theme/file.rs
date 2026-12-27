@@ -1,0 +1,125 @@
+use super::{Color, ThemeColors};
+use serde::{Deserialize, Serialize};
+use std::collections::BTreeMap;
+
+/// Colors by the names of their variables.
+pub type ColorSet = BTreeMap<String, String>;
+
+/// A theme as Posto keeps it: its colors in light, in dark or in both. An
+/// Obsidian theme becomes one by reading what its stylesheet comes down to.
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
+pub struct ThemeFile {
+    /// Its repository, `owner/name`, or one word for those that come with Posto.
+    pub id: String,
+    pub name: String,
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub author: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub light: Option<ColorSet>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub dark: Option<ColorSet>,
+}
+
+impl ThemeFile {
+    pub fn has(&self, dark: bool) -> bool {
+        self.side(dark).is_some()
+    }
+
+    fn side(&self, dark: bool) -> Option<&ColorSet> {
+        match dark {
+            true => self.dark.as_ref(),
+            false => self.light.as_ref(),
+        }
+    }
+
+    /// Its colors in light or in dark, if it has those.
+    pub fn colors(&self, dark: bool) -> Option<ThemeColors> {
+        let set = self.side(dark)?;
+        Some(ThemeColors::resolve(dark, |key| {
+            set.get(key).and_then(|value| Color::parse(value))
+        }))
+    }
+}
+
+/// What Posto looks like without any other theme, and with one that's gone.
+pub const DEFAULT_THEME: &str = "posto";
+
+/// The themes that come with Posto, its own first. See `themes/NOTICE.md`.
+pub fn bundled() -> Vec<ThemeFile> {
+    [
+        include_str!("../../themes/posto.json"),
+        include_str!("../../themes/catppuccin.json"),
+        include_str!("../../themes/flexoki.json"),
+        include_str!("../../themes/github.json"),
+        include_str!("../../themes/gruvbox.json"),
+        include_str!("../../themes/nord.json"),
+        include_str!("../../themes/rose-pine.json"),
+    ]
+    .map(|text| serde_json::from_str(text).expect("bundled themes are valid"))
+    .into()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::super::Token;
+    use super::*;
+
+    #[test]
+    fn bundled_themes_have_both_sides_and_only_known_colors() {
+        let themes = bundled();
+        assert_eq!(themes[0].id, DEFAULT_THEME);
+        for theme in &themes {
+            for dark in [false, true] {
+                let set = theme.side(dark).expect(&theme.id);
+                for (key, value) in set {
+                    let known = Token::ALL.iter().any(|token| token.key() == key);
+                    assert!(known, "{}: {key}", theme.id);
+                    assert!(Color::parse(value).is_some(), "{}: {key}", theme.id);
+                }
+            }
+        }
+    }
+
+    /// Posto's own theme is where to look up what a color is.
+    #[test]
+    fn posto_sets_every_color() {
+        let posto = &bundled()[0];
+        for token in Token::ALL {
+            for dark in [false, true] {
+                let set = posto.side(dark).unwrap();
+                assert!(set.contains_key(token.key()), "{}", token.key());
+            }
+        }
+    }
+
+    #[test]
+    fn bundled_themes_are_readable() {
+        for theme in bundled() {
+            for dark in [false, true] {
+                let colors = theme.colors(dark).unwrap();
+                let on = |text: Token, below: Token, least: f32| {
+                    let page = colors.get(Token::BackgroundPrimary);
+                    let below = colors.get(below).over(page);
+                    let contrast = colors.get(text).over(below).contrast(below);
+                    let id = &theme.id;
+                    assert!(
+                        contrast >= least,
+                        "{id} {dark}: {text:?} on {below}: {contrast}"
+                    );
+                };
+                on(Token::TextNormal, Token::BackgroundPrimary, 4.5);
+                on(Token::TextNormal, Token::BackgroundSecondary, 4.5);
+                on(Token::TextNormal, Token::ModalBackground, 4.5);
+                // Rosé Pine means it to be this quiet.
+                on(Token::TextMuted, Token::BackgroundPrimary, 2.5);
+                on(Token::TextMuted, Token::BackgroundSecondary, 2.5);
+                on(Token::TextOnAccent, Token::InteractiveAccent, 2.5);
+                on(
+                    Token::NavItemColorActive,
+                    Token::NavItemBackgroundActive,
+                    2.5,
+                );
+            }
+        }
+    }
+}

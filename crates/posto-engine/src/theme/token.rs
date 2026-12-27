@@ -1,0 +1,377 @@
+//! The design system's colors. Each is a CSS variable that Obsidian documents
+//! for its themes, by the same name and for the same purpose, so an Obsidian
+//! theme is a Posto theme. Posto has no colors of its own beside these.
+//!
+//! <https://docs.obsidian.md/Reference/CSS+variables/CSS+variables>
+
+use super::Color;
+
+/// Where a color comes from when a theme doesn't set it, or can't be read.
+#[derive(Clone, Copy, Debug)]
+pub(super) enum Otherwise {
+    /// Obsidian's own, in light and dark.
+    Plain(u32, u32),
+    Same(Token),
+    /// Another color, with only this much of it.
+    Faded(Token, f32),
+}
+
+/// What has to be true of a color for the app to stay usable.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(super) enum Role {
+    /// Lies below other things, so nothing may show through it.
+    Surface,
+    /// Can't be lost against the page.
+    Text,
+    /// Marks where a control is.
+    Outline,
+    /// Has to be read on [`Token::InteractiveAccent`].
+    OnAccent,
+    /// Has to be read on [`Token::NavItemBackgroundActive`].
+    OnActive,
+    /// Lies on or between other things, and may well be transparent.
+    Tint,
+}
+
+macro_rules! tokens {
+    ($($(#[doc = $about:literal])* $name:ident = $key:literal, $role:ident, $otherwise:expr;)+) => {
+        /// A color of the design system.
+        #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+        pub enum Token {
+            $($(#[doc = $about])* $name,)+
+        }
+
+        impl Token {
+            pub const ALL: &[Self] = &[$(Self::$name,)+];
+
+            /// The variable's name, without the dashes before it.
+            pub const fn key(self) -> &'static str {
+                match self {
+                    $(Self::$name => $key,)+
+                }
+            }
+
+            pub(super) const fn role(self) -> Role {
+                match self {
+                    $(Self::$name => Role::$role,)+
+                }
+            }
+
+            pub(super) const fn otherwise(self) -> Otherwise {
+                use Otherwise::*;
+                use Token::*;
+                match self {
+                    $(Self::$name => $otherwise,)+
+                }
+            }
+        }
+    };
+}
+
+tokens! {
+    // Surfaces
+
+    /// The page: the editor, and what's in cards.
+    BackgroundPrimary = "background-primary", Surface, Plain(0xffffffff, 0x1c1c1cff);
+    /// What stands out from the page: a pane's toolbar, an image's place.
+    BackgroundPrimaryAlt = "background-primary-alt", Surface, Faded(TextNormal, 0.04);
+    /// Around the page: the window's header, sidebars and strips.
+    BackgroundSecondary = "background-secondary", Surface, Faded(TextNormal, 0.03);
+    /// What stands out from the sidebars: the track of the pane switch.
+    BackgroundSecondaryAlt = "background-secondary-alt", Surface, Faded(TextNormal, 0.08);
+    /// Menus, popovers and what's being dragged.
+    ModalBackground = "modal-background", Surface, Same(BackgroundPrimary);
+    /// Labels and buttons on top of a picture, whatever the picture is.
+    BackgroundModifierMessage = "background-modifier-message", Tint, Plain(0x000000e6, 0x000000e6);
+
+    // States
+
+    /// Under the pointer.
+    BackgroundModifierHover = "background-modifier-hover", Tint, Faded(TextNormal, 0.067);
+    /// Turned on, chosen, or about to take what's dragged.
+    BackgroundModifierActiveHover = "background-modifier-active-hover", Tint, Faded(InteractiveAccent, 0.15);
+    /// The open file, among others in a list.
+    NavItemBackgroundActive = "nav-item-background-active", Tint, Same(BackgroundModifierActiveHover);
+    /// Its name.
+    NavItemColorActive = "nav-item-color-active", OnActive, Same(TextNormal);
+    /// Behind a mistake, or a button that destroys something.
+    BackgroundModifierError = "background-modifier-error", Surface, Same(TextError);
+    /// Behind good news.
+    BackgroundModifierSuccess = "background-modifier-success", Surface, Same(TextSuccess);
+
+    // Lines
+
+    /// Between panes, around cards.
+    BackgroundModifierBorder = "background-modifier-border", Tint, Faded(TextNormal, 0.12);
+    /// Around a control, such as a text field.
+    BackgroundModifierBorderHover = "background-modifier-border-hover", Outline, Faded(TextNormal, 0.2);
+    /// Around what has the keyboard.
+    BackgroundModifierBorderFocus = "background-modifier-border-focus", Outline, Same(InteractiveAccent);
+    /// A scrollbar's thumb.
+    ScrollbarThumbBg = "scrollbar-thumb-bg", Tint, Faded(TextNormal, 0.1);
+
+    // Controls
+
+    /// A button.
+    InteractiveNormal = "interactive-normal", Surface, Faded(TextNormal, 0.05);
+    /// A button under the pointer.
+    InteractiveHover = "interactive-hover", Surface, Faded(TextNormal, 0.1);
+    /// The main button, and whatever else is to catch the eye.
+    InteractiveAccent = "interactive-accent", Surface, Plain(0x8a5cf5ff, 0x8a5cf5ff);
+    /// The main button under the pointer.
+    InteractiveAccentHover = "interactive-accent-hover", Surface, Same(InteractiveAccent);
+
+    // Text
+
+    /// Text and icons.
+    TextNormal = "text-normal", Text, Plain(0x222222ff, 0xdadadaff);
+    /// What matters less: descriptions, labels, idle buttons.
+    TextMuted = "text-muted", Text, Faded(TextNormal, 0.7);
+    /// What hardly matters: placeholders, what's turned off.
+    TextFaint = "text-faint", Text, Faded(TextNormal, 0.5);
+    /// On the accent, and on other strong colors where it's readable.
+    TextOnAccent = "text-on-accent", OnAccent, Plain(0xffffffff, 0xffffffff);
+    /// Links in the interface, and buttons that are turned on.
+    TextAccent = "text-accent", Text, Same(InteractiveAccent);
+    /// The same under the pointer.
+    TextAccentHover = "text-accent-hover", Text, Same(TextAccent);
+    /// Something is as it should be.
+    TextSuccess = "text-success", Text, Plain(0x08b94eff, 0x44cf6eff);
+    /// Something needs a look.
+    TextWarning = "text-warning", Text, Plain(0xec7500ff, 0xe9973fff);
+    /// Something is wrong.
+    TextError = "text-error", Text, Plain(0xe93147ff, 0xfb464cff);
+    /// Behind selected text.
+    TextSelection = "text-selection", Tint, Faded(InteractiveAccent, 0.33);
+    /// Behind what a search found.
+    TextHighlightBg = "text-highlight-bg", Tint, Plain(0xffd00066, 0xffd00066);
+    /// The text cursor.
+    CaretColor = "caret-color", Text, Same(TextNormal);
+
+    // The body of a page
+
+    /// Links in a page.
+    LinkColor = "link-color", Text, Same(TextAccent);
+    /// Headings, from the largest to the smallest.
+    H1Color = "h1-color", Text, Same(TextNormal);
+    H2Color = "h2-color", Text, Same(TextNormal);
+    H3Color = "h3-color", Text, Same(TextNormal);
+    H4Color = "h4-color", Text, Same(TextNormal);
+    H5Color = "h5-color", Text, Same(TextNormal);
+    H6Color = "h6-color", Text, Same(TextNormal);
+
+    // Code, in a page and in the raw editor
+
+    /// Behind code.
+    CodeBackground = "code-background", Surface, Same(BackgroundPrimaryAlt);
+    /// Code that's nothing in particular.
+    CodeNormal = "code-normal", Text, Same(TextNormal);
+    CodeComment = "code-comment", Text, Same(TextFaint);
+    CodeFunction = "code-function", Text, Plain(0xe0ac00ff, 0xe0de71ff);
+    /// What's special within something else, such as an escape in a string.
+    CodeImportant = "code-important", Text, Plain(0xec7500ff, 0xe9973fff);
+    CodeKeyword = "code-keyword", Text, Plain(0xd53984ff, 0xfa99cdff);
+    CodeOperator = "code-operator", Text, Plain(0xe93147ff, 0xfb464cff);
+    CodeProperty = "code-property", Text, Plain(0x00bfbcff, 0x53dfddff);
+    CodePunctuation = "code-punctuation", Text, Same(TextMuted);
+    CodeString = "code-string", Text, Plain(0x08b94eff, 0x44cf6eff);
+    CodeTag = "code-tag", Text, Plain(0xe93147ff, 0xfb464cff);
+    CodeValue = "code-value", Text, Plain(0x7852eeff, 0xa882ffff);
+}
+
+/// Below this, text can't be made out. A theme may well mean its faint text to
+/// be faint, so only what's as good as invisible is replaced.
+const INVISIBLE: f32 = 1.35;
+/// The same for the line around a control.
+const LOST_OUTLINE: f32 = 1.08;
+/// Below this, what's on a strong color is hard to read.
+const UNREADABLE: f32 = 2.5;
+
+/// All colors of a theme, in light or in dark.
+#[derive(Clone, Debug, PartialEq)]
+pub struct ThemeColors(Vec<Color>);
+
+impl ThemeColors {
+    /// Completes what a theme sets, by the names of its variables.
+    pub fn resolve(dark: bool, set: impl Fn(&str) -> Option<Color>) -> Self {
+        let resolver = Resolver { dark, set };
+        Self(Token::ALL.iter().map(|token| resolver.get(*token)).collect())
+    }
+
+    pub fn get(&self, token: Token) -> Color {
+        self.0[token as usize]
+    }
+
+    /// What can be read on a strong color.
+    pub fn on(&self, token: Token) -> Color {
+        let on_accent = self.get(Token::TextOnAccent);
+        let page = self.get(Token::BackgroundPrimary);
+        readable(on_accent, self.get(token).over(page))
+    }
+}
+
+/// `wanted`, unless it can't be read on `below`.
+fn readable(wanted: Color, below: Color) -> Color {
+    if wanted.over(below).contrast(below) >= UNREADABLE {
+        return wanted;
+    }
+    match Color::WHITE.contrast(below) >= Color::BLACK.contrast(below) {
+        true => Color::WHITE,
+        false => Color::BLACK,
+    }
+}
+
+struct Resolver<F> {
+    dark: bool,
+    set: F,
+}
+
+impl<F: Fn(&str) -> Option<Color>> Resolver<F> {
+    fn get(&self, token: Token) -> Color {
+        let set = (self.set)(token.key()).filter(|color| self.usable(token, *color));
+        let color = set.unwrap_or_else(|| self.otherwise(token));
+        match token.role() {
+            Role::Surface => self.on_page(token, color),
+            Role::OnAccent => readable(color, self.get(Token::InteractiveAccent)),
+            Role::OnActive => {
+                let page = self.get(Token::BackgroundPrimary);
+                let below = self.get(Token::NavItemBackgroundActive);
+                readable(color, below.over(page))
+            }
+            _ => color,
+        }
+    }
+
+    fn otherwise(&self, token: Token) -> Color {
+        match token.otherwise() {
+            Otherwise::Plain(light, dark) => Color::rgba(if self.dark { dark } else { light }),
+            Otherwise::Same(other) => self.get(other),
+            Otherwise::Faded(other, strength) => self.get(other).faded(strength),
+        }
+    }
+
+    /// Without what shows through it. The page itself lies on nothing.
+    fn on_page(&self, token: Token, color: Color) -> Color {
+        match token == Token::BackgroundPrimary || color.is_solid() {
+            true => color,
+            false => color.over(self.get(Token::BackgroundPrimary)),
+        }
+    }
+
+    fn usable(&self, token: Token, color: Color) -> bool {
+        let stands_out = |least: f32| {
+            let page = self.get(Token::BackgroundPrimary);
+            color.over(page).contrast(page) >= least
+        };
+        match token.role() {
+            Role::Surface if token == Token::BackgroundPrimary => color.is_solid(),
+            Role::Surface | Role::Tint => true,
+            Role::Text => stands_out(INVISIBLE),
+            Role::Outline => stands_out(LOST_OUTLINE),
+            Role::OnAccent => color.alpha > 0,
+            Role::OnActive => {
+                let page = self.get(Token::BackgroundPrimary);
+                let below = self.get(Token::NavItemBackgroundActive).over(page);
+                color.over(below).contrast(below) >= UNREADABLE
+            }
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::collections::HashSet;
+
+    fn resolve(dark: bool, set: &[(&str, &str)]) -> ThemeColors {
+        ThemeColors::resolve(dark, |key| {
+            let (_, value) = set.iter().find(|(name, _)| *name == key)?;
+            Color::parse(value)
+        })
+    }
+
+    #[test]
+    fn names_are_unique_and_in_order() {
+        let keys: HashSet<_> = Token::ALL.iter().map(|token| token.key()).collect();
+        assert_eq!(keys.len(), Token::ALL.len());
+        for (index, token) in Token::ALL.iter().enumerate() {
+            assert_eq!(*token as usize, index);
+        }
+    }
+
+    /// Also shows that no color falls back to itself.
+    #[test]
+    fn a_theme_that_sets_nothing_is_usable() {
+        for dark in [false, true] {
+            let colors = resolve(dark, &[]);
+            let page = colors.get(Token::BackgroundPrimary);
+            let text = colors.get(Token::TextNormal);
+            assert!(text.contrast(page) > 7.);
+            for token in Token::ALL {
+                if token.role() == Role::Surface {
+                    assert!(colors.get(*token).is_solid(), "{token:?}");
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn colors_follow_those_they_come_from() {
+        let colors = resolve(true, &[("interactive-accent", "#ff0000")]);
+        assert_eq!(colors.get(Token::LinkColor).to_string(), "#ff0000");
+        assert_eq!(
+            colors.get(Token::NavItemBackgroundActive).to_string(),
+            "#ff000026"
+        );
+    }
+
+    #[test]
+    fn nothing_shows_through_a_surface() {
+        let set = [
+            ("background-primary", "#000000"),
+            ("background-secondary", "#ffffff80"),
+        ];
+        let colors = resolve(true, &set);
+        assert_eq!(
+            colors.get(Token::BackgroundSecondary).to_string(),
+            "#808080"
+        );
+        // Nothing lies below the page.
+        let colors = resolve(true, &[("background-primary", "#00000000")]);
+        assert_eq!(colors.get(Token::BackgroundPrimary).to_string(), "#1c1c1c");
+    }
+
+    #[test]
+    fn replaces_what_cannot_be_seen() {
+        let set = [
+            ("background-primary", "#ffffff"),
+            ("text-normal", "#fefefe"),
+            ("text-muted", "#00000000"),
+            ("background-modifier-border-hover", "#00000000"),
+            // Faint is fine.
+            ("text-faint", "#bbbbbb"),
+        ];
+        let colors = resolve(false, &set);
+        assert_eq!(colors.get(Token::TextNormal).to_string(), "#222222");
+        assert_eq!(colors.get(Token::TextMuted).to_string(), "#222222b3");
+        assert_eq!(colors.get(Token::TextFaint).to_string(), "#bbbbbb");
+        let outline = colors.get(Token::BackgroundModifierBorderHover);
+        assert_eq!(outline.to_string(), "#22222233");
+    }
+
+    #[test]
+    fn text_on_strong_colors_is_readable() {
+        let set = [
+            ("interactive-accent", "#cba6f7"),
+            ("text-on-accent", "#ffffff"),
+            ("background-modifier-error", "#a00000"),
+        ];
+        let colors = resolve(true, &set);
+        assert_eq!(colors.get(Token::TextOnAccent), Color::BLACK);
+        assert_eq!(
+            colors.on(Token::BackgroundModifierError),
+            Color::WHITE,
+            "black isn't readable on dark red"
+        );
+    }
+}

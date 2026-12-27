@@ -33,3 +33,4 @@ pub mod seo_preview;
 pub mod sidebar_tree;
 pub mod site_url;
 pub mod spotlight;
+pub mod theme;

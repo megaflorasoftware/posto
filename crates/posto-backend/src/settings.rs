@@ -1,8 +1,8 @@
 //! Process-wide settings in `<config dir>/settings.json`: the last opened
-//! site, recent sites, each site's work directory, and developer mode.
+//! site, recent sites, each site's work directory, developer mode and themes.
 //! Every window shares them.
 
-use serde::Serialize;
+use serde::{Deserialize, Serialize};
 use std::path::Path;
 use std::sync::{Mutex, MutexGuard, PoisonError};
 
@@ -130,6 +130,41 @@ pub fn get_developer_mode(backend: &Backend) -> bool {
 }
 
 pub fn set_developer_mode(backend: &Backend, enabled: bool) -> Result<(), String> {
+    set(backend, "developer_mode", enabled.into())
+}
+
+/// Whether to be light or dark.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum Appearance {
+    /// As the system is.
+    #[default]
+    System,
+    Light,
+    Dark,
+}
+
+/// The themes to use, by their IDs. One that isn't chosen is `None`.
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct ThemeChoice {
+    pub appearance: Appearance,
+    pub light: Option<String>,
+    pub dark: Option<String>,
+}
+
+pub fn get_theme(backend: &Backend) -> ThemeChoice {
+    read_settings(backend)
+        .get("theme")
+        .and_then(|theme| ThemeChoice::deserialize(theme).ok())
+        .unwrap_or_default()
+}
+
+pub fn set_theme(backend: &Backend, choice: &ThemeChoice) -> Result<(), String> {
+    set(backend, "theme", serde_json::json!(choice))
+}
+
+fn set(backend: &Backend, name: &str, value: serde_json::Value) -> Result<(), String> {
     let _lock = write_lock();
     let path =
         settings_path(backend).ok_or_else(|| "App config directory is unavailable".to_string())?;
@@ -137,7 +172,7 @@ pub fn set_developer_mode(backend: &Backend, enabled: bool) -> Result<(), String
         std::fs::create_dir_all(dir).map_err(|error| error.to_string())?;
     }
     let mut settings = read_settings(backend);
-    settings["developer_mode"] = serde_json::Value::Bool(enabled);
+    settings[name] = value;
     std::fs::write(path, settings.to_string()).map_err(|error| error.to_string())
 }
 
@@ -188,7 +223,27 @@ pub fn set_last_root(backend: &Backend, root: String, work_dir: Option<String>) 
 
 #[cfg(test)]
 mod tests {
-    use super::{saved_work_dir, with_slashes};
+    use super::*;
+    use crate::AppDirs;
+
+    #[test]
+    fn themes_are_kept_beside_other_settings() {
+        let root = tempfile::tempdir().unwrap();
+        let backend = Backend::new(AppDirs::in_root(root.path()));
+        assert_eq!(get_theme(&backend), ThemeChoice::default());
+        set_developer_mode(&backend, true).unwrap();
+        let choice = ThemeChoice {
+            appearance: Appearance::Dark,
+            light: None,
+            dark: Some("nord".to_string()),
+        };
+        set_theme(&backend, &choice).unwrap();
+        assert_eq!(get_theme(&backend), choice);
+        assert!(get_developer_mode(&backend));
+        // Settings by a later version, which this one can't read.
+        set(&backend, "theme", serde_json::json!({"appearance": "sepia"})).unwrap();
+        assert_eq!(get_theme(&backend), ThemeChoice::default());
+    }
 
     #[test]
     fn saved_windows_paths_get_slashes() {

@@ -1,0 +1,216 @@
+//! Obsidian's list of community themes, which is where Posto's come from as
+//! well. The list and the counts of downloads are plain files on the web.
+
+use serde::Deserialize;
+use serde_json::Value;
+use url::Url;
+
+pub const LIST_URL: &str =
+    "https://raw.githubusercontent.com/obsidianmd/obsidian-releases/HEAD/community-css-themes.json";
+pub const DOWNLOADS_URL: &str = "https://releases.obsidian.md/stats/theme";
+
+#[derive(Clone, Debug, PartialEq)]
+pub struct CommunityTheme {
+    /// `owner/name` on GitHub.
+    pub repo: String,
+    pub name: String,
+    pub author: String,
+    /// Where to see a picture of it.
+    pub screenshot: Option<String>,
+    pub light: bool,
+    pub dark: bool,
+    pub downloads: u64,
+}
+
+#[derive(Deserialize)]
+struct Listed {
+    name: String,
+    #[serde(default)]
+    author: String,
+    repo: String,
+    #[serde(default)]
+    screenshot: String,
+    #[serde(default)]
+    modes: Vec<String>,
+}
+
+/// Reads the list, with what's downloaded most first. It's fine without
+/// `downloads`, and an entry that can't be read is left out.
+pub fn read_list(list: &str, downloads: Option<&str>) -> Result<Vec<CommunityTheme>, String> {
+    let listed: Vec<Value> = serde_json::from_str(list).map_err(|error| error.to_string())?;
+    let downloads: Value = downloads
+        .and_then(|text| serde_json::from_str(text).ok())
+        .unwrap_or_default();
+    let theme = |entry: Value| {
+        let entry: Listed = serde_json::from_value(entry).ok()?;
+        let repo = repository(&entry.repo)?;
+        let mode = |name: &str| entry.modes.is_empty() || entry.modes.iter().any(|on| on == name);
+        Some(CommunityTheme {
+            screenshot: (!entry.screenshot.is_empty())
+                .then(|| file_url(&repo, &entry.screenshot))
+                .flatten(),
+            light: mode("light"),
+            dark: mode("dark"),
+            downloads: downloads[&entry.name]["download"].as_u64().unwrap_or(0),
+            repo,
+            name: entry.name,
+            author: entry.author,
+        })
+    };
+    let mut themes: Vec<_> = listed.into_iter().filter_map(theme).collect();
+    themes.sort_by_key(|theme| std::cmp::Reverse(theme.downloads));
+    Ok(themes)
+}
+
+/// Those that match a search, as places in the list: first by name, then by
+/// author. A link to a listed theme's repository finds it as well.
+pub fn search(themes: &[CommunityTheme], query: &str) -> Vec<usize> {
+    let words = fold(query);
+    let words: Vec<&str> = words.split_whitespace().collect();
+    let repo = repository(query);
+    let rank = |theme: &CommunityTheme| {
+        if repo
+            .as_ref()
+            .is_some_and(|repo| repo.eq_ignore_ascii_case(&theme.repo))
+        {
+            return Some(0);
+        }
+        let name = fold(&theme.name);
+        let all = |text: &str| words.iter().all(|word| text.contains(word));
+        match () {
+            _ if words.first().is_none_or(|word| name.starts_with(word)) && all(&name) => Some(0),
+            _ if all(&name) => Some(1),
+            _ if all(&format!("{name} {}", fold(&theme.author))) => Some(2),
+            _ => None,
+        }
+    };
+    let mut found: Vec<_> = themes
+        .iter()
+        .enumerate()
+        .filter_map(|(index, theme)| Some((rank(theme)?, index)))
+        .collect();
+    found.sort();
+    found.into_iter().map(|(_, index)| index).collect()
+}
+
+/// Lowercase and without the accents theme names have, as in "Rosé Pine".
+fn fold(text: &str) -> String {
+    let plain = |letter: char| match letter {
+        'á' | 'à' | 'â' | 'ä' | 'ã' => 'a',
+        'é' | 'è' | 'ê' | 'ë' => 'e',
+        'í' | 'ì' | 'î' | 'ï' => 'i',
+        'ó' | 'ò' | 'ô' | 'ö' | 'õ' => 'o',
+        'ú' | 'ù' | 'û' | 'ü' => 'u',
+        letter => letter,
+    };
+    text.to_lowercase().chars().map(plain).collect()
+}
+
+/// The repository a link or `owner/name` is about.
+pub fn repository(text: &str) -> Option<String> {
+    let text = text.trim().trim_end_matches('/');
+    let path = match text.split_once("github.com/") {
+        Some(("" | "https://" | "http://" | "https://www." | "www.", path)) => path,
+        Some(_) => return None,
+        None => text,
+    };
+    let mut parts = path.split('/');
+    let (owner, name) = (parts.next()?, parts.next()?);
+    let name = name.strip_suffix(".git").unwrap_or(name);
+    // Only a link goes on after the name.
+    if path == text && parts.next().is_some() {
+        return None;
+    }
+    let valid = |part: &str| {
+        let letter = |byte: u8| byte.is_ascii_alphanumeric() || b"-_.".contains(&byte);
+        !part.is_empty() && part.bytes().all(letter) && !part.bytes().all(|byte| byte == b'.')
+    };
+    (valid(owner) && valid(name)).then(|| format!("{owner}/{name}"))
+}
+
+/// Where a theme's stylesheet may be. Old themes only have the second.
+pub fn stylesheet_urls(repo: &str) -> Vec<String> {
+    ["theme.css", "obsidian.css"]
+        .iter()
+        .filter_map(|file| file_url(repo, file))
+        .collect()
+}
+
+fn file_url(repo: &str, path: &str) -> Option<String> {
+    let mut url = Url::parse("https://raw.githubusercontent.com").ok()?;
+    let path = path.trim_start_matches("./").trim_start_matches('/');
+    url.path_segments_mut()
+        .ok()?
+        .extend(repo.split('/'))
+        .push("HEAD")
+        .extend(path.split('/'));
+    Some(url.into())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    const LIST: &str = r#"[
+        {"name": "Nordic", "author": "One", "repo": "one/nordic", "screenshot": "a b.png", "modes": ["dark"]},
+        {"name": "Rosé Pine", "author": "Two", "repo": "two/pine", "screenshot": "./img/x.png", "modes": ["dark", "light"]},
+        {"name": "Obsidian Nord", "author": "Three", "repo": "three/nord", "modes": ["light"], "legacy": true},
+        {"name": "Bad", "repo": "../../etc"},
+        {"nonsense": true}
+    ]"#;
+    const DOWNLOADS: &str =
+        r#"{"Obsidian Nord": {"download": 50}, "Rosé Pine": {"download": 100}}"#;
+
+    #[test]
+    fn reads_the_list() {
+        let themes = read_list(LIST, Some(DOWNLOADS)).unwrap();
+        let names: Vec<_> = themes.iter().map(|theme| theme.name.as_str()).collect();
+        assert_eq!(names, ["Rosé Pine", "Obsidian Nord", "Nordic"]);
+        assert_eq!(
+            themes[0].screenshot.as_deref(),
+            Some("https://raw.githubusercontent.com/two/pine/HEAD/img/x.png")
+        );
+        assert!(themes[2].screenshot.as_ref().unwrap().ends_with("a%20b.png"));
+        assert!(themes[2].dark && !themes[2].light);
+        // It's as good without the counts.
+        assert_eq!(read_list(LIST, None).unwrap().len(), 3);
+        assert_eq!(read_list(LIST, Some("<html>")).unwrap().len(), 3);
+        assert!(read_list("<html>", None).is_err());
+    }
+
+    #[test]
+    fn finds_themes() {
+        let themes = read_list(LIST, Some(DOWNLOADS)).unwrap();
+        let names = |query: &str| {
+            let found = search(&themes, query);
+            found
+                .into_iter()
+                .map(|index| themes[index].name.as_str())
+                .collect::<Vec<_>>()
+        };
+        assert_eq!(names(""), ["Rosé Pine", "Obsidian Nord", "Nordic"]);
+        assert_eq!(names("nord"), ["Nordic", "Obsidian Nord"]);
+        assert_eq!(names("rose pine"), ["Rosé Pine"]);
+        assert_eq!(names("three"), ["Obsidian Nord"]);
+        assert_eq!(names("https://github.com/Two/pine"), ["Rosé Pine"]);
+        assert!(names("missing").is_empty());
+    }
+
+    #[test]
+    fn reads_repositories() {
+        for (text, repo) in [
+            ("kepano/obsidian-minimal", Some("kepano/obsidian-minimal")),
+            ("https://github.com/a/b", Some("a/b")),
+            ("https://github.com/a/b.git", Some("a/b")),
+            (" github.com/a/b/tree/main/src ", Some("a/b")),
+            ("nord", None),
+            ("a/b/c", None),
+            ("../..", None),
+            ("light / dark", None),
+            ("https://example.com/a/b", None),
+            ("https://evil.example/github.com/a/b", None),
+        ] {
+            assert_eq!(repository(text).as_deref(), repo, "{text}");
+        }
+    }
+}
