@@ -3,8 +3,11 @@
 
 use super::body::{BodyEditor, BodyEvent};
 use super::components::unknown_fields;
+use super::facts::read_facts;
 use super::props::{unparsed_props, ChipEvent, ChipForm, DocumentContext, PropsEvent, PropsForm};
 use crate::form::FormLayout;
+use crate::media::MediaIndex;
+use crate::rich_text::components::{Arrange, Facts, Picture};
 use crate::rich_text::{NodeHost, NodeId, NodeRef};
 use crate::ui::{preview_image, ImagePreview};
 use gpui_kit::{prelude::*, *};
@@ -14,13 +17,17 @@ use posto_core::project::adapter::ComponentFields;
 use posto_core::shortcodes::{inline_component, TagForm};
 use posto_core::{BodySyntax, Field};
 use posto_engine::component_props::{split_content, with_content};
+use posto_engine::form::Control;
 use posto_engine::media::files::Reference;
-use posto_richtext::model::{Node, NodeKind};
+use posto_richtext::markdown::serialize;
+use posto_richtext::model::content::create_and_fill;
+use posto_richtext::model::{Attrs, Node, NodeKind};
 use serde::Deserialize as _;
 use serde_json::Value;
 use std::cell::RefCell;
 use std::collections::HashMap;
 use std::rc::Rc;
+use std::sync::Arc;
 
 /// The longest side images in the body are prepared for, in pixels.
 const IMAGE_RESOLUTION: u32 = 1600;
@@ -35,6 +42,8 @@ pub struct BodyHost {
     cards: RefCell<HashMap<NodeId, Entity<PropsForm>>>,
     chips: RefCell<HashMap<NodeId, Entity<ChipForm>>>,
     syntax: RefCell<BodySyntax>,
+    /// How the components lay out what's in them.
+    arrangements: RefCell<HashMap<String, Arrange>>,
 }
 
 impl BodyHost {
@@ -50,6 +59,7 @@ impl BodyHost {
             cards: RefCell::default(),
             chips: RefCell::default(),
             syntax: RefCell::new(syntax),
+            arrangements: RefCell::default(),
         }
     }
 
@@ -67,6 +77,10 @@ impl BodyHost {
         *self.components.borrow_mut() = components;
         // Their slots depend on the component, so start them over.
         self.chips.borrow_mut().clear();
+    }
+
+    pub fn set_arrangements(&self, arrangements: HashMap<String, Arrange>) {
+        *self.arrangements.borrow_mut() = arrangements;
     }
 
     pub fn components(&self) -> Components {
@@ -100,6 +114,58 @@ impl BodyHost {
 }
 
 impl NodeHost for BodyHost {
+    fn facts(&self, target: NodeRef, node: &Node, window: &mut Window, cx: &mut App) -> Facts {
+        let id = target.id;
+        // The form knows what each prop is, so it's made for every component.
+        let shown = self.card_form(target, node, window, cx).is_some();
+        let form = self.cards.borrow().get(&id).cloned();
+        let name = node.attrs.get("name").and_then(Value::as_str);
+        let name = name.unwrap_or_default().to_string();
+        let Some(form) = form else {
+            return Facts {
+                name: name.into(),
+                has_props: shown,
+                ..Facts::default()
+            };
+        };
+        let fields = form.read(cx).fields().clone();
+        let (rows, values) = {
+            let fields = fields.read(cx);
+            (fields.rows(), fields.form().values().clone())
+        };
+        let site = self.document.borrow().site.clone();
+        let mut facts = read_facts(&name, &rows, &values, cx);
+        facts.has_props = shown;
+        facts.picture = rows.iter().find_map(|row| match &row.control {
+            Control::Image(image) => Some(Picture {
+                path: image.preview_path.clone()?,
+            }),
+            Control::ImageLibraryReference { value, library } => {
+                let entry = value.as_ref()?.as_str()?;
+                let index = site.read(cx).media.clone();
+                let library = MediaIndex::library(&index, library, cx);
+                let mut assets = library.assets.iter();
+                let asset = assets.find(|asset| asset.entry_id == entry)?;
+                Some(Picture {
+                    path: asset.image_path.clone().or(asset.image_url.clone())?,
+                })
+            }
+            _ => None,
+        });
+        facts
+    }
+
+    fn arrange(&self, component: &str) -> Arrange {
+        let arrangements = self.arrangements.borrow();
+        arrangements.get(component).copied().unwrap_or_default()
+    }
+
+    fn source(&self, node: &Node) -> String {
+        let doc = create_and_fill(NodeKind::Doc, &Attrs::new(), vec![Arc::new(node.clone())]);
+        let doc = doc.map(|doc| serialize(&doc, &self.syntax.borrow()));
+        doc.unwrap_or_default().trim().to_string()
+    }
+
     fn image(&self, src: &str, window: &mut Window, cx: &mut App) -> ImagePreview {
         match self.image_path(src, cx) {
             Some(path) => preview_image(&path, IMAGE_RESOLUTION, window, cx),

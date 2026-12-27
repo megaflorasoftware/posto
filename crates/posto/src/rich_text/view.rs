@@ -1,8 +1,9 @@
 //! The rich text editor: keyboard, mouse and input methods over an
 //! [`EditorState`].
 
+use super::components::ComponentView;
 use super::document::{render_document, Frame};
-use super::drop::{locate, DropLocation, NodeBoxes};
+use super::drop::{locate, locate_block, DropLocation, NodeBoxes};
 use super::find::Find;
 use super::input_context::InputContext;
 use super::keys::{self, Press, TextFieldKey};
@@ -33,6 +34,7 @@ use std::rc::Rc;
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 
+pub(super) mod components;
 mod page;
 
 const BLINK: Duration = Duration::from_millis(530);
@@ -73,6 +75,8 @@ struct DragOver {
     /// The node, when it comes from this document.
     source: Option<NodeId>,
     location: Option<DropLocation>,
+    /// The component it would go into.
+    into: Option<Bounds<Pixels>>,
 }
 
 pub struct RichText {
@@ -117,6 +121,7 @@ pub struct RichText {
     /// The misspelled word the context menu was opened on, and what it reads,
     /// until the document changes.
     menu_word: Option<(Range<usize>, String)>,
+    views: components::Views,
 }
 
 impl EventEmitter<RichTextEvent> for RichText {}
@@ -175,6 +180,7 @@ impl RichText {
             spelling_task: None,
             typing: false,
             menu_word: None,
+            views: components::Views::default(),
         };
         editor.check_spelling(cx);
         editor
@@ -209,6 +215,7 @@ impl RichText {
     pub fn dispatch(&mut self, transaction: Transaction, cx: &mut Context<Self>) {
         self.reveal_caret |= transaction.meta.scroll_into_view;
         let state = self.state.apply(transaction);
+        let state = self.keep_selection_visible(state, cx);
         self.set_state(state, cx);
     }
 
@@ -324,6 +331,9 @@ impl RichText {
     }
 
     pub fn press_key(&mut self, press: &Press, cx: &mut Context<Self>) {
+        if self.component_key(press, cx) {
+            return;
+        }
         let result = keymap::handle_key_in(&self.state, press.key, &self.boxes);
         let before = self.state.selection;
         self.set_state(result.state, cx);
@@ -393,6 +403,7 @@ impl RichText {
             let mut transaction = self.state.tr();
             transaction.set_selection(selection);
             self.dispatch(transaction, cx);
+            self.reveal_selected(cx);
         }
     }
 
@@ -493,6 +504,13 @@ impl RichText {
     /// was typed (`# `, `**bold**`) into formatting.
     fn type_text(&mut self, range: Option<Range<usize>>, text: &str, cx: &mut Context<Self>) {
         let selection = self.state.selection;
+        // A stray key must not replace a whole component.
+        if selection.is_node()
+            && self.is_component(selection.from())
+            && ComponentView::get(cx) != ComponentView::Current
+        {
+            return;
+        }
         let Range {
             start: from,
             end: to,
@@ -719,20 +737,36 @@ impl RichText {
             }
             return;
         }
-        let location = self.locate(pointer, source);
+        self.begin_component_drag(pointer, source, cx);
+        let (location, into) = self.locate(pointer, source, cx);
         self.drag_over = Some(DragOver {
             pointer,
             source,
             location,
+            into,
         });
         self.scroll_near_edge(cx);
         cx.notify();
     }
 
-    fn locate(&self, pointer: Point<Pixels>, source: Option<NodeId>) -> Option<DropLocation> {
+    /// Where it would land, and in which component.
+    fn locate(
+        &self,
+        pointer: Point<Pixels>,
+        source: Option<NodeId>,
+        cx: &App,
+    ) -> (Option<DropLocation>, Option<Bounds<Pixels>>) {
         let source = source.and_then(|source| self.ids.position(source));
         let doc = &self.state.doc;
-        locate(doc, &self.nodes, &self.boxes, self.bounds, pointer, source)
+        let (nodes, boxes) = (&self.nodes, &self.boxes);
+        if let Some(source) = source.filter(|source| self.is_component(*source)) {
+            if ComponentView::get(cx) != ComponentView::Current {
+                return locate_block(doc, nodes, boxes, self.bounds, pointer, source)
+                    .map_or((None, None), |(location, into)| (Some(location), into));
+            }
+        }
+        let location = locate(doc, nodes, boxes, self.bounds, pointer, source);
+        (location, None)
     }
 
     /// Ends a drag over the document, returning where it was dropped.
@@ -753,6 +787,11 @@ impl RichText {
             block_boundary,
             ..
         } = location;
+        if ComponentView::get(cx) != ComponentView::Current && self.is_component(source) {
+            self.focus.focus(window, cx);
+            self.move_component(source, position, cx);
+            return;
+        }
         let moved = body_node_move_transaction(&self.state, source, position, block_boundary);
         if let Some(transaction) = moved {
             self.dispatch(transaction, cx);
@@ -825,9 +864,9 @@ impl RichText {
         self.scroll.set_offset(point(offset.x, y));
         let source = over.and_then(|over| over.source);
         if over.is_some() {
-            let location = self.locate(pointer, source);
+            let (location, into) = self.locate(pointer, source, cx);
             if let Some(over) = &mut self.drag_over {
-                over.location = location;
+                (over.location, over.into) = (location, into);
             }
         } else {
             self.select_to_pointer(cx);
@@ -1039,9 +1078,11 @@ impl Render for RichText {
         self.nodes.clear();
         if !cx.has_active_drag() {
             self.drag_over = None;
+            self.end_component_drag();
         }
         let over = self.drag_over.as_ref();
         let drop_caret = over.and_then(|over| over.location).map(|at| at.caret);
+        let drop_into = over.and_then(|over| over.into);
         let focused = self.focus.is_focused(window);
         let selection = self.state.selection;
         let frame = Frame {
@@ -1061,6 +1102,11 @@ impl Render for RichText {
             ids: &self.ids,
             folded: &self.folded,
             blur: self.blur,
+            view: ComponentView::get(cx),
+            width: self.bounds.size.width,
+            unfolded: &self.views.unfolded,
+            opened: self.opened_component(cx),
+            small: self.views.is_small(cx),
         };
         let document = render_document(&frame, window, cx);
         let editor = cx.entity();
@@ -1070,6 +1116,7 @@ impl Render for RichText {
                 move |bounds, _, cx| {
                     editor.update(cx, |editor, cx| {
                         editor.bounds = bounds;
+                        editor.settle_components(cx);
                         editor.scroll_to_caret(cx)
                     })
                 }
@@ -1079,6 +1126,10 @@ impl Render for RichText {
                 let selecting = self.dragging.is_some();
                 let primary = cx.theme().primary;
                 move |bounds, _, window, cx| {
+                    if let Some(into) = drop_into {
+                        let border = outline(into, primary.opacity(0.35), BorderStyle::Solid);
+                        window.paint_quad(border.corner_radii(px(8.)));
+                    }
                     if let Some(caret) = drop_caret {
                         window.paint_quad(fill(caret, primary).corner_radii(px(1.5)));
                     }
@@ -1098,6 +1149,10 @@ impl Render for RichText {
             .w_full()
             .min_h_full()
             .p_4()
+            // Room to scroll while cards are drawn small.
+            .when_some(self.views.padding(), |page, (top, bottom)| {
+                page.pt(top + px(16.)).pb(bottom)
+            })
             .cursor_text()
             .on_mouse_down(MouseButton::Left, cx.listener(Self::press))
             .on_mouse_down(MouseButton::Right, cx.listener(Self::context_click))
@@ -1182,6 +1237,7 @@ fn follow_selection(editor: &Entity<RichText>, window: &mut Window) {
 #[allow(clippy::single_range_in_vec_init)]
 mod spelling_tests {
     use super::RichText;
+    use crate::rich_text::components::{Arrange, Facts};
     use crate::rich_text::nodes::{NodeHost, NodeRef};
     use crate::rich_text::spelling::IgnoreSpelling;
     use crate::spelling::Spelling;
@@ -1208,6 +1264,18 @@ mod spelling_tests {
         }
 
         fn image(&self, _: &str, _: &mut Window, _: &mut App) -> ImagePreview {
+            unreachable!()
+        }
+
+        fn facts(&self, _: NodeRef, _: &Node, _: &mut Window, _: &mut App) -> Facts {
+            unreachable!()
+        }
+
+        fn arrange(&self, _: &str) -> Arrange {
+            unreachable!()
+        }
+
+        fn source(&self, _: &Node) -> String {
             unreachable!()
         }
 

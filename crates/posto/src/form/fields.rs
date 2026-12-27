@@ -4,6 +4,7 @@ use super::controls::{Control as ControlState, Range, Slot};
 use super::image::{image_button, takes_image};
 use super::number::number_field;
 use crate::media::MediaDrag;
+use crate::rich_text::components::ComponentView;
 use crate::site::{SiteEvent, SiteSession};
 use crate::spelling;
 use crate::ui::Thumbnail;
@@ -23,7 +24,7 @@ use posto_engine::form::{
     ImageControl, Unsaved,
 };
 use posto_engine::media::files::page_media;
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::rc::Rc;
 use std::sync::Arc;
 
@@ -114,6 +115,8 @@ pub struct FieldForm {
     pub(super) controls: HashMap<String, ControlState>,
     /// Last frame's controls, until this frame claims them.
     pub(super) previous: HashMap<String, ControlState>,
+    /// Optional props shown though they're empty, in [`FieldForm::is_list`].
+    revealed: HashSet<String>,
     _site: Subscription,
 }
 
@@ -152,6 +155,7 @@ impl FieldForm {
             showing: None,
             controls: HashMap::new(),
             previous: HashMap::new(),
+            revealed: HashSet::new(),
             _site: subscription,
         };
         this.refresh(cx);
@@ -172,6 +176,16 @@ impl FieldForm {
 
     pub fn form(&self) -> &Form {
         &self.form
+    }
+
+    pub fn rows(&self) -> Rc<[FieldRow]> {
+        self.rows.clone()
+    }
+
+    /// Whether props are a list of names and values, for the component views
+    /// being tried.
+    pub(super) fn is_property_list(&self, cx: &App) -> bool {
+        self.layout == FormLayout::Card && ComponentView::get(cx) != ComponentView::Current
     }
 
     /// The values here that couldn't be saved, by file: this form's, called
@@ -279,6 +293,9 @@ impl FieldForm {
             .map(|action| self.action(row, &id, action, cx))
             .collect();
         let open = row.label.is_some().then(|| self.open_media(row, &id, cx));
+        if self.is_property_list(cx) && row.path.len() == 1 {
+            return property(row, control, actions, cx);
+        }
         let wide = matches!(row.control, Control::List(_) | Control::Object { .. });
         let shown = self.showing.take_if(|(key, _)| *key == row.key);
         let theme = cx.theme();
@@ -855,6 +872,9 @@ impl Render for FieldForm {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         self.previous = std::mem::take(&mut self.controls);
         let rows = self.rows.clone();
+        if self.is_property_list(cx) {
+            return self.property_list(&rows, window, cx);
+        }
         let children: Vec<_> = rows
             .iter()
             .filter(|row| !self.only_editable || !is_fixed(row))
@@ -876,6 +896,123 @@ impl Render for FieldForm {
                 .children(children),
         }
     }
+}
+
+impl FieldForm {
+    /// Each prop on a line, pictures first. Optional ones without a value are
+    /// only named, and added with a click.
+    fn property_list(
+        &mut self,
+        rows: &Rc<[FieldRow]>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> Div {
+        let (shown, hidden): (Vec<_>, Vec<_>) = rows.iter().partition(|row| {
+            let wanted = row.required || row.error.is_some() || !is_blank(&row.control);
+            wanted || self.revealed.contains(&row.key)
+        });
+        // One that's emptied while it's edited doesn't go away.
+        self.revealed
+            .extend(shown.iter().map(|row| row.key.clone()));
+        let picture = |row: &&FieldRow| {
+            matches!(
+                row.control,
+                Control::Image(_) | Control::ImageLibraryReference { .. }
+            )
+        };
+        let (pictures, rest): (Vec<_>, Vec<_>) = shown.into_iter().partition(picture);
+        let children: Vec<_> = (pictures.into_iter().chain(rest))
+            .map(|row| self.row(row, row.key.clone(), window, cx))
+            .collect();
+        self.previous.clear();
+        let muted = cx.theme().muted_foreground;
+        let add = (!hidden.is_empty()).then(|| {
+            h_flex()
+                .flex_wrap()
+                .gap_1()
+                .child(div().w(LABEL).text_xs().text_color(muted).child("Add"))
+                .children(hidden.into_iter().map(|row| {
+                    let key = row.key.clone();
+                    let label = field_label(row).to_string();
+                    Button::new(SharedString::from(format!("reveal-{key}")))
+                        .outline()
+                        .xsmall()
+                        .icon(IconName::Plus)
+                        .accessibility_label(format!("Add {label}"))
+                        .label(label)
+                        .on_click(cx.listener(move |this, _, _, cx| {
+                            this.revealed.insert(key.clone());
+                            cx.notify();
+                        }))
+                }))
+        });
+        v_flex().w_full().gap_2().children(children).children(add)
+    }
+}
+
+/// How wide the names of props are.
+const LABEL: Pixels = px(84.);
+
+fn is_blank(control: &Control) -> bool {
+    match control {
+        Control::Text { value, .. }
+        | Control::LongText { value }
+        | Control::Date { value, .. }
+        | Control::Unsupported { value } => value.is_empty(),
+        Control::Number { text, .. } => text.is_empty(),
+        Control::Select { value, .. } | Control::Reference { value, .. } => value.is_none(),
+        Control::Image(image) => image.value.is_empty(),
+        Control::ImageLibraryReference { value, .. } => value.is_none(),
+        Control::List(list) => list.items.is_empty(),
+        Control::Boolean { checked } => !checked,
+        Control::Object { children } => children.iter().all(|row| is_blank(&row.control)),
+    }
+}
+
+/// A prop's name beside its value, and what's wrong with it below.
+fn property(row: &FieldRow, control: AnyElement, actions: Vec<Button>, cx: &App) -> AnyElement {
+    let theme = cx.theme();
+    let notes = [
+        (&row.inherited, theme.muted_foreground),
+        (&row.description, theme.muted_foreground),
+        (&row.error, theme.danger),
+        (&row.hint, theme.warning),
+    ];
+    let notes = notes.into_iter().filter_map(|(note, color)| {
+        let note = note.clone()?;
+        Some(div().text_xs().text_color(color).child(note))
+    });
+    h_flex()
+        .w_full()
+        .items_start()
+        .gap_1()
+        .child(
+            h_flex()
+                .flex_none()
+                .w(LABEL)
+                .min_h(px(32.))
+                .text_xs()
+                .text_color(theme.muted_foreground)
+                .child(
+                    div()
+                        .min_w_0()
+                        .truncate()
+                        .child(field_label(row).to_string()),
+                )
+                .when(row.required, |label| {
+                    label.child(div().pl_0p5().text_color(theme.danger).child("*"))
+                }),
+        )
+        .child(
+            v_flex()
+                .flex_1()
+                .min_w_0()
+                .gap_1()
+                .child(control)
+                .children(notes),
+        )
+        .children(actions)
+        .into_any_element()
 }
 
 /// Scrolls to where it's drawn, a little below the top.

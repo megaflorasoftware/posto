@@ -1,5 +1,6 @@
 //! The parts of a document that aren't text: images, components and HTML.
 
+use super::components::{Arrange, ComponentView, Facts};
 use super::document::{Frame, TextStyle};
 use super::node_ids::NodeId;
 use super::text_block::InlineContent;
@@ -45,6 +46,12 @@ pub trait NodeHost {
         window: &mut Window,
         cx: &mut App,
     ) -> AnyElement;
+    /// What a component's props say about it.
+    fn facts(&self, target: NodeRef, node: &Node, window: &mut Window, cx: &mut App) -> Facts;
+    /// How a component lays out what's in it.
+    fn arrange(&self, component: &str) -> Arrange;
+    /// What the file has, or will have, for a component.
+    fn source(&self, node: &Node) -> String;
 }
 
 /// A node that a form outside the document edits.
@@ -124,7 +131,12 @@ impl Frame<'_> {
                 .flex()
                 .child(self.image(node, position, window, cx).0)
                 .into_any_element(),
-            NodeKind::MdxComponent => self.card(node, position, style, window, cx),
+            NodeKind::MdxComponent => match self.view {
+                ComponentView::Current => self.card(node, position, style, window, cx),
+                ComponentView::Cards => self.card_a(node, position, style, window, cx),
+                ComponentView::Page => self.page_component(node, position, style, window, cx),
+                ComponentView::Outline => self.outline_component(node, position, style, window, cx),
+            },
             NodeKind::HtmlBlock => div()
                 .flex()
                 .child(self.chip(node, position, cx))
@@ -287,7 +299,7 @@ impl Frame<'_> {
         selectable.child(header).children(rows).into_any_element()
     }
 
-    fn reference(&self, position: usize) -> NodeRef {
+    pub(super) fn reference(&self, position: usize) -> NodeRef {
         NodeRef {
             editor: self.editor.clone(),
             id: self.ids.at(position).unwrap_or(NodeId(0)),

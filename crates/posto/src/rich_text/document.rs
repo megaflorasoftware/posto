@@ -1,5 +1,6 @@
 //! Turning the document tree into elements.
 
+use super::components::ComponentView;
 use super::drop::NodeBoxes;
 use super::node_ids::{NodeId, NodeIds};
 use super::nodes::NodeHost;
@@ -50,6 +51,15 @@ pub struct Frame<'a> {
     pub folded: &'a HashSet<NodeId>,
     /// How far out of focus to draw the text.
     pub blur: Pixels,
+    pub view: ComponentView,
+    /// About how wide the document is.
+    pub width: Pixels,
+    /// Cards whose props are shown, for [`ComponentView::Cards`].
+    pub unfolded: &'a HashSet<NodeId>,
+    /// The only component shown, for [`ComponentView::Outline`].
+    pub opened: Option<NodeId>,
+    /// A component is being dragged, so the others are drawn small.
+    pub small: bool,
 }
 
 #[derive(Clone)]
@@ -68,6 +78,9 @@ pub fn render_document(frame: &Frame, window: &mut Window, cx: &mut App) -> Div 
     };
     let empty = matches!(&doc.content[..], [only] if only.kind == NodeKind::Paragraph && only.content.is_empty());
     let placeholder = empty.then_some("Start writing…");
+    if let Some(opened) = frame.opened_component(&style, window, cx) {
+        return opened;
+    }
     frame.blocks(doc, 0, &style, BLOCK_GAP, placeholder, window, cx)
 }
 
@@ -113,7 +126,7 @@ impl Frame<'_> {
         v_flex().w_full().children(children)
     }
 
-    fn block(
+    pub(super) fn block(
         &self,
         node: &Node,
         position: usize,
@@ -170,6 +183,21 @@ impl Frame<'_> {
                 .into_any_element(),
             _ => unknown_block(node, cx).into_any_element(),
         }
+    }
+
+    /// A component slot's content, with this between its blocks.
+    pub(super) fn stacked(
+        &self,
+        slot: &Node,
+        start: usize,
+        style: &TextStyle,
+        gap: Pixels,
+        window: &mut Window,
+        cx: &mut App,
+    ) -> Div {
+        let empty = matches!(&slot.content[..], [only] if only.content.is_empty());
+        let placeholder = empty.then_some("Add text…");
+        self.blocks(slot, start, style, gap, placeholder, window, cx)
     }
 
     /// A component slot's content.

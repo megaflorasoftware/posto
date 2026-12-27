@@ -1,15 +1,16 @@
 //! The formatted editor for a file's markdown body, with its toolbar.
 
-use super::components::load_components;
+use super::components::{load_arrangements, load_components};
 use super::find::{FindBar, FIND_HEIGHT};
 use super::host::BodyHost;
 use super::props::DocumentContext;
 use super::toolbar::TOOLBAR_HEIGHT;
 use crate::form::{ImageRequest, MediaReference};
 use crate::media::{path_strings, MediaDrag};
+use crate::rich_text::INSPECTOR;
 use crate::rich_text::{DropLocation, NodeRef, RichText, RichTextEvent};
 use crate::site::{SiteEvent, SiteSession};
-use crate::ui::sticky;
+use crate::ui::{sticky, sticky_bottom};
 use gpui_kit::component::input::{InputEvent, InputState};
 use gpui_kit::component::v_flex;
 use gpui_kit::{prelude::*, *};
@@ -66,6 +67,8 @@ pub struct BodyEditor {
     pub(super) link_input: Entity<InputState>,
     pub(super) editing_link: bool,
     pub(super) find: Option<FindBar>,
+    /// The inspector shows the source rather than the props.
+    pub(super) inspecting_source: bool,
 }
 
 impl EventEmitter<BodyEvent> for BodyEditor {}
@@ -129,6 +132,7 @@ impl BodyEditor {
             link_input,
             editing_link: false,
             find: None,
+            inspecting_source: false,
         };
         this.read_components(cx);
         this
@@ -200,14 +204,22 @@ impl BodyEditor {
             return;
         }
         let (path, imports) = (self.path.clone(), wanted.0.clone());
-        let components = cx
-            .background_executor()
-            .spawn(async move { load_components(source, &path, &imports, &data.schemas.config) });
+        let components = cx.background_executor().spawn(async move {
+            let arrangements = load_arrangements(source, &path, &imports);
+            let config = &data.schemas.config;
+            (
+                load_components(source, &path, &imports, config),
+                arrangements,
+            )
+        });
         self.components_read = Some(wanted);
         self.components = cx.spawn(async move |this, cx| {
-            let components = components.await;
-            this.update(cx, |this, cx| this.show_components(components, cx))
-                .ok();
+            let (components, arrangements) = components.await;
+            this.update(cx, |this, cx| {
+                this.host.set_arrangements(arrangements);
+                this.show_components(components, cx)
+            })
+            .ok();
         });
     }
 
@@ -431,12 +443,13 @@ impl BodyEditor {
 }
 
 impl Render for BodyEditor {
-    fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+    fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let find = self.render_find(cx).map(IntoElement::into_any_element);
         let covered = match find {
             Some(_) => TOOLBAR_HEIGHT + FIND_HEIGHT,
             None => TOOLBAR_HEIGHT,
         };
+        let inspector = self.render_inspector(window, cx);
         div()
             .id("body")
             .relative()
@@ -445,6 +458,7 @@ impl Render for BodyEditor {
             .flex()
             .flex_col()
             .pt(covered)
+            .when(inspector.is_some(), |body| body.pb(INSPECTOR))
             .child(self.drop_targets(super::column().flex_1().child(self.rich.clone()), cx))
             .child(sticky(
                 v_flex()
@@ -452,5 +466,6 @@ impl Render for BodyEditor {
                     .child(self.render_toolbar(cx))
                     .children(find),
             ))
+            .children(inspector.map(sticky_bottom))
     }
 }

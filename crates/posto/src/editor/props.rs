@@ -115,6 +115,10 @@ impl PropsForm {
         self.rows.is_empty()
     }
 
+    pub fn fields(&self) -> &Entity<FieldForm> {
+        &self.form
+    }
+
     fn changed(&mut self, cx: &mut Context<Self>) {
         let values = self.form.read(cx).form().values().clone();
         let props = edited_props(&self.rows, &self.props, &self.values, &values, self.tag);

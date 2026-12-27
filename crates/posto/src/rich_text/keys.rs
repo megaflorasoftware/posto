@@ -55,6 +55,7 @@ pub fn init(cx: &mut App) {
     let page = |down, caret| TextFieldKey::Page(Page { down, caret });
     let mut keys = vec![
         ("enter", "Enter", Nothing),
+        ("escape", "Escape", Nothing),
         ("shift-enter", "Shift-Enter", Nothing),
         ("tab", "Tab", Nothing),
         ("shift-tab", "Shift-Tab", Nothing),
@@ -193,7 +194,9 @@ pub fn handlers<E: InteractiveElement>(element: E, cx: &mut Context<RichText>) -
         this.press_key(press, cx)
     });
     let element = on(element, cx, |this, _: &SelectAll, cx| {
-        this.run(&Command::SelectAll, cx);
+        if !this.select_opened(cx) {
+            this.run(&Command::SelectAll, cx);
+        }
     });
     let element = on(element, cx, |this, _: &Undo, cx| {
         this.run(&Command::Undo, cx);

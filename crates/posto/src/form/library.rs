@@ -1,13 +1,14 @@
 //! A field that names an image in a library: the image, and its details from
 //! the library, which are edited right here.
 
-use super::fields::{FieldForm, FormEvent, FormLayout, ImageRequest, ImageTarget};
+use super::fields::{FieldForm, FormEvent, FormLayout, ImageRequest, ImageTarget, MediaReference};
 use crate::media::MediaIndex;
 use crate::site::SiteSession;
 use crate::ui::Thumbnail;
 use gpui_kit::component::alert::Alert;
+use gpui_kit::component::button::{Button, ButtonVariants as _};
 use gpui_kit::component::notification::Notification;
-use gpui_kit::component::{v_flex, Sizable as _, WindowExt as _};
+use gpui_kit::component::{h_flex, v_flex, ActiveTheme as _, Sizable as _, WindowExt as _};
 use gpui_kit::{prelude::*, *};
 use posto_core::project::media_library::ImageLibraryAsset;
 use posto_core::{MediaLibrary, ValuePath};
@@ -22,6 +23,9 @@ pub struct LibraryField {
     /// The entry's name.
     value: String,
     details: Option<Details>,
+    /// Shows what the image is, and leaves its details to the library: they
+    /// belong to every page that has the image.
+    pub(super) compact: bool,
 }
 
 /// The chosen entry's own fields.
@@ -55,6 +59,7 @@ impl LibraryField {
             library,
             value: String::new(),
             details: None,
+            compact: false,
         }
     }
 
@@ -173,6 +178,91 @@ impl LibraryField {
     }
 }
 
+impl LibraryField {
+    fn render_compact(
+        &mut self,
+        asset: Option<ImageLibraryAsset>,
+        missing: bool,
+        cx: &mut Context<Self>,
+    ) -> Div {
+        let asset = asset.as_ref();
+        let preview = asset.and_then(|asset| asset.image_path.clone().or(asset.image_url.clone()));
+        let alt = asset.and_then(|asset| asset.metadata.get("alt")?.as_str().map(str::to_string));
+        let collection = self.library.collection.clone();
+        let (owner, path) = (self.owner.clone(), self.path.clone());
+        let id = SharedString::from(format!("library-image-{}", self.value));
+        let empty = self.value.is_empty();
+        let thumbnail = Thumbnail::new(preview, 320).contain();
+        let thumbnail = super::image::image_button(id, thumbnail, empty, cx)
+            .w(px(112.))
+            .h(px(72.))
+            .cursor_pointer()
+            .on_click(cx.listener(|this, _, _, cx| this.choose(cx)));
+        let accepts = {
+            let collection = collection.clone();
+            move |drag: &crate::media::MediaDrag| {
+                let entry = drag.entry.as_ref();
+                entry.is_some_and(|(library, _)| *library == collection)
+            }
+        };
+        let dropped = move |drag: &crate::media::MediaDrag, _: &mut Window, cx: &mut App| {
+            if let Some((_, entry)) = &drag.entry {
+                owner
+                    .update(cx, |form, cx| form.set_image(&path, Some(entry), cx))
+                    .ok();
+            }
+        };
+        let thumbnail = super::image::takes_image(thumbnail, accepts, dropped, cx);
+        let reference = MediaReference {
+            library: collection,
+            entry: self.value.clone(),
+        };
+        let muted = cx.theme().muted_foreground;
+        let line = |text: SharedString| div().truncate().text_xs().text_color(muted).child(text);
+        let status = match (missing, alt) {
+            (true, _) => "This image is gone from the library.".into(),
+            (_, Some(alt)) if !alt.is_empty() => alt.into(),
+            _ if empty => "No image".into(),
+            _ => "No alt text".into(),
+        };
+        div().w_full().flex().gap_3().child(thumbnail).child(
+            v_flex()
+                .flex_1()
+                .min_w_0()
+                .gap_1()
+                .when(!empty, |words| {
+                    let name = SharedString::from(self.value.clone());
+                    words.child(div().truncate().text_sm().child(name))
+                })
+                .child(line(status))
+                .child(
+                    h_flex()
+                        .gap_1()
+                        .child(
+                            Button::new("replace-image")
+                                .outline()
+                                .xsmall()
+                                .label(if empty { "Choose…" } else { "Replace…" })
+                                .on_click(cx.listener(|this, _, _, cx| this.choose(cx))),
+                        )
+                        .when(!empty && !missing, |actions| {
+                            actions.child(
+                                Button::new("edit-in-library")
+                                    .ghost()
+                                    .xsmall()
+                                    .label("Edit in library")
+                                    .tooltip("Its alt text is the same wherever the image is used")
+                                    .on_click(cx.listener(move |this, _, _, cx| {
+                                        let event = FormEvent::OpenMedia(reference.clone());
+                                        this.owner.update(cx, |_, cx| cx.emit(event)).ok();
+                                    })),
+                            )
+                        }),
+                ),
+        )
+    }
+}
+
 impl Render for LibraryField {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let index = self.site.read(cx).media.clone();
@@ -182,10 +272,14 @@ impl Render for LibraryField {
             .iter()
             .find(|asset| asset.entry_id == self.value);
         // While the library is read again, what was found before stays.
-        if asset.is_some() || !library.loading {
+        if !self.compact && (asset.is_some() || !library.loading) {
             self.show_details(asset, window, cx);
         }
         let missing = !self.value.is_empty() && !library.loading && asset.is_none();
+        if self.compact {
+            let asset = asset.cloned();
+            return self.render_compact(asset, missing, cx);
+        }
         let preview = asset.and_then(|asset| asset.image_path.clone().or(asset.image_url.clone()));
         let failure = self
             .details

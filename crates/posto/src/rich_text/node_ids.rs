@@ -3,6 +3,7 @@
 
 use posto_richtext::model::{Node, NodeKind};
 use std::collections::BTreeMap;
+use std::ops::Range;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, PartialOrd, Ord)]
 pub struct NodeId(pub u64);
@@ -68,6 +69,29 @@ impl NodeIds {
         self.nodes = found;
     }
 
+    /// The names in the order they'll have once `source` is moved to `target`,
+    /// for a component to keep its own rather than get that of the place.
+    pub fn order_after_move(&self, source: Range<usize>, target: usize) -> Vec<NodeId> {
+        let (moved, rest): (Vec<_>, Vec<_>) =
+            (self.nodes.iter()).partition(|node| source.contains(&node.position));
+        let before = rest.iter().filter(|node| node.position < target).count();
+        let (before, after) = rest.split_at(before);
+        let order = before.iter().chain(&moved).chain(after);
+        order.map(|node| node.id).collect()
+    }
+
+    pub fn assign(&mut self, order: &[NodeId]) {
+        if order.len() != self.nodes.len() {
+            return;
+        }
+        for (node, id) in self.nodes.iter_mut().zip(order) {
+            node.id = *id;
+        }
+        self.by_position = (self.nodes.iter())
+            .map(|node| (node.position, node.id))
+            .collect();
+    }
+
     pub fn at(&self, position: usize) -> Option<NodeId> {
         self.by_position.get(&position).copied()
     }
@@ -126,6 +150,17 @@ mod tests {
         let first = ids(&names);
         names.update(&doc("one and more\n\n<A />\n\n<B />"));
         assert_eq!(ids(&names), first);
+    }
+
+    #[test]
+    fn a_moved_node_keeps_its_name() {
+        let mut names = NodeIds::default();
+        names.update(&doc("<A />\n\n<A />\n\n<A />"));
+        let first = ids(&names);
+        // The first goes between the other two.
+        let order = names.order_after_move(0..1, 2);
+        names.assign(&order);
+        assert_eq!(ids(&names), [first[1], first[0], first[2]]);
     }
 
     #[test]

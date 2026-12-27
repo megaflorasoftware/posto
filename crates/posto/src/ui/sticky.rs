@@ -7,11 +7,21 @@ use gpui_kit::{prelude::*, *};
 pub fn sticky(row: impl IntoElement) -> impl IntoElement {
     div().absolute().inset_0().child(Sticky {
         row: row.into_any_element(),
+        bottom: false,
+    })
+}
+
+/// [`sticky`], at the bottom of what's in view.
+pub fn sticky_bottom(row: impl IntoElement) -> impl IntoElement {
+    div().absolute().inset_0().child(Sticky {
+        row: row.into_any_element(),
+        bottom: true,
     })
 }
 
 struct Sticky {
     row: AnyElement,
+    bottom: bool,
 }
 
 impl Element for Sticky {
@@ -53,7 +63,11 @@ impl Element for Sticky {
             AvailableSpace::MinContent,
         );
         let height = self.row.layout_as_root(available, window, cx).height;
-        let visible_top = window.content_mask().bounds.top();
+        let visible = window.content_mask().bounds;
+        let visible_top = match self.bottom {
+            true => visible.bottom() - height,
+            false => visible.top(),
+        };
         let lowest = (bounds.bottom() - height).max(bounds.top());
         let top = visible_top.clamp(bounds.top(), lowest);
         self.row.prepaint_at(point(bounds.left(), top), window, cx);

@@ -2,9 +2,11 @@
 
 mod body;
 mod components;
+mod facts;
 mod filename;
 mod find;
 mod host;
+mod inspector;
 mod props;
 mod toolbar;
 

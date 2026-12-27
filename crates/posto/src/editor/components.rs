@@ -1,6 +1,7 @@
 //! Components in the body: reading what they take, and inserting them.
 
 use super::body::BodyEditor;
+use crate::rich_text::components::Arrange;
 use crate::ui::Palette;
 use gpui_kit::assets::IconName;
 use gpui_kit::*;
@@ -36,6 +37,24 @@ pub fn load_components(
         }
     }
     components
+}
+
+/// How the components these statements import lay out what's in them. Blocks.
+pub fn load_arrangements(
+    source: &dyn ComponentSchemaSource,
+    document_path: &str,
+    imports: &[String],
+) -> HashMap<String, Arrange> {
+    let bindings = imports
+        .iter()
+        .flat_map(|statement| import_bindings(statement));
+    bindings
+        .filter_map(|import| {
+            let component = source.imported_component(document_path, &import, &NativeIo)?;
+            let text = std::fs::read_to_string(&component.path).ok()?;
+            Some((import.local, Arrange::read(&text)))
+        })
+        .collect()
 }
 
 /// What to say when a component's props aren't all known.

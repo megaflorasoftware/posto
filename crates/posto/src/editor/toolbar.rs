@@ -2,12 +2,15 @@
 
 use super::body::{BodyEditor, BodyEvent};
 use super::column;
+use crate::rich_text::components::ComponentView;
 use crate::ui::icon_toggle;
 use gpui_kit::assets::IconName;
 use gpui_kit::component::button::{Button, ButtonVariants as _};
 use gpui_kit::component::input::Input;
 use gpui_kit::component::popover::Popover;
-use gpui_kit::component::{h_flex, ActiveTheme as _, Disableable as _};
+use gpui_kit::component::{
+    h_flex, ActiveTheme as _, Disableable as _, Selectable as _, Sizable as _,
+};
 use gpui_kit::{prelude::*, *};
 use posto_richtext::commands::active::{active_state, ActiveState};
 use posto_richtext::commands::Command;
@@ -132,6 +135,9 @@ impl BodyEditor {
                     }),
             )
             .child(group(history));
+        // Beside the controls, which scroll in a narrow pane.
+        let switch = self.component_source(cx).is_some();
+        let switch = switch.then(|| div().flex_none().pr_2().child(self.view_switch(cx)));
         div()
             .h(TOOLBAR_HEIGHT)
             .w_full()
@@ -141,7 +147,34 @@ impl BodyEditor {
             // Clicks here must not reach the text underneath, but scrolling must:
             // the page moves under the pointer until this is what it's on.
             .block_mouse_except_scroll()
-            .child(controls)
+            .flex()
+            .items_center()
+            .child(div().flex_1().min_w_0().h_full().child(controls))
+            .children(switch)
+    }
+
+    /// Chooses between the ways to show components that are being tried.
+    fn view_switch(&self, cx: &mut Context<Self>) -> Div {
+        let current = ComponentView::get(cx);
+        let choices = ComponentView::ALL.map(|(view, label, hint)| {
+            Button::new(label)
+                .ghost()
+                .xsmall()
+                .label(label)
+                .tooltip(hint)
+                .accessibility_label(hint)
+                .selected(view == current)
+                .tab_stop(false)
+                .on_click(cx.listener(move |this, _, _, cx| {
+                    cx.set_global(view);
+                    this.rich.update(cx, |rich, cx| rich.reset_views(cx));
+                    cx.notify();
+                }))
+        });
+        group(choices)
+            .p_0p5()
+            .rounded(cx.theme().radius)
+            .bg(cx.theme().muted)
     }
 
     fn control(

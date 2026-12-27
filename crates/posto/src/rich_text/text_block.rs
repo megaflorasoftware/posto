@@ -378,6 +378,30 @@ impl TextBoxes {
             .map(f)
     }
 
+    /// Whether a point is on text, rather than what's around it.
+    pub fn contains(&self, point: Point<Pixels>) -> bool {
+        let boxes = self.0.borrow();
+        boxes.iter().any(|text| text.bounds.contains(&point))
+    }
+
+    /// The start of the first textblock drawn after a position, or the end of
+    /// the last one before it.
+    pub fn next_to(&self, position: usize, after: bool) -> Option<usize> {
+        let boxes = self.0.borrow();
+        let mut ranges = boxes.iter().map(TextBox::range);
+        match after {
+            true => ranges
+                .filter(|text| text.start >= position)
+                .map(|text| text.start)
+                .min(),
+            false => ranges
+                .by_ref()
+                .filter(|text| text.end < position)
+                .map(|text| text.end)
+                .max(),
+        }
+    }
+
     /// The area of the textblocks that start in a range.
     pub fn area(&self, range: &Range<usize>) -> Option<Bounds<Pixels>> {
         let boxes = self.0.borrow();

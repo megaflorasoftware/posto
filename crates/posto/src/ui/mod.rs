@@ -20,5 +20,5 @@ pub use icon_button::{icon_button, icon_toggle, plain_button, quiet_button, stri
 pub use notice::{notify_error, notify_warning};
 pub use palette::{DrawLeading, Palette};
 pub use split::{divider, drag_layer, Split, DIVIDER};
-pub use sticky::sticky;
+pub use sticky::{sticky, sticky_bottom};
 pub use thumbnail::{preview_image, ImagePreview, PublishedSizes, Thumbnail};

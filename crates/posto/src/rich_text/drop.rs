@@ -11,6 +11,8 @@ use std::rc::Rc;
 use std::sync::Arc;
 
 const CARET: Pixels = px(3.);
+/// How much of a container's top and bottom is still beside it, not in it.
+const EDGE: Pixels = px(12.);
 
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct DropLocation {
@@ -51,6 +53,19 @@ impl NodeBoxes {
             }
         };
         canvas(record, |_, _, _, _| {}).absolute().inset_0()
+    }
+
+    pub fn bounds(&self, position: usize) -> Option<Bounds<Pixels>> {
+        self.0.borrow().get(&position).map(|node| node.bounds)
+    }
+
+    #[cfg(test)]
+    fn put(&self, position: usize, bounds: Bounds<Pixels>) {
+        let node = NodeBox {
+            bounds,
+            header: None,
+        };
+        self.0.borrow_mut().insert(position, node);
     }
 
     fn area(&self, range: &Range<usize>) -> Option<Bounds<Pixels>> {
@@ -114,6 +129,129 @@ pub fn locate(
         block_boundary: false,
         caret: Bounds::new(line.origin, size(CARET, line.size.height.max(px(18.)))),
     })
+}
+
+/// Where a dragged component would land, for the views in `components`.
+///
+/// Only places between whole blocks count, never one in a line of text or in
+/// the text of another component: those take components, but nobody means
+/// them. What's around the pointer decides which container it is, and the
+/// nearest child in there on which side of it. Returns the container too, to
+/// show where that is.
+pub fn locate_block(
+    doc: &Arc<Node>,
+    nodes: &NodeBoxes,
+    text: &TextBoxes,
+    content: Bounds<Pixels>,
+    pointer: Point<Pixels>,
+    source: usize,
+) -> Option<(DropLocation, Option<Bounds<Pixels>>)> {
+    let dragged = doc.node_at(source)?;
+    let moving = source..source + dragged.node_size();
+    let area = |range: Range<usize>| match (nodes.area(&range), text.area(&range)) {
+        (Some(a), Some(b)) => Some(a.union(&b)),
+        (a, b) => a.or(b),
+    };
+    let mut holder: (&Node, usize, Option<Bounds<Pixels>>) = (doc, 0, None);
+    'inner: loop {
+        let mut position = holder.1;
+        for child in &holder.0.content {
+            let here = position;
+            position += child.node_size();
+            let holds = child.content.iter().any(|slot| {
+                let mut inside = slot.content.iter();
+                inside.any(|node| node.kind == NodeKind::MdxComponent)
+            });
+            if child.kind != NodeKind::MdxComponent || !holds || here == source {
+                continue;
+            }
+            let Some(bounds) = area(here..position) else {
+                continue;
+            };
+            // Its edges still count as outside of it.
+            let inner = Bounds::from_corners(
+                point(content.left(), bounds.top() + EDGE),
+                point(content.right(), bounds.bottom() - EDGE),
+            );
+            if !inner.contains(&pointer) {
+                continue;
+            }
+            let mut start = here + 1;
+            for slot in &child.content {
+                if slot.can_replace_with(0, 0, dragged.kind, None) {
+                    holder = (slot, start + 1, Some(bounds));
+                    continue 'inner;
+                }
+                start += slot.node_size();
+            }
+        }
+        break;
+    }
+    let (parent, start, bounds) = holder;
+    let mut position = start;
+    let mut children = Vec::with_capacity(parent.content.len());
+    for child in &parent.content {
+        let range = position..position + child.node_size();
+        position = range.end;
+        if let Some(bounds) = area(range.clone()) {
+            children.push((range, bounds));
+        }
+    }
+    let distance = |bounds: &Bounds<Pixels>| {
+        let past = |value: Pixels, low: Pixels, high: Pixels| {
+            (low - value).max(value - high).max(px(0.)).as_f32()
+        };
+        let x = past(pointer.x, bounds.left(), bounds.right());
+        let y = past(pointer.y, bounds.top(), bounds.bottom());
+        x * x + y * y
+    };
+    let nearest = (0..children.len())
+        .min_by(|a, b| distance(&children[*a].1).total_cmp(&distance(&children[*b].1)))?;
+    let (range, near) = &children[nearest];
+    let beside = |other: Option<&(Range<usize>, Bounds<Pixels>)>| {
+        other.is_some_and(|(_, other)| {
+            let overlap = other.bottom().min(near.bottom()) - other.top().max(near.top());
+            overlap > near.size.height * 0.5
+        })
+    };
+    let previous = nearest.checked_sub(1).and_then(|index| children.get(index));
+    let next = children.get(nearest + 1);
+    let across = beside(previous) || beside(next);
+    let before = match across {
+        true => pointer.x < near.center().x,
+        false => pointer.y < near.center().y,
+    };
+    let position = if before { range.start } else { range.end };
+    let other = if before { previous } else { next };
+    let caret = if across {
+        let edge = if before { near.left() } else { near.right() };
+        let x = match other.filter(|_| beside(other)) {
+            Some((_, other)) if before => (other.right() + edge) / 2.,
+            Some((_, other)) => (other.left() + edge) / 2.,
+            None if before => edge - px(5.),
+            None => edge + px(5.),
+        };
+        Bounds::new(
+            point(x - CARET / 2., near.top()),
+            size(CARET, near.size.height),
+        )
+    } else {
+        let edge = if before { near.top() } else { near.bottom() };
+        let y = match other {
+            Some((_, other)) if before => (other.bottom() + edge) / 2.,
+            Some((_, other)) => (other.top() + edge) / 2.,
+            None => edge,
+        };
+        horizontal(*near, y, content)
+    };
+    // Back where it is, there's nothing to show.
+    let stays = moving.start <= position && position <= moving.end;
+    let location = DropLocation {
+        position,
+        block_boundary: true,
+        caret: if stays { Bounds::default() } else { caret },
+    };
+    Some((location, bounds))
 }
 
 fn neighbor(doc: &Arc<Node>, position: usize, node_box: &NodeBox) -> Option<Neighbor> {
@@ -312,7 +450,7 @@ fn horizontal(span: Bounds<Pixels>, y: Pixels, content: Bounds<Pixels>) -> Bound
 
 #[cfg(test)]
 mod tests {
-    use super::{beside_node, nearest_boundary, Neighbor};
+    use super::{beside_node, locate_block, nearest_boundary, Neighbor, NodeBoxes, TextBoxes};
     use gpui_kit::{point, px, size, Bounds, Pixels};
     use posto_richtext::document::LoadedBody;
     use posto_richtext::markdown::BodySyntax;
@@ -404,6 +542,54 @@ mod tests {
         let wide = rect(10., 10., 200., 40.);
         assert_eq!(at(wide, 15., 45.).position, 5);
         assert_eq!(at(wide, 205., 15.).position, 4);
+    }
+
+    /// Two cards side by side in a grid, with a third below the grid.
+    fn grid() -> (std::sync::Arc<posto_richtext::model::Node>, NodeBoxes) {
+        let options = &BodySyntax::for_path("post.mdx");
+        let body =
+            "<Grid>\n<Card>\n\none\n\n</Card>\n\n<Card>\n\ntwo\n\n</Card>\n</Grid>\n\n<Card />";
+        let doc = LoadedBody::load(body, options).doc;
+        let boxes = NodeBoxes::default();
+        let grid = doc.content[0].node_size();
+        let card = doc.content[0].content[0].content[0].node_size();
+        boxes.put(0, rect(0., 0., 210., 100.));
+        boxes.put(2, rect(0., 0., 100., 100.));
+        boxes.put(2 + card, rect(110., 0., 100., 100.));
+        boxes.put(grid, rect(0., 120., 210., 40.));
+        (doc, boxes)
+    }
+
+    #[test]
+    fn components_land_beside_others_in_a_grid() {
+        let (doc, boxes) = grid();
+        let outside = doc.content[0].node_size();
+        let card = doc.content[0].content[0].content[0].node_size();
+        let content = rect(0., 0., 210., 200.);
+        let at = |x, y| {
+            let text = TextBoxes::default();
+            locate_block(&doc, &boxes, &text, content, point(px(x), px(y)), outside).unwrap()
+        };
+        let (left, holder) = at(10., 50.);
+        assert_eq!(left.position, 2);
+        assert_eq!(holder, Some(rect(0., 0., 210., 100.)));
+        // Between the two, whichever is nearer, and never in their text.
+        assert_eq!(at(90., 50.).0.position, 2 + card);
+        assert_eq!(at(120., 50.).0.position, 2 + card);
+        assert_eq!(at(120., 50.).0.caret, rect(103.5, 0., 3., 100.));
+        assert_eq!(at(200., 50.).0.position, 2 + 2 * card);
+        // The grid's own edge is outside of it.
+        assert_eq!((at(10., 5.).0.position, at(10., 5.).1), (0, None));
+    }
+
+    #[test]
+    fn a_component_over_itself_stays() {
+        let (doc, boxes) = grid();
+        let content = rect(0., 0., 210., 200.);
+        let text = TextBoxes::default();
+        let over = point(px(20.), px(50.));
+        let (location, _) = locate_block(&doc, &boxes, &text, content, over, 2).unwrap();
+        assert_eq!(location.caret, Bounds::default());
     }
 
     #[test]
