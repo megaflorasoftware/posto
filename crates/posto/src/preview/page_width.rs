@@ -1,9 +1,9 @@
 //! How wide the previewed page is, to try a site at the sizes of other devices.
 
 use super::WebPreview;
-use crate::ui::{icon_toggle, Glide};
+use crate::ui::{grip, icon_toggle, Glide};
 use gpui_kit::assets::IconName;
-use gpui_kit::component::{h_flex, ActiveTheme as _, Disableable as _};
+use gpui_kit::component::{h_flex, Disableable as _};
 use gpui_kit::{prelude::*, *};
 use std::time::Instant;
 
@@ -39,6 +39,8 @@ struct Drag {
 pub struct PageWidth {
     /// As wide as there is room for when `None`.
     chosen: Option<f32>,
+    /// Whether the page's edges can be dragged.
+    draggable: bool,
     drag: Option<Drag>,
     /// On the way to the chosen width.
     glide: Option<Glide>,
@@ -69,6 +71,14 @@ impl PageWidth {
     /// Says how wide the container will be once it stops moving, if it is.
     pub fn expect(&mut self, coming: Option<Pixels>) {
         self.coming = coming.map(f32::from);
+    }
+
+    /// Sets whether there are handles beside the page to drag its edges by.
+    pub fn set_draggable(&mut self, draggable: bool) {
+        self.draggable = draggable;
+        if !draggable {
+            self.drag = None;
+        }
     }
 
     /// The width to lay the page out at while the window around it grows. The
@@ -185,7 +195,8 @@ fn choose(width: f32, available: f32) -> Option<f32> {
     Some(device.unwrap_or_else(|| width.round().max(MIN_WIDTH)))
 }
 
-/// Centers the page's `window` at the chosen width, with a handle on each side.
+/// Centers the page's `window` at the chosen width, with a handle on each side
+/// if it can be dragged.
 pub fn resizable(
     page_width: &Entity<PageWidth>,
     window: impl IntoElement,
@@ -224,8 +235,11 @@ pub fn resizable(
                     None => frame.w_full(),
                 })
                 .child(window)
-                .child(handle(page_width, Side::Left, cx))
-                .child(handle(page_width, Side::Right, cx)),
+                .when(state.draggable, |frame| {
+                    frame
+                        .child(handle(page_width, Side::Left, cx))
+                        .child(handle(page_width, Side::Right, cx))
+                }),
         )
         .when(dragging, |area| area.child(drag_layer(page_width)))
 }
@@ -290,33 +304,13 @@ fn handle(page_width: &Entity<PageWidth>, side: Side, cx: &App) -> impl IntoElem
         Side::Left => "page-width-left",
         Side::Right => "page-width-right",
     };
-    let active = cx.theme().drag_border;
-    let color = if dragging { active } else { cx.theme().input };
     let page_width = page_width.clone();
-    div()
-        .id(id)
-        .group(id)
-        .absolute()
-        .top_0()
-        .bottom_0()
+    grip(id, dragging, cx)
         .w(HANDLE_WIDTH)
         .map(|handle| match side {
             Side::Left => handle.left(-HANDLE_WIDTH),
             Side::Right => handle.right(-HANDLE_WIDTH),
         })
-        .flex()
-        .items_center()
-        .justify_center()
-        .cursor_col_resize()
-        .occlude()
-        .child(
-            div()
-                .w(px(4.))
-                .h(px(40.))
-                .rounded_full()
-                .bg(color)
-                .group_hover(id, move |bar| bar.bg(active)),
-        )
         .on_mouse_down(MouseButton::Left, move |event, _, cx| {
             page_width.update(cx, |width, cx| {
                 if event.click_count == 2 {
@@ -442,6 +436,18 @@ mod tests {
         assert_eq!(width.dragged_size(), Some("Tablet · 768 px".into()));
         width.chosen = Some(700.);
         assert_eq!(width.dragged_size(), Some("700 px".into()));
+    }
+
+    #[test]
+    fn lets_go_once_the_edges_cannot_be_dragged() {
+        let mut width = page_width();
+        width.set_draggable(true);
+        width.grab(Side::Right, px(1307.));
+        width.drag_to(px(1157.));
+        width.set_draggable(false);
+        width.drag_to(px(1057.));
+        assert!(!width.is_changing());
+        assert_eq!(width.current(), 900.);
     }
 
     #[test]

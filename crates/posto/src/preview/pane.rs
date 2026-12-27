@@ -117,6 +117,12 @@ impl PreviewPane {
         self.page_width.update(cx, |width, _| width.expect(coming));
     }
 
+    /// Sets whether the page's edges can be dragged, from the next frame on.
+    pub fn set_draggable(&self, draggable: bool, cx: &mut App) {
+        self.page_width
+            .update(cx, |width, _| width.set_draggable(draggable));
+    }
+
     /// Restarts the dev server, as after switching branches.
     pub fn restart_server(&mut self, cx: &mut Context<Self>) {
         self.server.update(cx, |server, cx| server.restart(cx));
