@@ -5,12 +5,45 @@ use super::lexer::{end_of, inside, parts, trim, Piece};
 
 const WIDTH: f64 = 1280.;
 const HEIGHT: f64 = 800.;
+const DOTS: f64 = 1.;
 
 pub fn media(query: &[Piece], dark: bool) -> bool {
     query.is_empty()
         || parts(query, ',')
             .into_iter()
-            .any(|query| combined(query, &|test| media_test(test, dark), 0).unwrap_or(false))
+            .any(|query| media_query(query, dark).unwrap_or(false))
+}
+
+/// `None` if it's about something that isn't known, which is neither true nor
+/// not: a rule for that never counts, however it's asked.
+fn media_query(query: &[Piece], dark: bool) -> Option<bool> {
+    let test = |test: &[Piece]| media_test(test, dark);
+    let word = |piece: Option<&Piece>| match piece {
+        Some(Piece::Ident(word)) => Some(word.to_ascii_lowercase()),
+        _ => None,
+    };
+    let after = |pieces: &[Piece]| pieces.iter().skip(1).cloned().collect::<Vec<_>>();
+    let Some(first) = word(query.first()) else {
+        return combined(query, &test, 0);
+    };
+    // `not` and `only` before a kind of screen are about all of the query.
+    let rest = after(query);
+    let (negate, kind, rest) = match first.as_str() {
+        "not" | "only" => match word(trim(&rest).first()) {
+            Some(kind) => (first == "not", kind, after(trim(&rest))),
+            None => return combined(query, &test, 0),
+        },
+        _ => (false, first, rest),
+    };
+    let on_screen = matches!(kind.as_str(), "all" | "screen");
+    let holds = match trim(&rest) {
+        [] => Some(on_screen),
+        [Piece::Ident(and), conditions @ ..] if and.eq_ignore_ascii_case("and") => {
+            all_of([Some(on_screen), combined(conditions, &test, 0)])
+        }
+        _ => return None,
+    };
+    holds.map(|holds| holds != negate)
 }
 
 /// Browsers know nearly everything that themes ask about.
@@ -18,63 +51,72 @@ pub fn supports(condition: &[Piece]) -> bool {
     combined(condition, &supports_test, 0).unwrap_or(false)
 }
 
-/// Goes through `not`, `and` and `or`. `None` if it can't be read.
+fn all_of(tests: [Option<bool>; 2]) -> Option<bool> {
+    match tests {
+        [Some(false), _] | [_, Some(false)] => Some(false),
+        [Some(true), Some(true)] => Some(true),
+        _ => None,
+    }
+}
+
+/// Goes through `not`, `and` and `or`. `None` if it depends on what isn't known,
+/// or can't be read.
 fn combined(
     pieces: &[Piece],
     test: &dyn Fn(&[Piece]) -> Option<bool>,
     depth: usize,
 ) -> Option<bool> {
-    if depth > 32 {
+    if depth > 24 {
         return None;
     }
-    let mut result: Option<bool> = None;
+    let mut result: Option<Option<bool>> = None;
     let (mut negate, mut either) = (false, false);
     let mut at = 0;
     while at < pieces.len() {
         let end = end_of(pieces, at);
         let found = match &pieces[at] {
-            Piece::Space => None,
-            Piece::Ident(word) => match word.to_ascii_lowercase().as_str() {
-                "not" => {
-                    negate = !negate;
-                    None
+            Piece::Space => {
+                at = end;
+                continue;
+            }
+            Piece::Ident(word) => {
+                match word.to_ascii_lowercase().as_str() {
+                    "not" => negate = !negate,
+                    "and" => either = false,
+                    "or" => either = true,
+                    _ => return None,
                 }
-                "and" => {
-                    either = false;
-                    None
-                }
-                "or" => {
-                    either = true;
-                    None
-                }
-                "only" => None,
-                "all" | "screen" => Some(true),
-                _ => Some(false),
-            },
+                at = end;
+                continue;
+            }
             Piece::Symbol('(') => {
                 let content = inside(pieces, at);
-                let nested = matches!(content.first(), Some(Piece::Symbol('(')))
-                    || matches!(content.first(), Some(Piece::Ident(word)) if word.eq_ignore_ascii_case("not"));
-                Some(match nested {
-                    true => combined(content, test, depth + 1)?,
-                    false => test(content)?,
-                })
+                let nested = match content.first() {
+                    Some(Piece::Symbol('(') | Piece::Function(_)) => true,
+                    Some(Piece::Ident(word)) => word.eq_ignore_ascii_case("not"),
+                    _ => false,
+                };
+                match nested {
+                    true => combined(content, test, depth + 1),
+                    false => test(content),
+                }
             }
-            Piece::Function(_) => Some(test(&pieces[at..end])?),
+            Piece::Function(_) => test(&pieces[at..end]),
             _ => return None,
         };
-        if let Some(found) = found {
-            let found = found != negate;
-            negate = false;
-            result = Some(match result {
-                None => found,
-                Some(before) if either => before || found,
-                Some(before) => before && found,
-            });
-        }
+        let found = found.map(|found| found != negate);
+        negate = false;
+        result = Some(match result {
+            None => found,
+            Some(before) if either => {
+                let neither = all_of([before.map(|before| !before), found.map(|found| !found)]);
+                neither.map(|neither| !neither)
+            }
+            Some(before) => all_of([before, found]),
+        });
         at = end;
     }
-    result
+    result.flatten()
 }
 
 fn media_test(test: &[Piece], dark: bool) -> Option<bool> {
@@ -85,18 +127,23 @@ fn media_test(test: &[Piece], dark: bool) -> Option<bool> {
     let of = |feature: &str| match feature {
         "width" | "device-width" => Some(WIDTH),
         "height" | "device-height" => Some(HEIGHT),
+        "resolution" => Some(DOTS),
+        "aspect-ratio" | "device-aspect-ratio" => Some(WIDTH / HEIGHT),
         _ => None,
     };
     if let [first, rest @ ..] = test {
         if let (Some(feature), [Piece::Symbol(':'), value @ ..]) = (name(first), trim(rest)) {
             let value = trim(value);
             if let Some(size) = feature.strip_prefix("min-").and_then(of) {
-                return Some(size >= pixels(value)?);
+                return Some(size >= size_of(value)?);
             }
             if let Some(size) = feature.strip_prefix("max-").and_then(of) {
-                return Some(size <= pixels(value)?);
+                return Some(size <= size_of(value)?);
             }
-            let value = value.first().and_then(name).unwrap_or_default();
+            if let Some(size) = of(&feature) {
+                return Some(size == size_of(value)?);
+            }
+            let value = value.first().and_then(name)?;
             return Some(match feature.as_str() {
                 "prefers-color-scheme" => value == if dark { "dark" } else { "light" },
                 "prefers-reduced-motion"
@@ -111,13 +158,33 @@ fn media_test(test: &[Piece], dark: bool) -> Option<bool> {
                 "color-gamut" => value == "srgb",
                 "scripting" => value == "enabled",
                 "update" => value == "fast",
-                _ => false,
+                _ => return None,
             });
         }
         if trim(rest).is_empty() {
             let feature = name(first)?;
-            let known = ["width", "height", "color", "hover", "pointer", "any-hover"];
-            return Some(known.contains(&feature.as_str()));
+            return match feature.as_str() {
+                "color"
+                | "hover"
+                | "any-hover"
+                | "pointer"
+                | "any-pointer"
+                | "update"
+                | "scripting"
+                | "prefers-color-scheme"
+                | "orientation"
+                | "display-mode"
+                | "color-gamut" => Some(true),
+                "prefers-reduced-motion"
+                | "prefers-contrast"
+                | "prefers-reduced-transparency"
+                | "prefers-reduced-data"
+                | "forced-colors"
+                | "inverted-colors"
+                | "monochrome"
+                | "grid" => Some(false),
+                feature => of(feature).map(|size| size > 0.),
+            };
         }
     }
     compared(test, &of)
@@ -142,7 +209,7 @@ fn compared(test: &[Piece], of: &dyn Fn(&str) -> Option<f64>) -> Option<bool> {
         .iter()
         .map(|side| match trim(side) {
             [Piece::Ident(name)] => of(&name.to_ascii_lowercase()),
-            side => pixels(side),
+            side => size_of(side),
         })
         .collect::<Option<_>>()?;
     if signs.is_empty() {
@@ -160,36 +227,55 @@ fn compared(test: &[Piece], of: &dyn Fn(&str) -> Option<f64>) -> Option<bool> {
     Some(signs.iter().enumerate().all(holds))
 }
 
-fn pixels(value: &[Piece]) -> Option<f64> {
+/// A length in pixels, a resolution in dots per pixel, or a ratio.
+fn size_of(value: &[Piece]) -> Option<f64> {
     match value {
-        [Piece::Number(number)] if *number == 0. => Some(0.),
+        [Piece::Number(number)] => Some(*number),
+        [Piece::Number(wide), rest @ ..] => match trim(rest) {
+            [Piece::Symbol('/'), high @ ..] => match trim(high) {
+                [Piece::Number(high)] => Some(wide / high),
+                _ => None,
+            },
+            _ => None,
+        },
         [Piece::Dimension(number, unit)] => Some(match unit.as_str() {
-            "px" => *number,
+            "px" | "dppx" | "x" => *number,
             "em" | "rem" => number * 16.,
             "pt" => number * 4. / 3.,
             "cm" => number * 96. / 2.54,
             "mm" => number * 9.6 / 2.54,
             "in" => number * 96.,
+            "dpi" => number / 96.,
+            "dpcm" => number * 2.54 / 96.,
             _ => return None,
         }),
         _ => None,
     }
 }
 
+/// What only other browsers have, and themes ask for to tell them apart.
+const UNSUPPORTED: &[&str] = &["-apple-", "-moz-", "-ms-", "-webkit-touch-callout"];
+
 fn supports_test(test: &[Piece]) -> Option<bool> {
-    Some(match test {
-        // Of the browsers with names of their own for things, it's not Firefox.
-        [Piece::Ident(name), ..] => {
-            !name.to_ascii_lowercase().starts_with("-moz-") && !name.starts_with("-ms-")
+    let known = |name: &str| {
+        let name = name.to_ascii_lowercase();
+        !UNSUPPORTED.iter().any(|other| name.starts_with(other))
+    };
+    let all_known = |pieces: &[Piece]| {
+        pieces.iter().all(|piece| match piece {
+            Piece::Ident(name) => known(name),
+            _ => true,
+        })
+    };
+    match test {
+        [Piece::Ident(_), rest @ ..] if trim(rest).first() == Some(&Piece::Symbol(':')) => {
+            Some(all_known(test))
         }
         [Piece::Function(name), content @ ..] => {
-            name.eq_ignore_ascii_case("selector")
-                && !content
-                    .iter()
-                    .any(|piece| matches!(piece, Piece::Ident(name) if name.starts_with("-moz-")))
+            Some(name.eq_ignore_ascii_case("selector") && all_known(content))
         }
-        _ => false,
-    })
+        _ => None,
+    }
 }
 
 #[cfg(test)]
@@ -213,6 +299,12 @@ mod tests {
             ("not (width < 400px)", true),
             ("(width < 400px) or (height > 1px)", true),
             ("(nonsense: 3)", false),
+            ("not (nonsense: 3)", false),
+            ("(nonsense: 3) or (color)", true),
+            ("not screen and (max-width: 500px)", true),
+            ("not screen and (min-width: 500px)", false),
+            ("(min-resolution: 1dppx) and (min-aspect-ratio: 1/1)", true),
+            ("(width: 1280px)", true),
         ] {
             assert_eq!(media(&split(query), true), expected, "{query}");
         }
@@ -227,6 +319,7 @@ mod tests {
             ("selector(:has(a))", true),
             ("(display: grid) and (not (display: grid))", false),
             ("not selector(::-moz-range-thumb)", true),
+            ("(-webkit-touch-callout: none)", false),
         ] {
             assert_eq!(supports(&split(condition)), expected, "{condition}");
         }

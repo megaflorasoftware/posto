@@ -87,6 +87,9 @@ const COLORS = [
   "contrast-color(#123456)",
   "rgb(min(10, 20) max(10, 20) clamp(0, 300, 255))",
   "rgb(calc(1 -1) 2 3)",
+  "hsl(from #a882ff h calc(s * 1.5) l)",
+  "hsl(258 150% 50%)",
+  "color-mix(in oklch longer hue, red, white)",
 ];
 
 /** Stylesheets that set `--x`. */
@@ -154,6 +157,30 @@ const SHEETS = [
   "body { content: 'a\n'; --x: #111; --z: 1; --x: #222 }",
   "body { background: url(a;b}c); --x: #111 }",
   "body { --x: #111",
+  "@layer a { body { --x: #111 } @layer b { body { --x: #222 } } }",
+  "@layer a, b; @layer b { body { --x: #111 } } @layer a.c { body { --x: #222 } }",
+  "@layer a { @layer b { body { --x: #111 !important } } body { --x: #222 !important } }",
+  "@layer a { @layer { body { --x: #111 } } @layer { body { --x: #222 } } }",
+  "@layer a.b { body { --x: #111 } } @layer a { body { --x: #222 } }",
+  "@media not screen and (max-width: 500px) { body { --x: #111 } }",
+  "@media not (nonsense: 3) { body { --x: #111 } }",
+  "@media (nonsense: 3), (color) { body { --x: #111 } }",
+  "@media (min-resolution: 1dppx) { body { --x: #111 } }",
+  "@media (min-aspect-ratio: 1/1) { body { --x: #111 } }",
+  "@media (width: 1280px) { body { --x: #111 } }",
+  "@supports (-webkit-touch-callout: none) { body { --x: #111 } }",
+  "@supports not (-webkit-touch-callout: none) { body { --x: #111 } }",
+  "body:first-of-type { --x: #111 }",
+  "body:last-child { --x: #111 }",
+  "body:first-child { --x: #111 }",
+  "body:only-of-type:dir(ltr) { --x: #111 }",
+  "head + body { --x: #111 }",
+  "head ~ body { --x: #111 }",
+  "html + body { --x: #111 }",
+  ":scope > body { --x: #111 }",
+  "body::nonsense, body { --x: #111 }",
+  ":matches(body) { --x: #111 }",
+  "body { &&, & { &.theme-dark { --x: #111 } } --x: #222 }",
   "<!-- body { --x: #111 } -->",
 ];
 
@@ -181,7 +208,10 @@ const read = (css) => {
   style.remove();
   return answer;
 };
-document.body.textContent = JSON.stringify(cases.map((css) => [css, read(css)]));
+// Until then the body isn't the last child of anything.
+addEventListener("load", () => {
+  document.body.textContent = JSON.stringify(cases.map((css) => [css, read(css)]));
+});
 </script>`;
 
 const chrome = process.env.CHROME;

@@ -179,7 +179,7 @@ fn read_old(space: Space, content: &[&[Piece]]) -> Option<Value> {
     let parts = [one, two, three];
     let mut read = [None; 3];
     for (index, part) in parts.into_iter().enumerate() {
-        read[index] = Some(scaled(space, index, part, false)?);
+        read[index] = Some(scaled(space, index, within(space, index, part), false)?);
     }
     Some(plain(space, read, Some(alpha)))
 }
@@ -209,7 +209,13 @@ fn read_new(
         if three[at] != Piece::Space {
             let number = read(&three[at..end])?;
             *parts.get_mut(count)? = match number {
-                Some(number) => Some(scaled(space, count, number, in_color)?),
+                Some(number) => {
+                    let number = match origin {
+                        Some(_) => number,
+                        None => within(space, count, number),
+                    };
+                    Some(scaled(space, count, number, in_color)?)
+                }
                 None => None,
             };
             count += 1;
@@ -261,6 +267,14 @@ fn plain(space: Space, parts: [Option<f64>; 3], alpha: Option<f64>) -> Value {
     }
 }
 
+/// No more than all of it. Browsers do this unless a color is made from another.
+fn within(space: Space, index: usize, (number, kind): Number) -> Number {
+    match space == Space::Hsl && index > 0 {
+        true => (number.min(100.), kind),
+        false => (number, kind),
+    }
+}
+
 /// A number as the space has it, in place of what a percentage stands for.
 fn scaled(space: Space, index: usize, (number, kind): Number, in_color: bool) -> Option<f64> {
     let hue = match space {
@@ -289,7 +303,8 @@ fn scaled(space: Space, index: usize, (number, kind): Number, in_color: bool) ->
     };
     Some(match (space, index) {
         (Space::Srgb, _) if !in_color => number.clamp(0., 1.),
-        (Space::Hsl | Space::Hwb, _) => number.clamp(0., 100.),
+        (Space::Hsl, 1) => number.max(0.),
+        (Space::Hwb, _) => number.clamp(0., 100.),
         (Space::Lab | Space::Lch, 0) => number.clamp(0., 100.),
         (Space::Oklab | Space::Oklch, 0) => number.clamp(0., 1.),
         (Space::Lch | Space::Oklch, 1) => number.max(0.),
@@ -403,6 +418,7 @@ fn blend(one: Value, two: Value, way: f64, around: &str) -> Value {
             let apart = (second - first).rem_euclid(360.);
             let apart = match around {
                 "longer" if apart > 0. && apart < 180. => apart - 360.,
+                "longer" if apart == 0. => 360.,
                 "longer" | "increasing" => apart,
                 "decreasing" if apart > 0. => apart - 360.,
                 "decreasing" => apart,

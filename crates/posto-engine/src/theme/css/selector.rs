@@ -2,23 +2,26 @@
 //! themes set their variables. Nothing else is in the page.
 
 use super::lexer::{end_of, inside, parts, trim, Piece};
-use std::rc::Rc;
-
-/// The two elements there are.
+/// The elements there are. Nothing is set on the head, but the body comes after it.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Element {
     Root,
+    Head,
     Body,
 }
 
 /// How much a selector counts for beside others: IDs, then classes, then types.
 pub type Weight = (u32, u32, u32);
 
-/// The selectors of a rule. Those of a rule inside of another know that one's.
-#[derive(Clone, Debug, Default)]
+/// What the selectors of a rule come to. It's worked out once, as rules inside
+/// of this one may ask for it many times over.
+#[derive(Clone, Copy, Debug, Default)]
 pub struct Selectors {
-    any: Vec<Selector>,
-    around: Option<Rc<Selectors>>,
+    root: Option<Weight>,
+    head: Option<Weight>,
+    body: Option<Weight>,
+    /// Of any of them, whether or not it matches.
+    heaviest: Weight,
 }
 
 /// Parts with what's between them, the last one first.
@@ -29,8 +32,8 @@ type Selector = Vec<(Vec<Test>, Combinator)>;
 enum Combinator {
     Inside,
     DirectlyInside,
-    /// Beside another element, which there is none of.
-    Beside,
+    /// After another element. For the body, that's the head.
+    After,
 }
 
 #[derive(Clone, Debug)]
@@ -41,8 +44,9 @@ enum Test {
     /// An ID, which neither element has.
     Id,
     /// About the class as a whole, which is the only attribute there is: a sign
-    /// before the `=`, and what comes after. `None` if there only has to be one.
-    Classes(Option<(char, String)>),
+    /// before the `=`, what comes after, and whether case matters. `None` if there
+    /// only has to be one.
+    Classes(Option<(char, String, bool)>),
     /// Another attribute.
     Attribute,
     Root,
@@ -53,114 +57,150 @@ enum Test {
     Not(Vec<Selector>),
     /// A state or place that these elements aren't in, with what it weighs.
     Never(Weight),
+    /// One that all of them are in, or only the root, or only the body.
+    Always,
+    OnlyRoot,
+    OnlyBody,
     /// The same for a part of an element, such as `::before`.
     Part,
 }
 
-/// Those that can't be true of the body of a page that's just there.
-const STATES: &[&str] = &[
+/// Those that aren't true of any element of a page that's just there.
+const NEVER: &[&str] = &[
     "active",
     "any-link",
     "autofill",
     "checked",
+    "corner-present",
+    "current",
+    "decrement",
     "default",
-    "defined",
     "disabled",
+    "double-button",
     "empty",
     "enabled",
-    "first-child",
-    "first-of-type",
+    "end",
     "focus",
     "focus-visible",
     "focus-within",
     "fullscreen",
+    "future",
+    "horizontal",
+    "host",
     "hover",
     "in-range",
+    "increment",
     "indeterminate",
     "invalid",
-    "last-child",
-    "last-of-type",
     "link",
     "modal",
-    "only-child",
-    "only-of-type",
+    "no-button",
     "open",
     "optional",
     "out-of-range",
+    "past",
+    "paused",
+    "picture-in-picture",
     "placeholder-shown",
+    "playing",
     "popover-open",
-    "read-only",
     "read-write",
     "required",
+    "single-button",
+    "start",
     "target",
     "user-invalid",
     "user-valid",
     "valid",
-    "visited",
-    "-webkit-autofill",
-    "-webkit-any-link",
-    "host",
-    "corner-present",
-    "decrement",
-    "double-button",
-    "end",
-    "horizontal",
-    "increment",
-    "no-button",
-    "single-button",
-    "start",
     "vertical",
+    "visited",
+    "-webkit-any-link",
+    "-webkit-autofill",
     "window-inactive",
-    "picture-in-picture",
-    "playing",
-    "paused",
-    "future",
-    "past",
-    "current",
 ];
-/// Of those, the ones that are true of it.
-const ALWAYS: &[&str] = &["defined", "read-only"];
-const STATES_OF: &[&str] = &[
-    "nth-child",
-    "nth-last-child",
-    "nth-of-type",
-    "nth-last-of-type",
-    "lang",
-    "dir",
-    "has",
+const ALWAYS: &[&str] = &[
+    "defined",
+    "first-of-type",
+    "last-of-type",
+    "only-of-type",
+    "read-only",
+];
+const NEVER_OF: &[&str] = &[
+    "active-view-transition-type",
     "host",
     "host-context",
+    "lang",
+    "nth-child",
+    "nth-last-child",
+    "nth-last-of-type",
+    "nth-of-type",
     "state",
-    "-webkit-any",
-    "active-view-transition-type",
 ];
 /// Parts of an element that are written like a state.
 const OLD_PARTS: &[&str] = &["before", "after", "first-line", "first-letter"];
+/// The others. Browsers also take any that start with `-webkit-`.
+const PARTS: &[&str] = &[
+    "backdrop",
+    "checkmark",
+    "column",
+    "cue",
+    "details-content",
+    "file-selector-button",
+    "grammar-error",
+    "highlight",
+    "marker",
+    "part",
+    "picker",
+    "picker-icon",
+    "placeholder",
+    "scroll-button",
+    "scroll-marker",
+    "scroll-marker-group",
+    "search-text",
+    "selection",
+    "slotted",
+    "spelling-error",
+    "target-text",
+    "view-transition",
+    "view-transition-group",
+    "view-transition-image-pair",
+    "view-transition-new",
+    "view-transition-old",
+];
 
 impl Selectors {
     /// `None` if any of it isn't CSS, which makes the whole rule void.
-    pub fn read(pieces: &[Piece], around: Option<&Rc<Selectors>>) -> Option<Self> {
-        let any = parts(pieces, ',')
+    pub fn read(pieces: &[Piece], around: Option<&Selectors>, classes: &[&str]) -> Option<Self> {
+        let any: Vec<Selector> = parts(pieces, ',')
             .into_iter()
             .map(|part| read_selector(part, around.is_some(), 0))
             .collect::<Option<_>>()?;
+        let page = Page { classes, around };
+        let weights: Vec<_> = any.iter().map(|selector| page.weight(selector)).collect();
+        let of = |element: Element| {
+            let mut found = None;
+            for (selector, weight) in any.iter().zip(&weights) {
+                if found < Some(*weight) && page.matches(selector, element) {
+                    found = Some(*weight);
+                }
+            }
+            found
+        };
         Some(Self {
-            any,
-            around: around.cloned(),
+            root: of(Element::Root),
+            head: of(Element::Head),
+            body: of(Element::Body),
+            heaviest: weights.iter().copied().max().unwrap_or_default(),
         })
     }
 
     /// What the rule weighs for an element, if it's for that one.
-    pub fn matches(&self, element: Element, classes: &[&str]) -> Option<Weight> {
-        let page = Page {
-            classes,
-            around: self.around.as_deref(),
-        };
-        self.any
-            .iter()
-            .filter(|selector| page.matches(selector, element))
-            .map(|selector| page.weight(selector))
-            .max()
+    pub fn matches(&self, element: Element) -> Option<Weight> {
+        match element {
+            Element::Root => self.root,
+            Element::Head => self.head,
+            Element::Body => self.body,
+        }
     }
 }
 
@@ -181,9 +221,10 @@ impl Page<'_> {
             return true;
         }
         match (before, element) {
-            (Combinator::Inside | Combinator::DirectlyInside, Element::Body) => {
+            (Combinator::Inside | Combinator::DirectlyInside, Element::Head | Element::Body) => {
                 self.matches(rest, Element::Root)
             }
+            (Combinator::After, Element::Body) => self.matches(rest, Element::Head),
             _ => false,
         }
     }
@@ -197,6 +238,7 @@ impl Page<'_> {
             Test::Any => true,
             Test::Type(name) => match element {
                 Element::Root => name == "html",
+                Element::Head => name == "head",
                 Element::Body => name == "body",
             },
             Test::Class(name) => element == Element::Body && self.classes.contains(&name.as_str()),
@@ -205,24 +247,33 @@ impl Page<'_> {
                     && !self.classes.is_empty()
                     && wanted
                         .as_ref()
-                        .is_none_or(|(sign, text)| self.classes_are(*sign, text))
+                        .is_none_or(|(sign, text, exactly)| self.classes_are(*sign, text, *exactly))
             }
             Test::Root => element == Element::Root,
             Test::Around => match self.around {
-                Some(around) => around.matches(element, self.classes).is_some(),
+                Some(around) => around.matches(element).is_some(),
                 None => element == Element::Root,
             },
             Test::Is(selectors) | Test::Where(selectors) => any(selectors),
             Test::Not(selectors) => !any(selectors),
+            Test::Always => true,
+            Test::OnlyRoot => element == Element::Root,
+            Test::OnlyBody => element != Element::Head,
             Test::Never(_) | Test::Id | Test::Attribute | Test::Part => false,
         }
     }
 
-    fn classes_are(&self, sign: char, text: &str) -> bool {
-        let all = self.classes.join(" ");
+    fn classes_are(&self, sign: char, text: &str, exactly: bool) -> bool {
+        let mut all = self.classes.join(" ");
+        let mut text = text.to_string();
+        if !exactly {
+            all.make_ascii_lowercase();
+            text.make_ascii_lowercase();
+        }
+        let text = text.as_str();
         match sign {
             '=' => all == text,
-            '~' => self.classes.contains(&text),
+            '~' => all.split(' ').any(|class| class == text),
             '|' => all == text || all.starts_with(&format!("{text}-")),
             _ if text.is_empty() => false,
             '^' => all.starts_with(text),
@@ -242,17 +293,11 @@ impl Page<'_> {
                 Test::Any | Test::Where(_) => (0, 0, 0),
                 Test::Type(_) | Test::Part => (0, 0, 1),
                 Test::Class(_) | Test::Classes(_) | Test::Attribute | Test::Root => (0, 1, 0),
+                Test::Always | Test::OnlyRoot | Test::OnlyBody => (0, 1, 0),
                 Test::Id => (1, 0, 0),
                 Test::Is(selectors) | Test::Not(selectors) => heaviest(selectors),
                 Test::Never(weight) => *weight,
-                Test::Around => self.around.map_or((0, 0, 0), |around| {
-                    let page = Page {
-                        classes: self.classes,
-                        around: around.around.as_deref(),
-                    };
-                    let weights = around.any.iter().map(|selector| page.weight(selector));
-                    weights.max().unwrap_or_default()
-                }),
+                Test::Around => self.around.map_or((0, 0, 0), |around| around.heaviest),
             };
             (sum.0 + ids, sum.1 + classes, sum.2 + types)
         })
@@ -324,7 +369,7 @@ fn read_combinator(pieces: &[Piece], at: usize) -> (Option<Combinator>, usize) {
             (Piece::Symbol('>'), None | Some(Combinator::Inside)) => {
                 Some(Combinator::DirectlyInside)
             }
-            (Piece::Symbol('+' | '~'), None | Some(Combinator::Inside)) => Some(Combinator::Beside),
+            (Piece::Symbol('+' | '~'), None | Some(Combinator::Inside)) => Some(Combinator::After),
             _ => break,
         };
         next += 1;
@@ -356,8 +401,8 @@ fn read_test(
         Piece::Symbol(':') if pieces.get(at + 1) == Some(&Piece::Symbol(':')) => {
             tests.push(Test::Part);
             return match pieces.get(at + 2)? {
-                Piece::Ident(_) => Some(at + 3),
-                Piece::Function(_) => Some(end_of(pieces, at + 2)),
+                Piece::Ident(name) if is_part(name) => Some(at + 3),
+                Piece::Function(name) if is_part(name) => Some(end_of(pieces, at + 2)),
                 _ => None,
             };
         }
@@ -370,6 +415,12 @@ fn read_test(
     };
     tests.push(test);
     Some(end)
+}
+
+fn is_part(name: &str) -> bool {
+    let name = name.to_ascii_lowercase();
+    let known = |list: &[&str]| list.contains(&name.as_str());
+    name.starts_with("-webkit-") || known(PARTS) || known(OLD_PARTS)
 }
 
 /// Reads what's in `[class*="theme"]`.
@@ -386,8 +437,16 @@ fn read_attribute(content: &[Piece]) -> Option<Test> {
         _ => return None,
     };
     let wanted = match wanted {
-        Some((sign, value)) => match trim(value).first()? {
-            Piece::Ident(text) | Piece::Text(text) => Some((sign, text.clone())),
+        Some((sign, value)) => match trim(value) {
+            [Piece::Ident(text) | Piece::Text(text), flag @ ..] => {
+                let exactly = match trim(flag) {
+                    [] => true,
+                    [Piece::Ident(flag)] if flag.eq_ignore_ascii_case("s") => true,
+                    [Piece::Ident(flag)] if flag.eq_ignore_ascii_case("i") => false,
+                    _ => return None,
+                };
+                Some((sign, text.clone(), exactly))
+            }
             _ => return None,
         },
         None => None,
@@ -404,14 +463,16 @@ fn read_state(pieces: &[Piece], at: usize, depth: usize) -> Option<(Test, usize)
             let name = name.to_ascii_lowercase();
             let name = name.as_str();
             let test = match name {
-                "root" => Test::Root,
-                _ if OLD_PARTS.contains(&name) => Test::Part,
-                // It weighs as much, and is always true.
-                _ if ALWAYS.contains(&name) => Test::Not(vec![vec![(
-                    vec![Test::Never((0, 1, 0))],
+                "root" | "scope" => Test::Root,
+                "only-child" => Test::OnlyRoot,
+                "first-child" => Test::Not(vec![vec![(
+                    vec![Test::Type("body".to_string())],
                     Combinator::Inside,
                 )]]),
-                _ if STATES.contains(&name) => Test::Never((0, 1, 0)),
+                "last-child" => Test::OnlyBody,
+                _ if OLD_PARTS.contains(&name) => Test::Part,
+                _ if ALWAYS.contains(&name) => Test::Always,
+                _ if NEVER.contains(&name) => Test::Never((0, 1, 0)),
                 _ => return None,
             };
             Some((test, at + 1))
@@ -427,7 +488,7 @@ fn read_state(pieces: &[Piece], at: usize, depth: usize) -> Option<(Test, usize)
                     .collect()
             };
             let test = match name.as_str() {
-                "is" | "matches" | "-webkit-any" => Test::Is(lenient()),
+                "is" | "-webkit-any" => Test::Is(lenient()),
                 "where" => Test::Where(lenient()),
                 "not" => Test::Not(
                     parts(content, ',')
@@ -451,7 +512,11 @@ fn read_state(pieces: &[Piece], at: usize, depth: usize) -> Option<(Test, usize)
                         parts(content, ',').into_iter().map(weigh).collect();
                     Test::Never(weights?.into_iter().max_by(Ord::cmp)?)
                 }
-                name if STATES_OF.contains(&name) => Test::Never((0, 1, 0)),
+                "dir" if matches!(content, [Piece::Ident(way)] if way.eq_ignore_ascii_case("ltr")) => {
+                    Test::Always
+                }
+                "dir" => Test::Never((0, 1, 0)),
+                name if NEVER_OF.contains(&name) => Test::Never((0, 1, 0)),
                 _ => return None,
             };
             Some((test, end_of(pieces, at)))
@@ -466,7 +531,7 @@ mod tests {
     use super::*;
 
     fn weight(selector: &str, element: Element) -> Option<Weight> {
-        Selectors::read(&split(selector), None)?.matches(element, &["theme-dark"])
+        Selectors::read(&split(selector), None, &["theme-dark"])?.matches(element)
     }
 
     #[test]
@@ -488,7 +553,13 @@ mod tests {
             ("body::before", None),
             ("body:hover", None),
             (".theme-dark .workspace", None),
-            ("head + body", None),
+            ("head + body", Some((0, 0, 2))),
+            ("html + body", None),
+            ("body:last-child:first-of-type", Some((0, 2, 1))),
+            ("body:first-child", None),
+            ("[class*='DARK' i]", Some((0, 1, 0))),
+            ("[class*='DARK']", None),
+            ("body, ::nonsense", None),
             ("body[class]", Some((0, 1, 1))),
             ("[class*=dark]", Some((0, 1, 0))),
             ("[class ^= 'theme-l']", None),
@@ -508,9 +579,9 @@ mod tests {
     #[test]
     fn matches_rules_inside_of_others() {
         let nested = |around: &str, selector: &str| {
-            let around = Rc::new(Selectors::read(&split(around), None)?);
-            let inner = Selectors::read(&split(selector), Some(&around))?;
-            inner.matches(Element::Body, &["theme-dark"])
+            let classes = &["theme-dark"];
+            let around = Selectors::read(&split(around), None, classes)?;
+            Selectors::read(&split(selector), Some(&around), classes)?.matches(Element::Body)
         };
         assert_eq!(nested("body", "&.theme-dark"), Some((0, 1, 1)));
         assert_eq!(nested(".theme-dark", "body&"), Some((0, 1, 1)));

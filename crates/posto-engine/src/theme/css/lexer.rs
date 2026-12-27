@@ -8,6 +8,7 @@ pub enum Piece {
     Function(String),
     At(String),
     Hash(String),
+    /// Empty if it's long, as it's a picture or the like then.
     Text(String),
     /// What's in it is of no use here, and can be megabytes.
     Url,
@@ -155,7 +156,7 @@ impl Lexer<'_> {
             match self.byte(0) {
                 byte if byte == quote => {
                     self.at += 1;
-                    return Piece::Text(self.css[start..self.at - 1].to_string());
+                    return short(&self.css[start..self.at - 1]);
                 }
                 // It isn't closed, which leaves something that's never valid.
                 b'\n' => return Piece::Symbol('"'),
@@ -166,7 +167,7 @@ impl Lexer<'_> {
                 self.at += 1;
             }
         }
-        Piece::Text(self.css[start..].to_string())
+        short(&self.css[start..])
     }
 
     fn number(&mut self) -> Piece {
@@ -225,6 +226,11 @@ impl Lexer<'_> {
         }
         Piece::Url
     }
+}
+
+fn short(text: &str) -> Piece {
+    let short = text.len() <= 80;
+    Piece::Text(if short { text } else { "" }.to_string())
 }
 
 fn is_name_start(byte: u8) -> bool {

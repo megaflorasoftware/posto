@@ -16,15 +16,18 @@ use super::Color;
 use conditions::{media, supports};
 use lexer::{end_of, inside, parts, split, trim, Piece};
 use selector::{Element, Selectors, Weight};
+use std::cmp::Ordering;
+use std::collections::hash_map::Entry;
 use std::collections::HashMap;
 use std::rc::Rc;
 
-/// More than any theme has in one value. Variables that hold each other several
-/// times over could otherwise fill the memory.
-const LONGEST_VALUE: usize = 20_000;
-/// How far variables may refer to others that refer to others.
-const LONGEST_CHAIN: usize = 100;
-/// How deep rules may be in others, and what's offered for want of a variable.
+/// What all values together may come to, in letters and signs. Real themes stay
+/// far below. Variables that hold each other several times over could otherwise
+/// fill the memory.
+const MOST_WORK: usize = 4_000_000;
+/// How far variables may refer to others, and offer others in their place.
+const LONGEST_CHAIN: usize = 200;
+/// How deep rules may be in others.
 const DEEPEST: usize = 24;
 
 /// Stylesheets for one page, the first of them the weakest.
@@ -49,14 +52,14 @@ impl Page {
     ) -> Vec<(&'a str, Option<Color>)> {
         let mut rules = Rules {
             dark,
+            classes: classes.iter().map(|class| class.to_string()).collect(),
             ..Rules::default()
         };
         for sheet in &self.sheets {
             rules.read(sheet, &Place::default(), 0);
         }
-        let mut root = Values::new(&rules, Element::Root, &[], None);
-        root.compute_all();
-        let mut body = Values::new(&rules, Element::Body, classes, Some(&root));
+        let root = Values::new(&rules, Element::Root, None);
+        let mut body = Values::new(&rules, Element::Body, Some(Box::new(root)));
         names
             .into_iter()
             .map(|name| {
@@ -70,8 +73,9 @@ impl Page {
 /// Where in a stylesheet a rule is.
 #[derive(Clone, Default)]
 struct Place {
-    around: Option<Rc<Selectors>>,
-    layer: Option<String>,
+    around: Option<Selectors>,
+    /// A place in [`Rules::layers`].
+    layer: Option<usize>,
 }
 
 struct Declaration {
@@ -79,14 +83,22 @@ struct Declaration {
     value: Rc<[Piece]>,
     important: bool,
     layer: Option<usize>,
-    selectors: Rc<Selectors>,
+    selectors: Selectors,
 }
+
+/// Where a layer is among all: its place among those beside it, after that of
+/// the layer it's in, and so on.
+type Path = Rc<[usize]>;
 
 #[derive(Default)]
 struct Rules {
     declarations: Vec<Declaration>,
-    /// The first named is the weakest.
-    layers: Vec<String>,
+    layers: Vec<Path>,
+    /// Layers by the one they're in and their name.
+    named: HashMap<(Option<usize>, String), usize>,
+    /// How many layers are in each.
+    inside: HashMap<Option<usize>, usize>,
+    classes: Vec<String>,
     dark: bool,
 }
 
@@ -122,11 +134,12 @@ impl Rules {
 
     fn read_rule(&mut self, pieces: &[Piece], at: usize, place: &Place, depth: usize) -> usize {
         let (prelude, block, next) = rule(pieces, at, place.around.is_some());
-        let selectors = Selectors::read(prelude, place.around.as_ref());
+        let classes: Vec<&str> = self.classes.iter().map(String::as_str).collect();
+        let selectors = Selectors::read(prelude, place.around.as_ref(), &classes);
         if let (Some(block), Some(selectors)) = (block, selectors) {
             let place = Place {
-                around: Some(Rc::new(selectors)),
-                layer: place.layer.clone(),
+                around: Some(selectors),
+                layer: place.layer,
             };
             self.read(block, &place, depth + 1);
         }
@@ -145,25 +158,21 @@ impl Rules {
             "media" => media(prelude, self.dark),
             "supports" => supports(prelude),
             "layer" => {
-                let named: Vec<_> = parts(prelude, ',')
-                    .into_iter()
+                let names = parts(prelude, ',').into_iter();
+                let named: Vec<_> = names
                     .filter(|name| !name.is_empty())
-                    .map(|name| self.layer(name, place))
+                    .map(|name| self.layer(name, place.layer))
                     .collect();
                 let Some(block) = block else {
                     return;
                 };
-                let layer = match named.into_iter().next() {
-                    Some(name) => name,
+                let layer = match named.first() {
+                    Some(layer) => *layer,
                     // One without a name is like no other.
-                    None => {
-                        let name = format!(" {}", self.layers.len());
-                        self.layers.push(name.clone());
-                        name
-                    }
+                    None => Some(self.add_layer(place.layer)),
                 };
                 let place = Place {
-                    layer: Some(layer),
+                    layer,
                     ..place.clone()
                 };
                 return self.read(block, &place, depth + 1);
@@ -175,17 +184,36 @@ impl Rules {
         }
     }
 
-    fn layer(&mut self, name: &[Piece], place: &Place) -> String {
-        let mut full = place.layer.clone().unwrap_or_default();
+    /// Finds or adds a layer by its name, which may be of one in another: `a.b`.
+    fn layer(&mut self, name: &[Piece], within: Option<usize>) -> Option<usize> {
+        let mut layer = within;
         for piece in name {
             if let Piece::Ident(part) = piece {
-                full = format!("{full}.{part}");
+                let key = (layer, part.clone());
+                layer = Some(match self.named.get(&key) {
+                    Some(known) => *known,
+                    None => {
+                        let added = self.add_layer(layer);
+                        self.named.insert(key, added);
+                        added
+                    }
+                });
             }
         }
-        if !self.layers.contains(&full) {
-            self.layers.push(full.clone());
-        }
-        full
+        layer
+    }
+
+    fn add_layer(&mut self, within: Option<usize>) -> usize {
+        let count = self.inside.entry(within).or_default();
+        let place = *count;
+        *count += 1;
+        let around = within.map(|layer| self.layers[layer].clone());
+        // Deeper than this, one is as good as the one around it.
+        let around = around.as_deref().unwrap_or_default();
+        let around = &around[..around.len().min(DEEPEST)];
+        self.layers
+            .push(around.iter().copied().chain([place]).collect());
+        self.layers.len() - 1
     }
 
     /// `rest` starts at the colon.
@@ -207,16 +235,12 @@ impl Rules {
         if !is_value(value) {
             return;
         }
-        let layer = place.layer.as_ref().and_then(|layer| {
-            let mut layers = self.layers.iter();
-            layers.position(|known| known == layer)
-        });
         self.declarations.push(Declaration {
             name: name.to_string(),
             value: value.into(),
             important,
-            layer,
-            selectors: around.clone(),
+            layer: place.layer,
+            selectors: *around,
         });
     }
 }
@@ -224,28 +248,36 @@ impl Rules {
 /// Whether it can be a variable's value at all. If not, it's as if it weren't
 /// there, and one before it counts.
 fn is_value(value: &[Piece]) -> bool {
-    let loose = |piece: &Piece| matches!(piece, Piece::Symbol('!' | ')' | ']' | '}'));
-    let mut at = 0;
-    while at < value.len() {
-        if loose(&value[at]) {
-            return false;
-        }
-        at = end_of(value, at);
-    }
-    value.iter().enumerate().all(|(at, piece)| match piece {
-        // What's left of a text that isn't closed.
-        Piece::Symbol('"') => false,
-        Piece::Function(name) if name.eq_ignore_ascii_case("var") => {
-            match inside(value, at).split_first() {
-                Some((Piece::Ident(name), rest)) => {
-                    name.starts_with("--")
-                        && matches!(trim(rest).first(), None | Some(Piece::Symbol(',')))
-                }
-                _ => false,
+    // The brackets that are open, by what closes them.
+    let mut open = Vec::new();
+    for (at, piece) in value.iter().enumerate() {
+        match piece {
+            Piece::Symbol('!' | ')' | ']' | '}') if open.is_empty() => return false,
+            Piece::Symbol(symbol) if open.last() == Some(symbol) => {
+                open.pop();
             }
+            // What's left of a text that isn't closed.
+            Piece::Symbol('"') => return false,
+            Piece::Symbol('[') => open.push(']'),
+            Piece::Symbol('{') => open.push('}'),
+            Piece::Symbol('(') => open.push(')'),
+            Piece::Function(name) => {
+                open.push(')');
+                if name.eq_ignore_ascii_case("var") && !names_a_variable(&value[at + 1..]) {
+                    return false;
+                }
+            }
+            _ => {}
         }
-        _ => true,
-    })
+    }
+    true
+}
+
+/// Whether what's in `var()` starts as it has to.
+fn names_a_variable(content: &[Piece]) -> bool {
+    let mut content = content.iter().filter(|piece| **piece != Piece::Space);
+    matches!(content.next(), Some(Piece::Ident(name)) if name.starts_with("--"))
+        && matches!(content.next(), None | Some(Piece::Symbol(',' | ')')))
 }
 
 /// Splits a rule in what's before its block, the block, and where the next one
@@ -287,99 +319,135 @@ fn declaration_end(pieces: &[Piece], at: usize, name: &str) -> Option<usize> {
 
 type Value = Option<Rc<[Piece]>>;
 
-/// The variables of one element.
+/// What decides between two declarations of a variable.
+#[derive(PartialEq, Eq)]
+struct Strength<'a> {
+    important: bool,
+    /// `None` if it's in no layer, which beats those that are.
+    layer: Option<&'a [usize]>,
+    weight: Weight,
+    order: usize,
+}
+
+impl Ord for Strength<'_> {
+    fn cmp(&self, other: &Self) -> Ordering {
+        let layers = match (self.layer, other.layer) {
+            (None, None) => Ordering::Equal,
+            (None, _) => Ordering::Greater,
+            (_, None) => Ordering::Less,
+            (Some(one), Some(two)) => {
+                let same = one
+                    .iter()
+                    .zip(two)
+                    .take_while(|(one, two)| one == two)
+                    .count();
+                match (one.get(same), two.get(same)) {
+                    (Some(one), Some(two)) => one.cmp(two),
+                    // What's in a layer itself beats the layers in it.
+                    (one, two) => two.is_some().cmp(&one.is_some()),
+                }
+            }
+        };
+        // The first layer has the last word on what's important.
+        let layers = match self.important {
+            true => layers.reverse(),
+            false => layers,
+        };
+        (self.important.cmp(&other.important))
+            .then(layers)
+            .then(self.weight.cmp(&other.weight))
+            .then(self.order.cmp(&other.order))
+    }
+}
+
+impl PartialOrd for Strength<'_> {
+    fn partial_cmp(&self, other: &Self) -> Option<Ordering> {
+        Some(self.cmp(other))
+    }
+}
+
+/// The variables of one element, worked out as they're asked for.
 struct Values<'a> {
-    declared: HashMap<&'a str, &'a Rc<[Piece]>>,
-    inherited: Option<&'a Values<'a>>,
+    declared: HashMap<&'a str, Rc<[Piece]>>,
+    /// Those of the element around it.
+    around: Option<Box<Values<'a>>>,
     known: HashMap<String, Value>,
     /// Those being worked out, each for the one before.
     open: Vec<String>,
     /// How far back in those one was found that's needed for itself.
     circle: Option<usize>,
+    /// How deep the work is in variables, and in what's offered for them.
+    depth: usize,
+    work: usize,
 }
 
 impl<'a> Values<'a> {
-    fn new(
-        rules: &'a Rules,
-        element: Element,
-        classes: &[&str],
-        inherited: Option<&'a Values<'a>>,
-    ) -> Self {
-        type Strength = (bool, isize, Weight, usize);
+    fn new(rules: &'a Rules, element: Element, around: Option<Box<Values<'a>>>) -> Self {
         let mut winners: HashMap<&str, (Strength, &Rc<[Piece]>)> = HashMap::new();
-        // Rules mostly set many variables.
-        let mut last: Option<(*const Selectors, Option<Weight>)> = None;
         for (order, declaration) in rules.declarations.iter().enumerate() {
-            let rule = Rc::as_ptr(&declaration.selectors);
-            let weight = match last {
-                Some((known, weight)) if known == rule => weight,
-                _ => declaration.selectors.matches(element, classes),
-            };
-            last = Some((rule, weight));
-            let Some(weight) = weight else {
+            let Some(weight) = declaration.selectors.matches(element) else {
                 continue;
             };
-            let layer = declaration.layer.map_or(isize::MAX, |layer| layer as isize);
-            let layer = if declaration.important { -layer } else { layer };
-            let strength = (declaration.important, layer, weight, order);
-            let entry = winners.entry(&declaration.name);
-            let winner = entry.or_insert((strength, &declaration.value));
-            if strength > winner.0 {
-                *winner = (strength, &declaration.value);
+            let strength = Strength {
+                important: declaration.important,
+                layer: declaration.layer.map(|layer| &rules.layers[layer][..]),
+                weight,
+                order,
+            };
+            match winners.entry(&declaration.name) {
+                Entry::Occupied(winner) if winner.get().0 > strength => {}
+                Entry::Occupied(mut winner) => {
+                    winner.insert((strength, &declaration.value));
+                }
+                Entry::Vacant(none) => {
+                    none.insert((strength, &declaration.value));
+                }
             }
         }
         Self {
             declared: winners
                 .into_iter()
-                .map(|(name, (_, value))| (name, value))
+                .map(|(name, (_, value))| (name, value.clone()))
                 .collect(),
-            inherited,
+            around,
             known: HashMap::new(),
             open: Vec::new(),
             circle: None,
+            depth: 0,
+            work: 0,
         }
     }
 
-    fn compute_all(&mut self) {
-        let names: Vec<_> = self.declared.keys().copied().collect();
-        for name in names {
-            self.get(name);
-        }
-    }
-
-    fn parents(&self, name: &str) -> Value {
-        self.inherited?.known.get(name).cloned().flatten()
+    fn inherited(&mut self, name: &str) -> Value {
+        self.around.as_mut()?.get(name)
     }
 
     fn get(&mut self, name: &str) -> Value {
         if let Some(value) = self.known.get(name) {
             return value.clone();
         }
-        let Some(value) = self.declared.get(name).copied().cloned() else {
-            return self.parents(name);
+        let Some(value) = self.declared.get(name).cloned() else {
+            return self.inherited(name);
         };
         if let Some(start) = self.open.iter().position(|open| open == name) {
             let circle = self.circle.map_or(start, |circle| circle.min(start));
             self.circle = Some(circle);
             return None;
         }
-        if self.open.len() >= LONGEST_CHAIN {
-            return None;
-        }
-        let depth = self.open.len();
+        let place = self.open.len();
         self.open.push(name.to_string());
         let mut whole = Vec::new();
-        let valid = self.fill_in(&value, &mut whole, 0);
+        let valid = self.fill_in(&value, &mut whole);
         self.open.pop();
-        let in_circle = self.circle.is_some_and(|start| start <= depth);
-        if self.circle.is_some_and(|start| start >= depth) {
+        let in_circle = self.circle.is_some_and(|start| start <= place);
+        if self.circle.is_some_and(|start| start >= place) {
             self.circle = None;
         }
         let value = match trim(&whole) {
             _ if !valid || in_circle => None,
             [Piece::Ident(word)] => match word.to_ascii_lowercase().as_str() {
                 "initial" => None,
-                "inherit" | "unset" | "revert" | "revert-layer" => self.parents(name),
+                "inherit" | "unset" | "revert" | "revert-layer" => self.inherited(name),
                 _ => Some(whole.into()),
             },
             whole => Some(whole.into()),
@@ -390,36 +458,65 @@ impl<'a> Values<'a> {
 
     /// Copies a value with what its variables stand for. `false` if one stands
     /// for nothing, which makes nothing of the whole value.
-    fn fill_in(&mut self, value: &[Piece], whole: &mut Vec<Piece>, depth: usize) -> bool {
+    fn fill_in(&mut self, value: &[Piece], whole: &mut Vec<Piece>) -> bool {
+        if self.depth >= LONGEST_CHAIN {
+            return false;
+        }
+        self.depth += 1;
+        let filled = self.fill_in_all(value, whole);
+        self.depth -= 1;
+        filled
+    }
+
+    fn fill_in_all(&mut self, value: &[Piece], whole: &mut Vec<Piece>) -> bool {
         let mut at = 0;
         while at < value.len() {
             let is_variable =
                 matches!(&value[at], Piece::Function(name) if name.eq_ignore_ascii_case("var"));
             if !is_variable {
-                whole.push(value[at].clone());
+                if !self.copy(&value[at..=at], whole) {
+                    return false;
+                }
                 at += 1;
                 continue;
             }
             let content = inside(value, at);
             at = end_of(value, at);
+            // Looking for where it ends is work as well.
+            self.work += content.len();
             let Some((Piece::Ident(name), rest)) = content.split_first() else {
                 return false;
             };
-            match self.get(name) {
-                Some(value) => whole.extend(value.iter().cloned()),
-                None => match trim(rest) {
-                    [Piece::Symbol(','), otherwise @ ..] => {
-                        if depth >= DEEPEST || !self.fill_in(trim(otherwise), whole, depth + 1) {
-                            return false;
-                        }
-                    }
-                    _ => return false,
-                },
-            }
-            if whole.len() > LONGEST_VALUE {
+            let filled = match (self.get(name), trim(rest)) {
+                (Some(value), _) => self.copy(&value, whole),
+                (None, [Piece::Symbol(','), otherwise @ ..]) => {
+                    self.fill_in(trim(otherwise), whole)
+                }
+                _ => false,
+            };
+            if !filled {
                 return false;
             }
         }
+        true
+    }
+
+    /// `false` once there's been more to copy than any real theme has.
+    fn copy(&mut self, pieces: &[Piece], whole: &mut Vec<Piece>) -> bool {
+        let letters = |piece: &Piece| match piece {
+            Piece::Ident(text)
+            | Piece::Function(text)
+            | Piece::At(text)
+            | Piece::Hash(text)
+            | Piece::Text(text)
+            | Piece::Dimension(_, text) => text.len(),
+            _ => 0,
+        };
+        self.work += pieces.iter().map(|piece| 1 + letters(piece)).sum::<usize>();
+        if self.work > MOST_WORK {
+            return false;
+        }
+        whole.extend(pieces.iter().cloned());
         true
     }
 }
@@ -456,6 +553,9 @@ mod tests {
                 "@layer a { body { --x: #111 !important } } body { --x: #222 !important }",
                 "#111111",
             ),
+            ("@layer a { body { --x: #111 } @layer b { body { --x: #222 } } }", "#111111"),
+            ("@layer a, b; @layer b { body { --x: #111 } } @layer a.c { body { --x: #222 } }", "#111111"),
+            ("@layer a { @layer b { body { --x: #111 !important } } body { --x: #222 !important } }", "#111111"),
             (
                 "body { --x: #111 } @media print { body { --x: #222 } }",
                 "#111111",
@@ -508,25 +608,77 @@ mod tests {
         }
     }
 
+    /// A stylesheet comes from anyone, and there's one that's made to be too much
+    /// for each of these. Threads of an app can have a small stack.
     #[test]
     fn does_not_run_away() {
-        let mut css = "body { --a0: #111 #111;".to_string();
-        for index in 1..60 {
-            let before = format!("var(--a{})", index - 1);
-            css.push_str(&format!("--a{index}: {before} {before};"));
+        let many = |count: usize, part: &dyn Fn(usize) -> String| -> String {
+            (0..count).map(part).collect()
+        };
+        let sheets = [
+            // Doubles with every variable.
+            many(60, &|n| {
+                format!("body {{ --a{}: var(--a{n}) var(--a{n}) }}", n + 1)
+            }) + "body { --a0: #111 #111; --x: var(--a60, #222) }",
+            many(5000, &|n| format!("body {{ --a{}: var(--a{n}) }}", n + 1))
+                + "body { --a0: #111; --x: var(--a5000) }",
+            // Each asks for the rule around it several times.
+            "body{".to_string() + &"&&,&&{".repeat(20) + "--x:#111" + &"}".repeat(21),
+            format!(
+                "{}body{{{}}}",
+                "body,".repeat(5000),
+                "&&{--y:0}".repeat(5000)
+            ),
+            // Much from little.
+            format!(
+                ":root{{--a:{}{}}}",
+                " a".repeat(9000),
+                many(12_000, &|n| format!(";--b{n}:var(--a)"))
+            ) + &format!("body{{--x:{}}}", many(12_000, &|n| format!("var(--b{n})"))),
+            format!(
+                "body{{--a:'{}';--x:{}}}",
+                "a".repeat(400_000),
+                "var(--a)".repeat(12_000)
+            ),
+            format!(
+                "body{{--a:{};--x:{}}}",
+                "a".repeat(400_000),
+                "var(--a)".repeat(12_000)
+            ),
+            format!("body{{--x:{}", "var(--a,".repeat(40_000)),
+            many(80_000, &|n| format!("@layer a{n};")),
+            format!("{}body{{--x:0}}", "@layer a{".repeat(20_000)),
+            // Deep in one thing and in another.
+            many(99, &|n| {
+                let (open, close) = ("var(--m,".repeat(24), ")".repeat(24));
+                format!("body{{--a{n}:{open}var(--a{}){close}}}", n + 1)
+            }) + "body{--x:var(--a0)}",
+            "a{".repeat(100_000),
+            format!("body {{ --x: {} }}", "(".repeat(100_000)),
+            format!("body {{ --x: calc{} }}", "(".repeat(100_000)),
+            format!("body {{ --x: {} }}", "color-mix(in srgb,".repeat(50_000)),
+            format!("{} {{}}", ":not(".repeat(100_000)),
+            format!("{} {{}}", ":is(a,".repeat(50_000)),
+        ];
+        for sheet in sheets {
+            let start = std::time::Instant::now();
+            let begins: String = sheet.chars().take(60).collect();
+            let small = std::thread::Builder::new().stack_size(1024 * 1024);
+            let read = small.spawn(move || color(&sheet)).unwrap();
+            assert!(read.join().is_ok(), "{begins}");
+            // Slow computers test this, and without optimizing.
+            assert!(start.elapsed().as_secs() < 20, "{begins}");
         }
-        css.push_str("--x: var(--a59, #222) }");
-        assert_eq!(color(&css).as_deref(), Some("#222222"));
+    }
 
-        let mut css = "body { --a0: #111;".to_string();
-        for index in 1..5000 {
+    #[test]
+    fn says_the_same_every_time() {
+        let mut css = ":root { --a0: #111;".to_string();
+        for index in 1..250 {
             css.push_str(&format!("--a{index}: var(--a{});", index - 1));
         }
-        css.push_str("--x: var(--a4999) }");
-        color(&css);
-        color(&"a{".repeat(100_000));
-        color(&format!("body {{ --x: {} }}", "(".repeat(100_000)));
-        color(&format!("body {{ --x: calc{} }}", "(".repeat(100_000)));
-        color(&format!("{} {{}}", ":not(".repeat(100_000)));
+        css.push_str("--x: var(--a249, #222) }");
+        let first = color(&css);
+        assert!((0..8).all(|_| color(&css) == first));
     }
 }

@@ -31,6 +31,29 @@ pub fn sides(css: &str) -> Option<Sides> {
 
 /// Makes a theme of a stylesheet, for the sides it's made for.
 pub fn read_theme(css: &str, sides: Sides, id: &str, name: &str, author: &str) -> ThemeFile {
+    // Variables can be deep in others, and the threads of an app may have little
+    // room for that.
+    let (light, dark) = std::thread::scope(|scope| {
+        let roomy = std::thread::Builder::new().stack_size(8 * 1024 * 1024);
+        let read = roomy.spawn_scoped(scope, || read_sides(css, sides));
+        // Without a thread to be had, this one will nearly always do.
+        read.map_or_else(
+            |_| read_sides(css, sides),
+            |read| read.join().unwrap_or_default(),
+        )
+    });
+    ThemeFile {
+        id: id.to_string(),
+        name: name.to_string(),
+        author: author.to_string(),
+        source: None,
+        copyright: None,
+        light,
+        dark,
+    }
+}
+
+fn read_sides(css: &str, sides: Sides) -> (Option<ColorSet>, Option<ColorSet>) {
     let page = Page::new(&[include_str!("reader.css"), css]);
     let side = |class: &str, dark: bool| -> ColorSet {
         let names = Token::ALL.iter().map(|token| token.key());
@@ -39,15 +62,10 @@ pub fn read_theme(css: &str, sides: Sides, id: &str, name: &str, author: &str) -
             .filter_map(|(name, color)| Some((name.to_string(), color?.to_string())))
             .collect()
     };
-    ThemeFile {
-        id: id.to_string(),
-        name: name.to_string(),
-        author: author.to_string(),
-        source: None,
-        copyright: None,
-        light: sides.light.then(|| side("theme-light", false)),
-        dark: sides.dark.then(|| side("theme-dark", true)),
-    }
+    (
+        sides.light.then(|| side("theme-light", false)),
+        sides.dark.then(|| side("theme-dark", true)),
+    )
 }
 
 #[cfg(test)]
