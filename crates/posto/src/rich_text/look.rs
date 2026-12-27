@@ -247,6 +247,15 @@ pub(super) fn marked(marks: &Marked, around: &TextStyle, cx: &App) -> (Font, Hsl
         mut color,
     } = around.clone();
     let mut size = metrics.font_size;
+    let own = [
+        (marks.bold, Part::Bold),
+        (marks.italic, Part::Italic),
+        (marks.link, Part::Link),
+    ];
+    for (_, part) in own.into_iter().filter(|(on, _)| *on) {
+        font.family = cx.font(part).unwrap_or(font.family);
+    }
+    let mut plain = font.clone();
     if marks.bold {
         let look = cx.look(Part::Bold);
         let weight = look.weight.map_or(FontWeight::BOLD, FontWeight);
@@ -261,7 +270,12 @@ pub(super) fn marked(marks: &Marked, around: &TextStyle, cx: &App) -> (Font, Hsl
         }
         color = look.color.map_or(color, hsla);
     }
-    font = visibly(font, &around.font, cx);
+    if marks.link && cx.look(Part::Link).italic == Some(true) {
+        font.style = FontStyle::Italic;
+        // It's enough that a link looks like one.
+        plain.style = FontStyle::Italic;
+    }
+    font = visibly(font, &plain, cx);
     if marks.code {
         let look = cx.look(Part::Code);
         font.family = cx.theme().mono_font_family.clone();

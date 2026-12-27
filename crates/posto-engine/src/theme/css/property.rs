@@ -20,6 +20,8 @@ const SIDES: [Side; 4] = [Side::Top, Side::Right, Side::Bottom, Side::Left];
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub enum Property {
     Color,
+    /// What letters are filled with, if that isn't the text's color.
+    Fill,
     Background,
     FontFamily,
     FontSize,
@@ -44,7 +46,7 @@ impl Property {
         use Property::*;
         matches!(
             self,
-            Color | FontFamily | FontSize | FontWeight | FontStyle | LineHeight | TextAlign
+            Color | Fill | FontFamily | FontSize | FontWeight | FontStyle | LineHeight | TextAlign
         )
     }
 }
@@ -83,6 +85,8 @@ pub enum LineHeight {
 #[derive(Clone, Debug, PartialEq)]
 pub enum Computed {
     Color(Color),
+    /// The text's color, whatever that is.
+    TextColor,
     Families(Vec<String>),
     /// In pixels, or for a weight as it is.
     Number(f64),
@@ -111,6 +115,7 @@ pub fn properties_of(name: &str) -> Vec<Property> {
     };
     match name {
         "color" => vec![Color],
+        "-webkit-text-fill-color" => vec![Fill],
         "background" | "background-color" => vec![Background],
         "font" => vec![FontStyle, FontWeight, FontSize, LineHeight, FontFamily],
         "font-family" => vec![FontFamily],
@@ -403,7 +408,8 @@ pub fn compute(property: Property, value: &[Piece], context: &Context) -> Option
     };
     let ident = ident.as_deref();
     Some(match property {
-        Property::Color | Property::Background | Property::BorderColor(_) => {
+        Property::Fill if ident == Some("currentcolor") => Computed::TextColor,
+        Property::Color | Property::Fill | Property::Background | Property::BorderColor(_) => {
             Computed::Color(color::read(value, context.around)?)
         }
         Property::FontFamily => {
@@ -549,6 +555,7 @@ fn family(value: &[Piece]) -> Option<String> {
 pub fn initial(property: Property, current: Color, dark: bool) -> Computed {
     match property {
         Property::Color => Computed::Color(if dark { Color::WHITE } else { Color::BLACK }),
+        Property::Fill => Computed::TextColor,
         Property::Background => Computed::Color(Color::rgba(0)),
         Property::BorderColor(_) => Computed::Color(current),
         Property::FontFamily => Computed::Families(Vec::new()),

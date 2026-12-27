@@ -138,6 +138,18 @@
     "value": "#ff0000ff"
   },
   {
+    "css": "p { -webkit-text-fill-color: teal }",
+    "element": "bold",
+    "property": "-webkit-text-fill-color",
+    "value": "#008080ff"
+  },
+  {
+    "css": "p { -webkit-text-fill-color: currentColor } strong { color: teal }",
+    "element": "bold",
+    "property": "-webkit-text-fill-color",
+    "value": "#008080ff"
+  },
+  {
     "css": ".markdown-rendered p > em { color: color-mix(in srgb, currentcolor, red) }",
     "element": "italic",
     "property": "color",

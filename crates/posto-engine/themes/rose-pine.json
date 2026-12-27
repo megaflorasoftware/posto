@@ -43,7 +43,7 @@
     "interactive-accent-hover": "#907aa9",
     "interactive-hover": "#f4ede8",
     "interactive-normal": "#f2e9e1",
-    "link-color": "#907aa9",
+    "link-color": "#286983",
     "modal-background": "#fffaf3",
     "scrollbar-thumb-bg": "#f2e9e1",
     "text-accent": "#907aa9",
@@ -96,7 +96,7 @@
     "interactive-accent-hover": "#c4a7e7",
     "interactive-hover": "#21202e",
     "interactive-normal": "#26233a",
-    "link-color": "#c4a7e7",
+    "link-color": "#31748f",
     "modal-background": "#1f1d2e",
     "scrollbar-thumb-bg": "#26233a",
     "text-accent": "#c4a7e7",
@@ -157,9 +157,11 @@
       "color": "#b4637a"
     },
     "italic": {
-      "color": "#907aa9"
+      "color": "#907aa9",
+      "font": ["Inter", "Segoe UI", "Helvetica Neue", "sans-serif"]
     },
     "link": {
+      "italic": true,
       "underline": false
     },
     "code": {
@@ -244,9 +246,11 @@
       "color": "#eb6f92"
     },
     "italic": {
-      "color": "#c4a7e7"
+      "color": "#c4a7e7",
+      "font": ["Inter", "Segoe UI", "Helvetica Neue", "sans-serif"]
     },
     "link": {
+      "italic": true,
       "underline": false
     },
     "code": {

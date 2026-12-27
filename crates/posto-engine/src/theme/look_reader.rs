@@ -65,8 +65,13 @@ impl Reader<'_, '_> {
         }
     }
 
+    /// The color its text is seen in. Letters without any are there to show what's
+    /// behind them, which Posto can't do.
     fn text_color(&mut self, node: usize) -> Color {
-        self.color(node, Property::Color)
+        match self.themed.get(node, Property::Fill) {
+            Computed::Color(fill) if fill.alpha > 0 => fill,
+            _ => self.color(node, Property::Color),
+        }
     }
 
     /// The color of its text, if that isn't as `usual`.
@@ -125,6 +130,16 @@ impl Reader<'_, '_> {
     fn font(&mut self, node: usize) -> Vec<String> {
         let fonts = self.families(node);
         match fonts == families(self.plain, node) {
+            true => Vec::new(),
+            false => fonts,
+        }
+    }
+
+    /// Its fonts, if they aren't those of the page.
+    fn own_font(&mut self, node: usize) -> Vec<String> {
+        let of_page = self.families(self.text);
+        let fonts = self.families(node);
+        match fonts == of_page {
             true => Vec::new(),
             false => fonts,
         }
@@ -217,16 +232,14 @@ impl Reader<'_, '_> {
         ];
         let nodes = [1, 2, 3, 4, 5, 6].map(|level| self.find(&format!("h{level}")));
         let normal = self.variable("text-normal");
-        let text_font = self.families(self.text);
         let mut styles = nodes.map(|node| {
             let color = self.text_color(node);
-            let own_font = Some(self.families(node)).filter(|font| *font != text_font);
             let align = match self.changed(node, Property::TextAlign) {
                 Some(Computed::Align(align)) => Some(aligned(align)),
                 _ => None,
             };
             Style {
-                font: own_font.unwrap_or_default(),
+                font: self.own_font(node),
                 size: self.length(node, Property::FontSize),
                 weight: self.number(node, Property::FontWeight),
                 line_height: self.line_height(node),
@@ -265,6 +278,7 @@ impl Reader<'_, '_> {
         let bold = self.find("bold");
         let style = Style {
             color: self.own_color(bold, around),
+            font: self.own_font(bold),
             weight: self.number(bold, Property::FontWeight),
             ..Style::default()
         };
@@ -273,6 +287,7 @@ impl Reader<'_, '_> {
         let italic = self.find("italic");
         let style = Style {
             color: self.own_color(italic, around),
+            font: self.own_font(italic),
             italic: self.italic(italic),
             ..Style::default()
         };
@@ -287,6 +302,8 @@ impl Reader<'_, '_> {
         };
         let style = Style {
             underline,
+            font: self.own_font(link),
+            italic: self.italic(link),
             weight: self.number(link, Property::FontWeight),
             ..Style::default()
         };
@@ -616,6 +633,26 @@ mod tests {
         assert_eq!(colors["h3-color"], "#123456");
         assert_eq!(colors["interactive-normal"], "#654321");
         assert_eq!(colors["link-color"], "#abcdef");
+    }
+
+    #[test]
+    fn reads_what_letters_are_filled_with() {
+        let css = ".external-link { color: red; -webkit-text-fill-color: #123456;
+                font-style: italic; font-family: X }
+            em { color: #654321; -webkit-text-fill-color: transparent }
+            blockquote { -webkit-text-fill-color: #abcdef }
+            strong { -webkit-text-fill-color: currentcolor; color: #111111 }";
+        let theme = theme(css);
+        assert_eq!(theme.light.as_ref().unwrap()["link-color"], "#123456");
+        let link = theme.light_look.get(Part::Link);
+        assert_eq!(
+            (link.italic, &link.font[..]),
+            (Some(true), &["X".into()][..])
+        );
+        let color = |part| theme.light_look.get(part).color;
+        assert_eq!(color(Part::Italic), Some(Color::rgba(0x654321ff)));
+        assert_eq!(color(Part::Quote), Some(Color::rgba(0xabcdefff)));
+        assert_eq!(color(Part::Bold), Some(Color::rgba(0x111111ff)));
     }
 
     #[test]

@@ -210,6 +210,12 @@ const ELEMENTS = [
   [".markdown-rendered h2 { margin: 1em 0 }", "h2", "margin-top"],
   ["body { --file-line-width: 40rem }", "text", "max-width"],
   ["body { --bold-color: red }", "bold", "color"],
+  ["p { -webkit-text-fill-color: teal }", "bold", "-webkit-text-fill-color"],
+  [
+    "p { -webkit-text-fill-color: currentColor } strong { color: teal }",
+    "bold",
+    "-webkit-text-fill-color",
+  ],
   [".markdown-rendered p > em { color: color-mix(in srgb, currentcolor, red) }", "italic", "color"],
   ["blockquote p { color: teal }", "quote-text", "color"],
   ["body { --blockquote-color: teal }", "quote-text", "color"],

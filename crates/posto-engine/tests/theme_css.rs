@@ -57,6 +57,7 @@ struct ElementCase {
 fn property(name: &str) -> Property {
     match name {
         "color" => Property::Color,
+        "-webkit-text-fill-color" => Property::Fill,
         "background-color" => Property::Background,
         "font-family" => Property::FontFamily,
         "font-size" => Property::FontSize,
@@ -91,7 +92,10 @@ fn makes_of_elements_what_chromium_makes() {
     for case in cases {
         let mut styles = Sheets::new(&[base, &case.css]).on(&dom, true);
         let node = dom.named(&case.element).unwrap();
-        let read = styles.get(node, property(&case.property));
+        let read = match styles.get(node, property(&case.property)) {
+            Computed::TextColor => styles.get(node, Property::Color),
+            read => read,
+        };
         let value = case.value.as_str();
         let is = |number: f64| {
             let pixels = value.trim_end_matches("px").parse::<f64>();
@@ -115,7 +119,7 @@ fn makes_of_elements_what_chromium_makes() {
             Computed::LineHeight(LineHeight::Times(times)) => is(times * styles.size(node)),
             Computed::Align(align) => (*align == Align::Center) == (value == "center"),
             Computed::Decoration(line) => line.underline == (value == "underline"),
-            Computed::Line(_) | Computed::Unlimited => value == "none",
+            Computed::Line(_) | Computed::Unlimited | Computed::TextColor => value == "none",
         };
         if !same {
             wrong.push(format!(
