@@ -387,6 +387,11 @@ impl RichText {
 
     /// Once everything has its place, scrolls to what has to be seen.
     pub(super) fn settle_components(&mut self, cx: &mut Context<Self>) {
+        // The one that was open is gone, so it's back to the page.
+        let gone = |(id, _): &mut (NodeId, Pixels)| self.ids.position(*id).is_none();
+        if let Some((_, back)) = self.views.opened.take_if(gone) {
+            self.views.restore = Some(back);
+        }
         if let Some(y) = self.views.restore.take() {
             self.reveal_caret = false;
             let x = self.scroll.offset().x;
