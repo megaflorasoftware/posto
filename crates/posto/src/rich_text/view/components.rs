@@ -19,26 +19,10 @@ use std::sync::Arc;
 pub struct Cards {
     /// Those that show their props.
     pub unfolded: HashSet<NodeId>,
-    /// The component being dragged. All are drawn small then.
-    dragging: Option<NodeId>,
-    /// Keep this component at this height on the screen, once it's drawn.
-    anchor: Option<(NodeId, Pixels)>,
-    /// Space above the page that the anchor needs.
-    above: Pixels,
     /// Scroll to this one if it's out of sight.
     reveal: Option<NodeId>,
     /// Was just added, so it still grows as its props and slots are read.
     added: Option<NodeId>,
-}
-
-impl Cards {
-    pub fn are_small(&self) -> bool {
-        self.dragging.is_some()
-    }
-
-    pub fn padding(&self) -> Option<(Pixels, Pixels)> {
-        self.dragging.map(|_| (self.above, px(600.)))
-    }
 }
 
 impl RichText {
@@ -262,56 +246,28 @@ impl RichText {
         self.cards.reveal = self.ids.at(now);
     }
 
-    /// Cards get small when a drag starts, and the page is moved for the one
-    /// that's dragged to stay under the pointer.
-    pub(super) fn begin_component_drag(&mut self, pointer: Point<Pixels>, source: Option<NodeId>) {
-        let Some(id) = source.filter(|_| self.cards.dragging.is_none()) else {
-            return;
-        };
-        if self
-            .ids
-            .position(id)
-            .is_some_and(|at| self.is_component(at))
-        {
-            self.cards.dragging = Some(id);
-            self.cards.anchor = Some((id, pointer.y));
-        }
-    }
-
-    pub(super) fn end_component_drag(&mut self) {
-        if let Some(id) = self.cards.dragging.take() {
-            self.cards.above = px(0.);
-            self.cards.reveal = Some(id);
-        }
+    /// Moves a component to where it was dropped, which is in sight.
+    pub(super) fn drop_component(&mut self, source: usize, target: usize, cx: &mut Context<Self>) {
+        self.move_component(source, target, cx);
+        self.cards.reveal = None;
+        self.reveal_caret = false;
     }
 
     /// Once everything has its place, scrolls to what has to be seen.
     pub(super) fn settle_components(&mut self, cx: &mut Context<Self>) {
         let bounds = |this: &Self, id| this.nodes.bounds(this.ids.position(id)?);
-        if let Some((id, y)) = self.cards.anchor.take() {
-            if let Some(bounds) = bounds(self, id) {
-                let offset = self.scroll.offset();
-                let wanted = offset.y + y - (bounds.top() + px(20.));
-                self.cards.above += wanted.max(px(0.));
-                self.scroll.set_offset(point(offset.x, wanted.min(px(0.))));
-                cx.notify();
-            }
-        }
-        if self.cards.dragging.is_some() {
-            self.reveal_caret = false;
-            return;
-        }
         let Some(bounds) = self.cards.reveal.take().and_then(|id| bounds(self, id)) else {
             return;
         };
         self.reveal_caret = false;
         let view = self.scroll.bounds();
-        let top = view.top() + self.covered() + px(24.);
-        let bottom = view.bottom() - px(16.);
-        let shift = if bounds.top() < top || bounds.size.height > bottom - top {
+        let top = view.top() + self.covered() + px(8.);
+        let bottom = view.bottom() - px(8.);
+        // No more than it takes, and not at all for what fills the view.
+        let shift = if bounds.top() < top && bounds.bottom() < bottom {
             top - bounds.top()
-        } else if bounds.bottom() > bottom {
-            bottom - bounds.bottom()
+        } else if bounds.bottom() > bottom && bounds.top() > top {
+            (bottom - bounds.bottom()).max(top - bounds.top())
         } else {
             return;
         };

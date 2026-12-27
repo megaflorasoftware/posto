@@ -167,19 +167,18 @@ impl Frame<'_> {
         cx: &mut App,
     ) -> AnyElement {
         let id = part.target.id;
-        let open = !self.small && self.unfolded.contains(&id);
+        let open = self.unfolded.contains(&id);
         let form = self.form(part, window, cx);
         let headed = named || part.facts.label.is_some() || !part.takes_content();
-        let text = (part.takes_content() && !(self.small && headed))
+        let text = part
+            .takes_content()
             .then(|| self.slots(part, style, window, cx));
         let (below, beside) = match headed {
             true => (text, None),
             false => (None, text),
         };
         // An opened one has it among its props.
-        let picture = (!open && !self.small)
-            .then(|| self.picture(part, cx))
-            .flatten();
+        let picture = (!open).then(|| self.picture(part, cx)).flatten();
         let theme = cx.theme();
         let tint = theme.primary.opacity(0.08);
         let values = self.values(part, cx);
@@ -201,13 +200,7 @@ impl Frame<'_> {
                 ),
             ),
             Some(text) => line
-                .child(
-                    div()
-                        .flex_1()
-                        .min_w_0()
-                        .when(self.small, |text| text.h(LINE).overflow_hidden())
-                        .child(text),
-                )
+                .child(div().flex_1().min_w_0().child(text))
                 .child(self.toggle(part, "props", values.flex_none().max_w(relative(0.4)), cx)),
         };
         let row = v_flex()
@@ -301,7 +294,7 @@ impl Frame<'_> {
 
     /// A component's form, when it's open. Its clicks and menus are its own.
     fn form(&self, part: &Part, window: &mut Window, cx: &mut App) -> Option<Div> {
-        if self.small || !self.unfolded.contains(&part.target.id) {
+        if !self.unfolded.contains(&part.target.id) {
             return None;
         }
         let form = (self.host).card_form(part.target.clone(), &part.node, window, cx)?;

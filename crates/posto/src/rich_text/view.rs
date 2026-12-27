@@ -741,7 +741,6 @@ impl RichText {
             }
             return;
         }
-        self.begin_component_drag(pointer, source);
         let (location, into) = self.locate(pointer, source);
         self.drag_over = Some(DragOver {
             pointer,
@@ -791,7 +790,7 @@ impl RichText {
         } = location;
         if self.is_component(source) {
             self.focus.focus(window, cx);
-            self.move_component(source, position, cx);
+            self.drop_component(source, position, cx);
             return;
         }
         let moved = body_node_move_transaction(&self.state, source, position, block_boundary);
@@ -1083,7 +1082,6 @@ impl Render for RichText {
         self.nodes.clear();
         if !cx.has_active_drag() {
             self.drag_over = None;
-            self.end_component_drag();
         }
         let over = self.drag_over.as_ref();
         let drop_caret = over.and_then(|over| over.location).map(|at| at.caret);
@@ -1107,7 +1105,6 @@ impl Render for RichText {
             ids: &self.ids,
             blur: self.blur,
             unfolded: &self.cards.unfolded,
-            small: self.cards.are_small(),
         };
         let document = render_document(&frame, window, cx);
         let editor = cx.entity();
@@ -1151,10 +1148,6 @@ impl Render for RichText {
             .w_full()
             .min_h_full()
             .p_4()
-            // Room to scroll while cards are drawn small.
-            .when_some(self.cards.padding(), |page, (top, bottom)| {
-                page.pt(top + px(16.)).pb(bottom)
-            })
             .cursor_text()
             .on_mouse_down(MouseButton::Left, cx.listener(Self::press))
             .on_mouse_down(MouseButton::Right, cx.listener(Self::context_click))

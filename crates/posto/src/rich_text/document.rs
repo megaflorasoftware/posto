@@ -50,8 +50,6 @@ pub struct Frame<'a> {
     pub blur: Pixels,
     /// Components that show their props.
     pub unfolded: &'a HashSet<NodeId>,
-    /// A component is being dragged, so the others are drawn small.
-    pub small: bool,
 }
 
 #[derive(Clone)]
