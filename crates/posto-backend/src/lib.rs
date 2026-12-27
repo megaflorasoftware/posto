@@ -93,6 +93,8 @@ pub mod settings;
 pub mod workspace;
 
 #[cfg(feature = "desktop")]
+mod dev_toolbars;
+#[cfg(feature = "desktop")]
 pub mod devserver;
 #[cfg(feature = "desktop")]
 pub mod env;
