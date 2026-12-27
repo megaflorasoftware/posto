@@ -12,12 +12,12 @@ const FIRST: u32 = 0xF0000;
 const LAST: u32 = 0xFFFFD;
 
 pub(super) struct StandIns<'a> {
-    /// By the source a component has in the document.
-    chars: HashMap<&'a str, char>,
-    /// What each stands for: the source with its indentation in the file.
+    /// By the source a component has in the document, for one in another.
+    inside: HashMap<&'a str, char>,
+    /// The same for one that isn't, which has no indentation.
+    outside: HashMap<&'a str, char>,
+    /// What each stands for, as the file has it.
     texts: Vec<String>,
-    /// Those of components that aren't in another, which stay as they are.
-    by_themselves: HashSet<&'a str>,
 }
 
 fn source(node: &Node) -> Option<&str> {
@@ -39,20 +39,15 @@ fn is_stand_in(char: char) -> bool {
 }
 
 impl<'a> StandIns<'a> {
-    /// For the components in `nodes` that `text` has, and the text with those in
-    /// place of them. `None` when there are none.
+    /// For the components in `nodes` that weren't edited, and `text` with those
+    /// in place of them. `None` when there are none.
     pub fn new(nodes: &'a [Arc<Node>], text: &str) -> Option<(Self, String)> {
         let mut sources = Vec::new();
         let mut seen = HashSet::new();
-        for node in nodes {
-            // One that stands by itself isn't merged with anything.
-            let inside = node.content.iter();
-            match source(node) {
-                Some(_) => {}
-                None => inside.for_each(|node| collect(node, &mut seen, &mut sources)),
-            }
-        }
-        let room = (LAST - FIRST) as usize;
+        (nodes.iter()).for_each(|node| collect(node, &mut seen, &mut sources));
+        let alone: HashSet<&str> = nodes.iter().filter_map(|node| source(node)).collect();
+        // Each can need several, for as many ways to indent it.
+        let room = (LAST - FIRST) as usize / 4;
         if sources.is_empty() || sources.len() > room || text.chars().any(is_stand_in) {
             return None;
         }
@@ -64,9 +59,9 @@ impl<'a> StandIns<'a> {
             starts.entry(line.trim()).or_default().push(at);
         }
         let mut stand_ins = Self {
-            chars: HashMap::new(),
+            inside: HashMap::new(),
+            outside: HashMap::new(),
             texts: Vec::new(),
-            by_themselves: nodes.iter().filter_map(|node| source(node)).collect(),
         };
         // From which line to which, and what's there instead.
         let mut places: Vec<(usize, usize, char)> = Vec::new();
@@ -74,30 +69,42 @@ impl<'a> StandIns<'a> {
         for source in sources {
             let wanted: Vec<&str> = source.trim().split('\n').map(str::trim).collect();
             let found = starts.get(wanted[0]).into_iter().flatten().copied();
-            let mut found = found.filter(|at| {
+            let found = found.filter(|at| {
                 let lines = lines.get(*at..at + wanted.len());
-                lines.is_some_and(|lines| {
-                    lines
-                        .iter()
-                        .map(|line| line.trim())
-                        .eq(wanted.iter().copied())
-                })
+                let lines = lines.into_iter().flatten().map(|line| line.trim());
+                lines.eq(wanted.iter().copied())
             });
-            let Some(first) = found.next() else {
-                within.push(source);
-                continue;
-            };
-            let same = |at: usize| {
-                lines[at..at + wanted.len()]
-                    .join("\n")
-                    .trim_end()
-                    .to_string()
-            };
-            let text = same(first);
-            let char = stand_ins.add(source, text.clone())?;
-            places.push((first, first + wanted.len(), char));
-            let others = found.filter(|at| same(*at) == text);
-            places.extend(others.map(|at| (at, at + wanted.len(), char)));
+            // The ways it's indented.
+            let mut ways: Vec<(String, char)> = Vec::new();
+            for at in found {
+                let to = at + wanted.len();
+                let text = lines[at..to].join("\n").trim_end().to_string();
+                let known = ways.iter().find(|(way, _)| *way == text);
+                let char = match known {
+                    Some((_, char)) => *char,
+                    None => {
+                        let char = stand_ins.add(text.clone())?;
+                        ways.push((text, char));
+                        char
+                    }
+                };
+                places.push((at, to, char));
+            }
+            match ways.first() {
+                Some((_, char)) => {
+                    stand_ins.inside.insert(source, *char);
+                }
+                None => within.push(source),
+            }
+            if alone.contains(source) {
+                let own = source.trim();
+                let way = ways.iter().find(|(way, _)| way == own);
+                let char = match way {
+                    Some((_, char)) => *char,
+                    None => stand_ins.add(own.to_string())?,
+                };
+                stand_ins.outside.insert(source, char);
+            }
         }
         // The outermost, where one is in another.
         places.sort_by_key(|(from, to, _)| (*from, std::cmp::Reverse(*to)));
@@ -116,16 +123,19 @@ impl<'a> StandIns<'a> {
         within.sort_by_key(|source| std::cmp::Reverse(source.len()));
         for source in within {
             if out.contains(source) {
-                let char = stand_ins.add(source, source.to_string())?;
+                let char = match stand_ins.outside.get(source) {
+                    Some(char) => *char,
+                    None => stand_ins.add(source.to_string())?,
+                };
+                stand_ins.inside.insert(source, char);
                 out = out.replace(source, char.encode_utf8(&mut [0; 4]));
             }
         }
         (!stand_ins.texts.is_empty()).then_some((stand_ins, out))
     }
 
-    fn add(&mut self, source: &'a str, text: String) -> Option<char> {
-        let char = char::from_u32(FIRST + self.texts.len() as u32)?;
-        self.chars.insert(source, char);
+    fn add(&mut self, text: String) -> Option<char> {
+        let char = char::from_u32(FIRST + self.texts.len() as u32).filter(|c| is_stand_in(*c))?;
         self.texts.push(text);
         Some(char)
     }
@@ -133,39 +143,40 @@ impl<'a> StandIns<'a> {
     /// The nodes with those characters as the sources of the components in them.
     /// Other components are written from what's in them.
     pub fn put_in(&self, nodes: &[Arc<Node>]) -> Vec<Arc<Node>> {
-        let by_itself = |node: &Arc<Node>| {
-            let stays = source(node).is_some_and(|source| self.by_themselves.contains(source));
-            stays.then(|| node.clone())
+        let outside = |node: &Arc<Node>| {
+            let char = self.outside.get(source(node)?)?;
+            Some(with_source(node, *char))
         };
         nodes
             .iter()
-            .map(|node| by_itself(node).unwrap_or_else(|| self.put_in_node(node)))
+            .map(|node| outside(node).unwrap_or_else(|| self.put_in_node(node)))
             .collect()
     }
 
     fn put_in_node(&self, node: &Arc<Node>) -> Arc<Node> {
+        if let Some(char) = source(node).and_then(|source| self.inside.get(source)) {
+            return with_source(node, *char);
+        }
         let is_component = node.kind == NodeKind::MdxComponent;
         if node.content.is_empty() && !is_component {
             return node.clone();
         }
         let mut attrs: Attrs = node.attrs.clone();
-        let mut content = node.content.clone();
-        let char = source(node).and_then(|source| self.chars.get(source));
-        match char {
-            Some(char) => {
-                attrs.insert("raw".into(), char.to_string().into());
-            }
-            None => {
-                if is_component {
-                    attrs.insert("raw".into(), Value::Null);
-                }
-                content = content.iter().map(|node| self.put_in_node(node)).collect();
-            }
+        if is_component {
+            attrs.insert("raw".into(), Value::Null);
         }
-        let mut put = Node::new(node.kind, attrs, content);
+        let content = node.content.iter().map(|node| self.put_in_node(node));
+        let mut put = Node::new(node.kind, attrs, content.collect());
         put.marks = node.marks.clone();
         put.text = node.text.clone();
         Arc::new(put)
+    }
+
+    /// Whether these are next to each other in the page rather than in another
+    /// component.
+    fn are_outside(&self, a: char, b: char) -> bool {
+        let is_outside = |char| self.outside.values().any(|outside| *outside == char);
+        is_outside(a) && is_outside(b)
     }
 
     /// The text with the components back in it, if they're all there: as many of
@@ -192,56 +203,101 @@ impl<'a> StandIns<'a> {
     }
 }
 
-/// What a text has between components that follow each other, if that's the same
-/// everywhere.
-pub(super) fn space_between(text: &str) -> Option<&str> {
-    let mut found = None;
-    let mut after: Option<usize> = None;
-    for (at, char) in text.char_indices() {
-        if is_stand_in(char) {
-            if let Some(from) = after {
-                let space = &text[from..at];
-                if *found.get_or_insert(space) != space {
-                    return None;
+/// A component with a character for its source.
+fn with_source(node: &Arc<Node>, char: char) -> Arc<Node> {
+    let mut attrs = node.attrs.clone();
+    attrs.insert("raw".into(), char.to_string().into());
+    Arc::new(Node::new(node.kind, attrs, node.content.clone()))
+}
+
+impl StandIns<'_> {
+    /// What a text has between components that follow each other in another, if
+    /// that's the same everywhere.
+    pub fn space_between<'t>(&self, text: &'t str) -> Option<&'t str> {
+        let mut found = None;
+        let mut before: Option<(char, usize)> = None;
+        for (at, char) in text.char_indices() {
+            if is_stand_in(char) {
+                if let Some((_, from)) = before.filter(|(a, _)| !self.are_outside(*a, char)) {
+                    let space = &text[from..at];
+                    if *found.get_or_insert(space) != space {
+                        return None;
+                    }
                 }
+                before = Some((char, at + char.len_utf8()));
+            } else if !char.is_whitespace() {
+                before = None;
             }
-            after = Some(at + char.len_utf8());
-        } else if !char.is_whitespace() {
-            after = None;
         }
+        found
     }
-    found
+
+    /// The text with that between them, rather than the blank line it's written
+    /// with.
+    pub fn with_space_between(&self, text: &str, space: &str) -> String {
+        let mut out = String::with_capacity(text.len());
+        let mut rest = text;
+        while let Some(at) = rest.find(is_stand_in) {
+            let Some(char) = rest[at..].chars().next() else {
+                break;
+            };
+            let end = at + char.len_utf8();
+            out.push_str(&rest[..end]);
+            rest = &rest[end..];
+            let next = rest.strip_prefix("\n\n");
+            let inside = |next: &&str| {
+                let next = next.chars().next().filter(|next| is_stand_in(*next));
+                next.is_some_and(|next| !self.are_outside(char, next))
+            };
+            if let Some(next) = next.filter(inside) {
+                out.push_str(space);
+                rest = next;
+            }
+        }
+        out + rest
+    }
 }
 
-/// The text with that between them, rather than the blank line it's written
-/// with.
-pub(super) fn with_space_between(text: &str, space: &str) -> String {
-    let mut out = String::with_capacity(text.len());
-    let mut rest = text;
-    while let Some(at) = rest.find(is_stand_in) {
-        let end = at + rest[at..].chars().next().map_or(0, char::len_utf8);
-        out.push_str(&rest[..end]);
-        rest = &rest[end..];
-        let next = rest.strip_prefix("\n\n");
-        if let Some(next) = next.filter(|next| next.starts_with(is_stand_in)) {
-            out.push_str(space);
-            rest = next;
-        }
-    }
-    out + rest
-}
-
-/// Whether text got onto the line of a component's closing tag. MDX can't read
-/// that when the opening one is on a line of its own.
-pub(super) fn joins_closing_tag(text: &str, before: &str) -> bool {
-    text.lines().any(|line| {
-        let line = line.trim();
-        let Some(at) = line.rfind("</").filter(|_| line.ends_with('>')) else {
-            return false;
-        };
+/// How many lines have a component's opening or closing tag and text beside it,
+/// but not its other tag. MDX can't read a component with only one of its tags
+/// on a line of its own.
+pub(super) fn joined_tags(text: &str) -> usize {
+    let is_component = |name: &str| name.starts_with(|char: char| char.is_ascii_uppercase());
+    let closes = |line: &str| {
+        let at = line.rfind("</").filter(|_| line.ends_with('>'))?;
         let name = &line[at + 2..line.len() - 1];
-        let is_component = name.starts_with(|char: char| char.is_ascii_uppercase());
-        let opens = || line[..at].contains(&format!("<{name}"));
-        is_component && at > 0 && !opens() && !before.lines().any(|old| old.trim() == line)
-    })
+        let joined = is_component(name) && at > 0 && !line[..at].contains(&format!("<{name}"));
+        joined.then_some(())
+    };
+    let opens = |line: &str| {
+        let rest = line.strip_prefix('<').filter(|rest| is_component(rest))?;
+        let name = rest
+            .split(|char: char| !char.is_alphanumeric() && char != '.')
+            .next()?;
+        let end = tag_end(line)?;
+        let after = line[end..].trim();
+        let joined = !line[..end].ends_with("/>") && !after.is_empty();
+        (joined && !after.contains(&format!("</{name}"))).then_some(())
+    };
+    let lines = text.lines().map(str::trim);
+    lines
+        .filter(|line| closes(line).or_else(|| opens(line)).is_some())
+        .count()
+}
+
+/// Where the tag that a line starts with ends, if it does on it.
+fn tag_end(line: &str) -> Option<usize> {
+    let (mut depth, mut quote) = (0, None);
+    for (at, char) in line.char_indices() {
+        match (quote, char) {
+            (Some(open), _) if open == char => quote = None,
+            (Some(_), _) => {}
+            (None, '"' | '\'' | '`') => quote = Some(char),
+            (None, '{') => depth += 1,
+            (None, '}') => depth -= 1,
+            (None, '>') if depth == 0 => return Some(at + 1),
+            _ => {}
+        }
+    }
+    None
 }
