@@ -1,12 +1,12 @@
 //! A field that names an image in a library: the image, and its details from
 //! the library, which are edited right here.
 
-use super::fields::{FieldForm, FormEvent, FormLayout, ImageRequest, ImageTarget, MediaReference};
+use super::fields::{FieldForm, FormEvent, FormLayout, ImageRequest, ImageTarget};
 use crate::media::MediaIndex;
 use crate::site::SiteSession;
 use crate::ui::Thumbnail;
 use gpui_kit::component::alert::Alert;
-use gpui_kit::component::button::{Button, ButtonVariants as _};
+use gpui_kit::component::button::Button;
 use gpui_kit::component::notification::Notification;
 use gpui_kit::component::{h_flex, v_flex, ActiveTheme as _, Sizable as _, WindowExt as _};
 use gpui_kit::{prelude::*, *};
@@ -213,10 +213,6 @@ impl LibraryField {
             }
         };
         let thumbnail = super::image::takes_image(thumbnail, accepts, dropped, cx);
-        let reference = MediaReference {
-            library: collection,
-            entry: self.value.clone(),
-        };
         let muted = cx.theme().muted_foreground;
         let line = |text: SharedString| div().truncate().text_xs().text_color(muted).child(text);
         let status = match (missing, alt) {
@@ -236,28 +232,13 @@ impl LibraryField {
                 })
                 .child(line(status))
                 .child(
-                    h_flex()
-                        .gap_1()
-                        .child(
-                            Button::new("replace-image")
-                                .outline()
-                                .xsmall()
-                                .label(if empty { "Choose…" } else { "Replace…" })
-                                .on_click(cx.listener(|this, _, _, cx| this.choose(cx))),
-                        )
-                        .when(!empty && !missing, |actions| {
-                            actions.child(
-                                Button::new("edit-in-library")
-                                    .ghost()
-                                    .xsmall()
-                                    .label("Edit in library")
-                                    .tooltip("Its alt text is the same wherever the image is used")
-                                    .on_click(cx.listener(move |this, _, _, cx| {
-                                        let event = FormEvent::OpenMedia(reference.clone());
-                                        this.owner.update(cx, |_, cx| cx.emit(event)).ok();
-                                    })),
-                            )
-                        }),
+                    h_flex().child(
+                        Button::new("replace-image")
+                            .outline()
+                            .xsmall()
+                            .label(if empty { "Choose…" } else { "Replace…" })
+                            .on_click(cx.listener(|this, _, _, cx| this.choose(cx))),
+                    ),
                 ),
         )
     }

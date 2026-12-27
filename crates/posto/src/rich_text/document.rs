@@ -1,6 +1,5 @@
 //! Turning the document tree into elements.
 
-use super::components::{ComponentView, Density};
 use super::drop::NodeBoxes;
 use super::node_ids::{NodeId, NodeIds};
 use super::nodes::NodeHost;
@@ -14,8 +13,7 @@ use gpui_kit::{prelude::*, *};
 use posto_richtext::model::{MarkKind, Node, NodeKind};
 use posto_richtext::state::{gap_valid, Selection};
 use serde_json::Value;
-use std::cell::RefCell;
-use std::collections::{HashMap, HashSet};
+use std::collections::HashSet;
 use std::ops::Range;
 use std::rc::Rc;
 use std::sync::Arc;
@@ -48,17 +46,10 @@ pub struct Frame<'a> {
     pub editor: WeakEntity<RichText>,
     pub host: Rc<dyn NodeHost>,
     pub ids: &'a NodeIds,
-    /// Cards whose props are hidden.
-    pub folded: &'a HashSet<NodeId>,
     /// How far out of focus to draw the text.
     pub blur: Pixels,
-    pub view: ComponentView,
-    /// How components place what they hold.
-    pub densities: &'a RefCell<HashMap<NodeId, Density>>,
-    /// Cards whose props are shown, for [`ComponentView::Cards`].
+    /// Components that show their props.
     pub unfolded: &'a HashSet<NodeId>,
-    /// The only component shown, for [`ComponentView::Outline`].
-    pub opened: Option<NodeId>,
     /// A component is being dragged, so the others are drawn small.
     pub small: bool,
 }
@@ -79,9 +70,6 @@ pub fn render_document(frame: &Frame, window: &mut Window, cx: &mut App) -> Div 
     };
     let empty = matches!(&doc.content[..], [only] if only.kind == NodeKind::Paragraph && only.content.is_empty());
     let placeholder = empty.then_some("Start writing…");
-    if let Some(opened) = frame.opened_component(&style, window, cx) {
-        return opened;
-    }
     frame.blocks(doc, 0, &style, BLOCK_GAP, placeholder, window, cx)
 }
 
@@ -116,10 +104,6 @@ impl Frame<'_> {
             let valid = self.takes_gap(position);
             if index > 0 || valid {
                 let space = self.gap(position, height, valid, cx);
-                let holds_components = matches!(parent.kind, NodeKind::Doc | NodeKind::MdxSlot);
-                let adds = holds_components && self.view != ComponentView::Current && !self.small;
-                let line = (adds && index > 0).then(|| self.insert_line(position, cx));
-                let space = space.children(line);
                 children.push(space.into_any_element());
             }
             children.push(self.block(node, position, style, placeholder, window, cx));
@@ -201,25 +185,8 @@ impl Frame<'_> {
         cx: &mut App,
     ) -> Div {
         let empty = matches!(&slot.content[..], [only] if only.content.is_empty());
-        // Rows and the like have no space between blocks, nor for a sentence.
-        let hint = match gap > px(0.) {
-            true => "Write here, or add a component",
-            false => "Text…",
-        };
-        let placeholder = empty.then_some(hint);
+        let placeholder = empty.then_some("Add text or components");
         self.blocks(slot, start, style, gap, placeholder, window, cx)
-    }
-
-    /// A component slot's content.
-    pub(super) fn slot_content(
-        &self,
-        slot: &Node,
-        start: usize,
-        style: &TextStyle,
-        window: &mut Window,
-        cx: &mut App,
-    ) -> Div {
-        self.blocks(slot, start, style, BLOCK_GAP, None, window, cx)
     }
 
     fn list(

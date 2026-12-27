@@ -1,7 +1,6 @@
 //! The rich text editor: keyboard, mouse and input methods over an
 //! [`EditorState`].
 
-use super::components::ComponentView;
 use super::document::{render_document, Frame};
 use super::drop::{locate, locate_block, DropLocation, NodeBoxes};
 use super::find::Find;
@@ -29,14 +28,14 @@ use posto_richtext::markdown::BodySyntax;
 use posto_richtext::model::{text, Node};
 use posto_richtext::state::{ComponentSchemas, EditorConfig, EditorState, Selection, Transaction};
 use serde_json::Value;
-use std::collections::HashSet;
 use std::ops::Range;
 use std::rc::Rc;
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 
-pub(super) mod components;
+mod components;
 mod page;
+pub(super) mod slash;
 
 const BLINK: Duration = Duration::from_millis(530);
 /// How close to the top or bottom of the page a drag starts to scroll it.
@@ -61,6 +60,8 @@ pub enum RichTextEvent {
     /// The edit button on an image.
     EditImage(NodeId),
     AddComponent(AddComponent),
+    InsertMedia,
+    InsertHtml,
 }
 
 /// A component to add in place of this range.
@@ -121,7 +122,6 @@ pub struct RichText {
     blink: Option<Task<()>>,
     host: Rc<dyn NodeHost>,
     ids: NodeIds,
-    folded: HashSet<NodeId>,
     /// `None` where the system has no spell checker, and in tests.
     spelling: Option<Rc<Spelling>>,
     misspellings: Misspellings,
@@ -133,7 +133,8 @@ pub struct RichText {
     /// The misspelled word the context menu was opened on, and what it reads,
     /// until the document changes.
     menu_word: Option<(Range<usize>, String)>,
-    views: components::Views,
+    cards: components::Cards,
+    slash: Option<slash::Slash>,
 }
 
 impl EventEmitter<RichTextEvent> for RichText {}
@@ -159,6 +160,7 @@ impl RichText {
             this.blink = None;
             this.composing = None;
             this.typing = false;
+            this.slash = None;
             cx.notify();
         })
         .detach();
@@ -186,13 +188,13 @@ impl RichText {
             blink: None,
             host,
             ids,
-            folded: HashSet::new(),
             spelling: Spelling::new(),
             misspellings: Misspellings::default(),
             spelling_task: None,
             typing: false,
             menu_word: None,
-            views: components::Views::default(),
+            cards: components::Cards::default(),
+            slash: None,
         };
         editor.check_spelling(cx);
         editor
@@ -227,7 +229,6 @@ impl RichText {
     pub fn dispatch(&mut self, transaction: Transaction, cx: &mut Context<Self>) {
         self.reveal_caret |= transaction.meta.scroll_into_view;
         let state = self.state.apply(transaction);
-        let state = self.keep_selection_visible(state, cx);
         self.set_state(state, cx);
     }
 
@@ -335,6 +336,7 @@ impl RichText {
         }
         self.reveal_caret |= changed;
         self.restart_blink(cx);
+        self.follow_slash(cx);
         if changed {
             cx.emit(RichTextEvent::Changed);
         }
@@ -344,7 +346,7 @@ impl RichText {
     }
 
     pub fn press_key(&mut self, press: &Press, cx: &mut Context<Self>) {
-        if self.component_key(press, cx) {
+        if self.slash_key(press, cx) || self.component_key(press, cx) {
             return;
         }
         let result = keymap::handle_key_in(&self.state, press.key, &self.boxes);
@@ -416,15 +418,7 @@ impl RichText {
             let mut transaction = self.state.tr();
             transaction.set_selection(selection);
             self.dispatch(transaction, cx);
-            self.reveal_selected(cx);
         }
-    }
-
-    pub(super) fn toggle_fold(&mut self, id: NodeId, cx: &mut Context<Self>) {
-        if !self.folded.remove(&id) {
-            self.folded.insert(id);
-        }
-        cx.notify();
     }
 
     /// The node with this name, unless it has been deleted since.
@@ -518,10 +512,7 @@ impl RichText {
     fn type_text(&mut self, range: Option<Range<usize>>, text: &str, cx: &mut Context<Self>) {
         let selection = self.state.selection;
         // A stray key must not replace a whole component.
-        if selection.is_node()
-            && self.is_component(selection.from())
-            && ComponentView::get(cx) != ComponentView::Current
-        {
+        if selection.is_node() && self.is_component(selection.from()) {
             return;
         }
         let Range {
@@ -750,8 +741,8 @@ impl RichText {
             }
             return;
         }
-        self.begin_component_drag(pointer, source, cx);
-        let (location, into) = self.locate(pointer, source, cx);
+        self.begin_component_drag(pointer, source);
+        let (location, into) = self.locate(pointer, source);
         self.drag_over = Some(DragOver {
             pointer,
             source,
@@ -767,17 +758,14 @@ impl RichText {
         &self,
         pointer: Point<Pixels>,
         source: Option<NodeId>,
-        cx: &App,
     ) -> (Option<DropLocation>, Option<Bounds<Pixels>>) {
         let source = source.and_then(|source| self.ids.position(source));
         let doc = &self.state.doc;
         let (nodes, boxes) = (&self.nodes, &self.boxes);
         if let Some(source) = source.filter(|source| self.is_component(*source)) {
-            if ComponentView::get(cx) != ComponentView::Current {
-                let holds = |node: &Node| self.is_container(node);
-                return locate_block(doc, nodes, boxes, self.bounds, pointer, source, holds)
-                    .map_or((None, None), |(location, into)| (Some(location), into));
-            }
+            let holds = |node: &Node| self.is_container(node);
+            return locate_block(doc, nodes, boxes, self.bounds, pointer, source, holds)
+                .map_or((None, None), |(location, into)| (Some(location), into));
         }
         let location = locate(doc, nodes, boxes, self.bounds, pointer, source);
         (location, None)
@@ -801,7 +789,7 @@ impl RichText {
             block_boundary,
             ..
         } = location;
-        if ComponentView::get(cx) != ComponentView::Current && self.is_component(source) {
+        if self.is_component(source) {
             self.focus.focus(window, cx);
             self.move_component(source, position, cx);
             return;
@@ -878,7 +866,7 @@ impl RichText {
         self.scroll.set_offset(point(offset.x, y));
         let source = over.and_then(|over| over.source);
         if over.is_some() {
-            let (location, into) = self.locate(pointer, source, cx);
+            let (location, into) = self.locate(pointer, source);
             if let Some(over) = &mut self.drag_over {
                 (over.location, over.into) = (location, into);
             }
@@ -1004,6 +992,9 @@ impl EntityInputHandler for RichText {
             _ => composed,
         };
         self.type_text(range, text, cx);
+        if text == "/" {
+            self.open_slash(cx);
+        }
     }
 
     fn replace_and_mark_text_in_range(
@@ -1114,13 +1105,9 @@ impl Render for RichText {
             editor: cx.weak_entity(),
             host: self.host.clone(),
             ids: &self.ids,
-            folded: &self.folded,
             blur: self.blur,
-            view: ComponentView::get(cx),
-            densities: &self.views.densities,
-            unfolded: &self.views.unfolded,
-            opened: self.opened_component(cx),
-            small: self.views.is_small(cx),
+            unfolded: &self.cards.unfolded,
+            small: self.cards.are_small(),
         };
         let document = render_document(&frame, window, cx);
         let editor = cx.entity();
@@ -1131,6 +1118,7 @@ impl Render for RichText {
                     editor.update(cx, |editor, cx| {
                         editor.bounds = bounds;
                         editor.settle_components(cx);
+                        editor.settle_slash(cx);
                         editor.scroll_to_caret(cx)
                     })
                 }
@@ -1164,7 +1152,7 @@ impl Render for RichText {
             .min_h_full()
             .p_4()
             // Room to scroll while cards are drawn small.
-            .when_some(self.views.padding(), |page, (top, bottom)| {
+            .when_some(self.cards.padding(), |page, (top, bottom)| {
                 page.pt(top + px(16.)).pb(bottom)
             })
             .cursor_text()
@@ -1183,6 +1171,7 @@ impl Render for RichText {
             .child(document)
             // Last, so it runs after every textblock has its place.
             .child(after_layout)
+            .children(self.render_slash(window, cx))
     }
 }
 
@@ -1250,8 +1239,10 @@ fn follow_selection(editor: &Entity<RichText>, window: &mut Window) {
 // Single ranges are what the tests expect, not typos for arrays.
 #[allow(clippy::single_range_in_vec_init)]
 mod spelling_tests {
+    use super::slash::SlashItem;
     use super::RichText;
     use crate::rich_text::components::Facts;
+    use crate::rich_text::node_ids::NodeId;
     use crate::rich_text::nodes::{NodeHost, NodeRef};
     use crate::rich_text::spelling::IgnoreSpelling;
     use crate::spelling::Spelling;
@@ -1290,8 +1281,12 @@ mod spelling_tests {
             unreachable!()
         }
 
-        fn source(&self, _: &Node) -> String {
+        fn pick_image(&self, _: NodeId, _: &str, _: &mut App) {
             unreachable!()
+        }
+
+        fn slash_items(&self, _: Option<&str>) -> Vec<SlashItem> {
+            Vec::new()
         }
 
         fn unknown_fields(&self, _: &str, _: &App) -> Option<gpui_kit::SharedString> {

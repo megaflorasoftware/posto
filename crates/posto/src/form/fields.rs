@@ -4,7 +4,6 @@ use super::controls::{Control as ControlState, Range, Slot};
 use super::image::{image_button, takes_image};
 use super::number::number_field;
 use crate::media::MediaDrag;
-use crate::rich_text::components::ComponentView;
 use crate::site::{SiteEvent, SiteSession};
 use crate::spelling;
 use crate::ui::Thumbnail;
@@ -86,7 +85,7 @@ pub enum ImageTarget {
 pub enum FormLayout {
     /// One field under another.
     Page,
-    /// As many columns as fit, for the props on a component's card.
+    /// Names and values, for the props on a component.
     Card,
 }
 
@@ -185,10 +184,9 @@ impl FieldForm {
         self.rows.clone()
     }
 
-    /// Whether props are a list of names and values, for the component views
-    /// being tried.
-    pub(super) fn is_property_list(&self, cx: &App) -> bool {
-        self.layout == FormLayout::Card && ComponentView::get(cx) != ComponentView::Current
+    /// Whether it's a list of names and values.
+    pub(super) fn is_property_list(&self) -> bool {
+        self.layout == FormLayout::Card
     }
 
     /// The values here that couldn't be saved, by file: this form's, called
@@ -260,6 +258,27 @@ impl FieldForm {
         self.edit(cx, |form| form.set_image(path, image));
     }
 
+    /// Asks for another image for a field, by its name.
+    pub fn pick_image(&self, name: &str, cx: &mut Context<Self>) {
+        let Some(row) = self.rows.iter().find(|row| row.name == name) else {
+            return;
+        };
+        let target = match &row.control {
+            Control::Image(image) => image.media.clone().map(|media| ImageTarget::Media {
+                media,
+                source: image.cdn_source.clone(),
+            }),
+            Control::ImageLibraryReference { library, .. } => {
+                Some(ImageTarget::Library(library.clone()))
+            }
+            _ => None,
+        };
+        if let Some(target) = target {
+            let request = self.image_request(row, target, !is_blank(&row.control), cx);
+            cx.emit(FormEvent::PickImage(Box::new(request)));
+        }
+    }
+
     /// Whether there is anything to draw.
     pub fn is_empty(&self) -> bool {
         self.rows.is_empty()
@@ -296,10 +315,10 @@ impl FieldForm {
             .map(|action| self.action(row, &id, action, cx))
             .collect();
         let open = row.label.is_some().then(|| self.open_media(row, &id, cx));
-        if self.is_property_list(cx) && row.path.len() == 1 {
+        if self.is_property_list() && row.path.len() == 1 {
+            let actions = open.flatten().into_iter().chain(actions).collect();
             return property(row, self.is_needed(row), control, actions, cx);
         }
-        let wide = matches!(row.control, Control::List(_) | Control::Object { .. });
         let shown = self.showing.take_if(|(key, _)| *key == row.key);
         let theme = cx.theme();
         v_flex()
@@ -307,10 +326,7 @@ impl FieldForm {
             .when_some(shown, |shell, (_, scroll)| {
                 shell.relative().child(scroll_here(scroll))
             })
-            .map(|shell| match self.layout {
-                FormLayout::Card if !wide && row.path.len() == 1 => shell.flex_1().min_w(px(180.)),
-                _ => shell.w_full(),
-            })
+            .w_full()
             .children(row.label.clone().map(|label| {
                 h_flex()
                     .gap_1()
@@ -875,7 +891,7 @@ impl Render for FieldForm {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         self.previous = std::mem::take(&mut self.controls);
         let rows = self.rows.clone();
-        if self.is_property_list(cx) {
+        if self.is_property_list() {
             return self.property_list(&rows, window, cx);
         }
         let children: Vec<_> = rows
@@ -888,16 +904,7 @@ impl Render for FieldForm {
             .collect();
         // What nothing claimed belonged to a field that's gone.
         self.previous.clear();
-        match self.layout {
-            FormLayout::Page => v_flex().w_full().gap_3().children(children),
-            FormLayout::Card => h_flex()
-                .w_full()
-                .flex_wrap()
-                .items_start()
-                .gap_x_3()
-                .gap_y_2()
-                .children(children),
-        }
+        v_flex().w_full().gap_3().children(children)
     }
 }
 

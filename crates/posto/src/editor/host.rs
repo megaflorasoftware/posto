@@ -5,11 +5,12 @@ use super::body::{BodyEditor, BodyEvent};
 use super::components::unknown_fields;
 use super::facts::read_facts;
 use super::props::{unparsed_props, ChipEvent, ChipForm, DocumentContext, PropsEvent, PropsForm};
+use super::slash::slash_items;
 use super::usage::Usage;
 use crate::form::FormLayout;
 use crate::media::MediaIndex;
 use crate::rich_text::components::Facts;
-use crate::rich_text::{NodeHost, NodeId, NodeRef};
+use crate::rich_text::{NodeHost, NodeId, NodeRef, SlashItem};
 use crate::ui::{preview_image, ImagePreview};
 use gpui_kit::{prelude::*, *};
 use posto_core::mdx::MdxProp;
@@ -20,15 +21,12 @@ use posto_core::{BodySyntax, Field};
 use posto_engine::component_props::{split_content, with_content};
 use posto_engine::form::Control;
 use posto_engine::media::files::Reference;
-use posto_richtext::markdown::serialize;
-use posto_richtext::model::content::create_and_fill;
-use posto_richtext::model::{Attrs, Node, NodeKind};
+use posto_richtext::model::{Node, NodeKind};
 use serde::Deserialize as _;
 use serde_json::Value;
 use std::cell::RefCell;
 use std::collections::HashMap;
 use std::rc::Rc;
-use std::sync::Arc;
 
 /// The longest side images in the body are prepared for, in pixels.
 const IMAGE_RESOLUTION: u32 = 1600;
@@ -44,6 +42,8 @@ pub struct BodyHost {
     chips: RefCell<HashMap<NodeId, Entity<ChipForm>>>,
     syntax: RefCell<BodySyntax>,
     usage: RefCell<Rc<Usage>>,
+    /// The components the site has.
+    listed: RefCell<Vec<ComponentRef>>,
 }
 
 impl BodyHost {
@@ -60,6 +60,7 @@ impl BodyHost {
             chips: RefCell::default(),
             syntax: RefCell::new(syntax),
             usage: RefCell::default(),
+            listed: RefCell::default(),
         }
     }
 
@@ -77,6 +78,10 @@ impl BodyHost {
         *self.components.borrow_mut() = components;
         // Their slots depend on the component, so start them over.
         self.chips.borrow_mut().clear();
+    }
+
+    pub fn set_listed(&self, components: Vec<ComponentRef>) {
+        *self.listed.borrow_mut() = components;
     }
 
     pub fn set_usage(&self, usage: Usage) {
@@ -164,7 +169,7 @@ impl NodeHost for BodyHost {
         });
         if let Some((prop, path)) = pictured {
             facts.values.retain(|(name, _)| **name != *prop);
-            facts.picture = Some(path);
+            facts.picture = Some((prop, path));
         }
         facts
     }
@@ -173,10 +178,18 @@ impl NodeHost for BodyHost {
         self.usage.borrow().of_name(component)
     }
 
-    fn source(&self, node: &Node) -> String {
-        let doc = create_and_fill(NodeKind::Doc, &Attrs::new(), vec![Arc::new(node.clone())]);
-        let doc = doc.map(|doc| serialize(&doc, &self.syntax.borrow()));
-        doc.unwrap_or_default().trim().to_string()
+    fn pick_image(&self, component: NodeId, prop: &str, cx: &mut App) {
+        let form = self.cards.borrow().get(&component).cloned();
+        if let Some(form) = form {
+            let fields = form.read(cx).fields().clone();
+            fields.update(cx, |fields, cx| fields.pick_image(prop, cx));
+        }
+    }
+
+    fn slash_items(&self, inside: Option<&str>) -> Vec<SlashItem> {
+        let usage = self.usage.borrow();
+        let usual = inside.map_or(Vec::new(), |inside| usage.of_name(inside));
+        slash_items(&usual, &self.listed.borrow())
     }
 
     fn image(&self, src: &str, window: &mut Window, cx: &mut App) -> ImagePreview {

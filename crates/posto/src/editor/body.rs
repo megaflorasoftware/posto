@@ -8,13 +8,13 @@ use super::toolbar::TOOLBAR_HEIGHT;
 use super::usage::read_usage;
 use crate::form::{ImageRequest, MediaReference};
 use crate::media::{path_strings, MediaDrag};
-use crate::rich_text::INSPECTOR;
 use crate::rich_text::{DropLocation, NodeRef, RichText, RichTextEvent};
 use crate::site::{SiteEvent, SiteSession};
-use crate::ui::{sticky, sticky_bottom};
+use crate::ui::sticky;
 use gpui_kit::component::input::{InputEvent, InputState};
 use gpui_kit::component::v_flex;
 use gpui_kit::{prelude::*, *};
+use posto_backend::NativeIo;
 use posto_core::project::adapter::{ComponentFields, ComponentSchemaSource};
 use posto_core::project::layout::SiteLayout;
 use posto_core::shortcodes::TagForm;
@@ -68,8 +68,6 @@ pub struct BodyEditor {
     pub(super) link_input: Entity<InputState>,
     pub(super) editing_link: bool,
     pub(super) find: Option<FindBar>,
-    /// The inspector shows the source rather than the props.
-    pub(super) inspecting_source: bool,
 }
 
 impl EventEmitter<BodyEvent> for BodyEditor {}
@@ -102,6 +100,8 @@ impl BodyEditor {
                 cx.emit(BodyEvent::EditImage(NodeRef { editor, id: *id }));
             }
             RichTextEvent::AddComponent(add) => this.add_component(add, window, cx),
+            RichTextEvent::InsertMedia => cx.emit(BodyEvent::PickMedia),
+            RichTextEvent::InsertHtml => this.insert_html(window, cx),
         })
         .detach();
         cx.subscribe(&site, |this, _, event, cx| {
@@ -134,7 +134,6 @@ impl BodyEditor {
             link_input,
             editing_link: false,
             find: None,
-            inspecting_source: false,
         };
         this.read_components(cx);
         this
@@ -194,6 +193,7 @@ impl BodyEditor {
         if self.components_read.as_ref() == Some(&wanted) {
             return;
         }
+        self.list_components(source, cx);
         if source.form() != TagForm::Jsx {
             self.components_read = Some(wanted);
             let root = self.site.read(cx).root();
@@ -222,6 +222,17 @@ impl BodyEditor {
             })
             .ok();
         });
+    }
+
+    /// Reads which components the site has, for "/" to offer them at once.
+    fn list_components(&self, source: &'static dyn ComponentSchemaSource, cx: &mut Context<Self>) {
+        let root = self.site.read(cx).root();
+        let listed = cx
+            .background_executor()
+            .spawn(async move { source.list_components(&root, &NativeIo).unwrap_or_default() });
+        let host = self.host.clone();
+        cx.spawn(async move |_, _| host.set_listed(listed.await))
+            .detach();
     }
 
     fn show_components(
@@ -445,13 +456,12 @@ impl BodyEditor {
 }
 
 impl Render for BodyEditor {
-    fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+    fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let find = self.render_find(cx).map(IntoElement::into_any_element);
         let covered = match find {
             Some(_) => TOOLBAR_HEIGHT + FIND_HEIGHT,
             None => TOOLBAR_HEIGHT,
         };
-        let inspector = self.render_inspector(window, cx);
         div()
             .id("body")
             .relative()
@@ -460,7 +470,6 @@ impl Render for BodyEditor {
             .flex()
             .flex_col()
             .pt(covered)
-            .when(inspector.is_some(), |body| body.pb(INSPECTOR))
             .child(self.drop_targets(super::column().flex_1().child(self.rich.clone()), cx))
             .child(sticky(
                 v_flex()
@@ -468,6 +477,5 @@ impl Render for BodyEditor {
                     .child(self.render_toolbar(cx))
                     .children(find),
             ))
-            .children(inspector.map(sticky_bottom))
     }
 }

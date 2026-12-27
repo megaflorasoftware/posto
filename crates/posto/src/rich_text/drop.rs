@@ -131,7 +131,7 @@ pub fn locate(
     })
 }
 
-/// Where a dragged component would land, for the views in `components`.
+/// Where a dragged component would land.
 ///
 /// Only places between whole blocks count, never one in a line of text or in
 /// the text of another component: those take components, but nobody means

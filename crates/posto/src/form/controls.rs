@@ -268,7 +268,7 @@ impl FieldForm {
             }
         };
         self.keep(slot, Kind::Library(field.clone()), &value);
-        let compact = self.is_property_list(cx);
+        let compact = self.is_property_list();
         field.update(cx, |field, cx| {
             field.compact = compact;
             field.show(slot.path, library, value, cx)

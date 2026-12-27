@@ -6,8 +6,8 @@ mod facts;
 mod filename;
 mod find;
 mod host;
-mod inspector;
 mod props;
+mod slash;
 mod toolbar;
 mod usage;
 

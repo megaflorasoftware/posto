@@ -194,9 +194,7 @@ pub fn handlers<E: InteractiveElement>(element: E, cx: &mut Context<RichText>) -
         this.press_key(press, cx)
     });
     let element = on(element, cx, |this, _: &SelectAll, cx| {
-        if !this.select_opened(cx) {
-            this.run(&Command::SelectAll, cx);
-        }
+        this.run(&Command::SelectAll, cx);
     });
     let element = on(element, cx, |this, _: &Undo, cx| {
         this.run(&Command::Undo, cx);
