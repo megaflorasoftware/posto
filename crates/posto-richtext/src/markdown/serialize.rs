@@ -723,7 +723,8 @@ impl Renderer<'_> {
             // `renderChildren(slot.content, "\n\n")`: rendered with the
             // component as their parent.
             let rendered = self.nodes(&slot.content, Some(node), "\n\n", child_level);
-            let rendered = js_trim(&rendered).to_string();
+            let indent = source_indent(slot.content.first());
+            let rendered = format!("{indent}{}", js_trim(&rendered));
             if is_empty_output(&rendered) {
                 continue;
             }
@@ -939,4 +940,13 @@ impl Renderer<'_> {
             }
         }
     }
+}
+
+/// The indentation of a component that's written as its source, which is part
+/// of that.
+fn source_indent(node: Option<&Arc<Node>>) -> &str {
+    let source = node.filter(|node| node.kind == NodeKind::MdxComponent);
+    let source = source.and_then(|node| node.attrs.get("raw")?.as_str());
+    let source = source.unwrap_or_default();
+    &source[..source.len() - source.trim_start_matches([' ', '\t']).len()]
 }

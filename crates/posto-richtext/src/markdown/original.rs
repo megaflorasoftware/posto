@@ -736,15 +736,28 @@ impl Original {
         nodes
             .iter()
             .for_each(|node| collect_sources(node, &mut sources));
+        let was = self.source_of(pieces);
+        let sources: HashMap<&str, String> = sources
+            .into_iter()
+            .map(|source| (source, indented(source, was)))
+            .collect();
         let kept = (!sources.is_empty()).then(|| {
             let with_sources = |nodes: &[Arc<Node>]| {
                 let nodes: Vec<_> = nodes
                     .iter()
                     .map(|node| keep_sources(node, &sources))
                     .collect();
-                self.render(&nodes, None)
+                (self.render(&nodes, None), nodes)
             };
-            try_merge(&with_sources(&base), &with_sources(nodes))
+            let (base, base_nodes) = with_sources(&base);
+            let (theirs, their_nodes) = with_sources(nodes);
+            // With as much space between them as the file has.
+            let space = space_between(&base_nodes, was);
+            let spaced = |text: String, nodes: &[Arc<Node>]| match space {
+                Some(space) => with_space_between(text, nodes, space),
+                None => text,
+            };
+            try_merge(&spaced(base, &base_nodes), &spaced(theirs, &their_nodes))
         });
         kept.flatten()
             .or_else(|| try_merge(&self.render_anew(&base), &self.render_anew(nodes)))
@@ -841,18 +854,65 @@ fn collect_sources<'a>(node: &'a Node, sources: &mut HashSet<&'a str>) {
     }
 }
 
-/// The node with only these sources left on its components.
-fn keep_sources(node: &Arc<Node>, sources: &HashSet<&str>) -> Arc<Node> {
-    let source = node.attrs.get("raw").and_then(Value::as_str);
+/// A component's source with the indentation it has in the text around it,
+/// which reading what's in a component takes off.
+fn indented(source: &str, text: &str) -> String {
+    let wanted: Vec<&str> = source.trim().lines().map(str::trim).collect();
+    let lines: Vec<&str> = text.lines().collect();
+    let found = lines.windows(wanted.len().max(1)).find(|lines| {
+        let lines = lines.iter().map(|line| line.trim());
+        lines.eq(wanted.iter().copied())
+    });
+    match found {
+        Some(lines) => lines.join("\n").trim_end().to_string(),
+        None => source.to_string(),
+    }
+}
+
+/// The sources of components that follow each other in one that holds them.
+fn neighbors<'a>(node: &'a Node, pairs: &mut Vec<(&'a str, &'a str)>) {
+    let source = |node: &'a Arc<Node>| node.attrs.get("raw").and_then(Value::as_str);
+    if node.kind == NodeKind::MdxSlot {
+        let next = node.content.windows(2);
+        pairs.extend(next.filter_map(|pair| Some((source(&pair[0])?, source(&pair[1])?))));
+    }
+    node.content.iter().for_each(|node| neighbors(node, pairs));
+}
+
+/// What a text has between those, if that's the same everywhere.
+fn space_between<'a>(nodes: &[Arc<Node>], text: &'a str) -> Option<&'a str> {
+    let mut pairs = Vec::new();
+    nodes.iter().for_each(|node| neighbors(node, &mut pairs));
+    let mut spaces = pairs.into_iter().map(|(a, b)| {
+        let mut after = text.match_indices(a).map(|(at, _)| &text[at + a.len()..]);
+        after.find_map(|rest| rest[..rest.find(b)?].into())
+    });
+    let first: &str = spaces.next()??;
+    let same = first.trim().is_empty() && spaces.all(|space| space == Some(first));
+    same.then_some(first)
+}
+
+fn with_space_between(mut text: String, nodes: &[Arc<Node>], space: &str) -> String {
+    let mut pairs = Vec::new();
+    nodes.iter().for_each(|node| neighbors(node, &mut pairs));
+    for (a, b) in pairs {
+        text = text.replacen(&format!("{a}\n\n{b}"), &format!("{a}{space}{b}"), 1);
+    }
+    text
+}
+
+/// The node with only these sources left on its components, each as it's given.
+fn keep_sources(node: &Arc<Node>, sources: &HashMap<&str, String>) -> Arc<Node> {
     let is_component = node.kind == NodeKind::MdxComponent;
-    if node.content.is_empty() && !is_component
-        || is_component && source.is_some_and(|source| sources.contains(source))
-    {
+    if node.content.is_empty() && !is_component {
         return node.clone();
     }
     let mut attrs = node.attrs.clone();
     if is_component {
-        attrs.insert("raw".into(), Value::Null);
+        let source = node.attrs.get("raw").and_then(Value::as_str);
+        let source = source.and_then(|source| sources.get(source));
+        let source = source.map_or(Value::Null, |source| Value::from(source.as_str()));
+        attrs.insert("raw".into(), source);
     }
     let content = node.content.iter();
     let content = content.map(|node| keep_sources(node, sources)).collect();

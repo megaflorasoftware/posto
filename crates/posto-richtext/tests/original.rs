@@ -188,6 +188,34 @@ fn a_component_moved_in_its_container_keeps_its_source() {
     assert_eq!(editor.save(), list([first, third, second]));
 }
 
+/// The same with everything in the container indented, whatever is between the
+/// components in it.
+#[test]
+fn a_moved_component_keeps_its_indentation() {
+    let first = "  <Item name=\"One\">\n    First,\n    on two lines.\n  </Item>";
+    let second = "  <Item\n    name=\"Two\"\n  >\n    Second with a [link](/two)\n  </Item>";
+    let third = "  <Item name=\"Three\">Third</Item>";
+    for between in ["\n", "\n\n", "\n  \n"] {
+        let list = |items: [&str; 3]| format!("<List>\n{}\n</List>\n", items.join(between));
+        let editor = Editor::open(&list([first, second, third]), &BodySyntax::MDX);
+        let start = 2;
+        let items = editor.state.doc.content[0].content[0].content.clone();
+        let size = |index: usize| items[index].node_size();
+        let last = start + size(0) + size(1);
+        let moves = [
+            (last, start, [third, first, second]),
+            (start, last + size(2), [second, third, first]),
+            (start + size(0), start, [second, first, third]),
+        ];
+        for (source, target, expected) in moves {
+            let mut editor = Editor::open(&list([first, second, third]), &BodySyntax::MDX);
+            let moved = body_node_move_transaction(&editor.state, source, target, true);
+            editor.state = editor.state.apply(moved.unwrap());
+            assert_eq!(editor.save(), list(expected), "between {between:?}");
+        }
+    }
+}
+
 #[test]
 fn definitions_stay_when_what_is_around_them_goes() {
     let markdown = "[a][r]\n> b\nlazy\n{% if a %}\nc\n{% endif %}\n[r]: /u 'v'";
