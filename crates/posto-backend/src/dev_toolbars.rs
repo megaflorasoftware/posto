@@ -49,10 +49,10 @@ pub(crate) const HIDE: &str = concat!(
     "if(window.__NUXT_DEVTOOLS_DISABLE__)return;",
     "window.__NUXT_DEVTOOLS_DISABLE__=true;",
     "const hide=(root,css)=>{try{const s=new CSSStyleSheet();s.replaceSync(css);",
-    "root.adoptedStyleSheets=[...root.adoptedStyleSheets,s]}catch(e){",
+    "root.adoptedStyleSheets=[...root.adoptedStyleSheets,s];return s}catch(e){",
     "const s=document.createElement('style');s.textContent=css;(root.head||root).append(s)}};",
-    "hide(document,'",
-    // Next.js up to version 14, while it builds.
+    "const sheet=hide(document,'",
+    // Next.js before version 15.2, while it builds.
     "#__next-build-watcher,",
     // SolidStart. What's beside it shows errors.
     "[data-start-dev-toolbar]>[tc-toolbar],",
@@ -60,12 +60,20 @@ pub(crate) const HIDE: &str = concat!(
     "[data-testid=tanstack_devtools],.TanStackRouterDevtools,.tsqd-transitions-container,",
     "#react_router_devtools",
     "{display:none!important}');",
-    // Next.js has its button in a shadow root, with the errors.
+    // A site that sets its own styles this way would drop these.
+    "const own=Object.getOwnPropertyDescriptor(Document.prototype,'adoptedStyleSheets');",
+    "if(sheet&&own&&own.set)Object.defineProperty(document,'adoptedStyleSheets',{configurable:true,",
+    "get(){return own.get.call(this)},",
+    "set(all){own.set.call(this,[...new Set([...all,sheet])])}});",
+    // Next.js has its button in a shadow root, with the errors. If there are
+    // any and their badge is collapsed, the button is the way back to them.
     "const attach=Element.prototype.attachShadow;",
     "Element.prototype.attachShadow=function(o){const root=attach.call(this,o);",
     "if(this.localName==='nextjs-portal')hide(root,'",
-    "[data-next-mark],[data-nextjs-dev-tools-button]{display:none!important}",
-    "#devtools-indicator:not(:has([data-issues])){display:none!important}');",
+    // Before version 15.2.
+    ".nextjs-static-indicator-toast-wrapper{display:none!important}",
+    "#devtools-indicator:not(:has([data-error=true])){display:none!important}",
+    "[data-next-badge]:has([data-issues]) [data-next-mark]{display:none!important}');",
     "return root}",
     "})()</script>"
 );
