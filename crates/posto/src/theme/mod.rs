@@ -21,7 +21,7 @@ use gpui_kit::{
 use posto_backend::settings::{self, Appearance, ThemeChoice};
 use posto_backend::{themes, Backend};
 use posto_engine::theme::{bundled, Color, Look, ThemeColors, ThemeFile, DEFAULT_THEME};
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, HashSet};
 use std::sync::{Arc, Mutex, OnceLock, PoisonError};
 
 pub use posto_engine::theme::{Align, Line, Part, Style, Token};
@@ -91,6 +91,8 @@ struct Themes {
     dark: Palette,
     installed_fonts: Installed,
     default_fonts: Defaults,
+    /// Families that came with themes and were given to GPUI, which keeps them.
+    loaded_fonts: HashSet<String>,
 }
 
 impl Global for Themes {}
@@ -100,16 +102,32 @@ impl Global for Themes {}
 #[derive(Default)]
 struct ToSave {
     choice: Option<ThemeChoice>,
-    /// Imported themes by their IDs, or `None` for one that was removed.
-    files: BTreeMap<String, Option<String>>,
+    /// What changed of imported themes, by their IDs.
+    files: BTreeMap<String, Change>,
+}
+
+enum Change {
+    /// The theme's file, and its fonts if those changed as well.
+    Kept(String, Option<Vec<Vec<u8>>>),
+    Removed,
 }
 
 impl ToSave {
+    fn add(&mut self, id: String, change: Change) {
+        let change = match (self.files.remove(&id), change) {
+            // Its fonts are still to be saved.
+            (Some(Change::Kept(_, fonts)), Change::Kept(theme, None)) => Change::Kept(theme, fonts),
+            (_, change) => change,
+        };
+        self.files.insert(id, change);
+    }
+
     fn save(&mut self, backend: &Backend) -> Result<(), String> {
         for (id, theme) in std::mem::take(&mut self.files) {
             match theme {
-                Some(theme) => themes::save(backend, &id, &theme)?,
-                None => themes::remove(backend, &id)?,
+                Change::Kept(theme, Some(fonts)) => themes::save(backend, &id, &theme, &fonts)?,
+                Change::Kept(theme, None) => themes::update(backend, &id, &theme)?,
+                Change::Removed => themes::remove(backend, &id)?,
             }
         }
         match self.choice.take() {
@@ -267,6 +285,7 @@ pub fn init(cx: &mut App) {
         list,
         installed_fonts: Installed::new(cx),
         default_fonts,
+        loaded_fonts: HashSet::new(),
     });
     apply(cx);
     Theme::sync_scrollbar_appearance(cx);
@@ -302,19 +321,46 @@ pub fn follow_system(window: &mut Window, cx: &mut App) {
     window.observe_window_appearance(follow).detach();
 }
 
+/// Makes the fonts that came with a theme known. `fonts` are at hand when it was
+/// just imported.
+fn load_fonts(theme: &ThemeFile, fonts: Option<&[Vec<u8>]>, cx: &mut App) {
+    let loaded = &cx.global::<Themes>().loaded_fonts;
+    if theme.fonts.iter().all(|font| loaded.contains(&font.family)) {
+        return;
+    }
+    let fonts = match fonts {
+        Some(fonts) => fonts.to_vec(),
+        None => themes::load_fonts(&backend(cx), &theme.id),
+    };
+    for font in fonts {
+        // One that's broken shouldn't keep the others from being used.
+        if let Err(error) = cx.text_system().add_fonts(vec![font.into()]) {
+            log::warn!("A font of {} can't be used: {error}", theme.name);
+        }
+    }
+    let families = theme.fonts.iter().map(|font| font.family.clone());
+    cx.global_mut::<Themes>().loaded_fonts.extend(families);
+}
+
 /// Draws every window in the theme that's to be used now.
 fn apply(cx: &mut App) {
+    let theme = chosen(cx).clone();
+    load_fonts(&theme, None, cx);
+    let packed = fonts::packed(&theme, cx);
     for dark in [false, true] {
-        let theme = chosen(cx);
         // A side it doesn't have isn't shown, but gpui-kit wants both.
         let colors = theme.colors(dark).or_else(|| own(cx).colors(dark));
         let colors = colors.expect("Posto's own theme has both sides");
         let look = theme.look(dark, &colors);
-        let name = theme.name.clone();
         let themes = cx.global::<Themes>();
-        let fonts = fonts::find(&look, &themes.installed_fonts, &themes.default_fonts);
+        let fonts = fonts::find(
+            &look,
+            &packed,
+            &themes.installed_fonts,
+            &themes.default_fonts,
+        );
         let palette = Palette::new(colors, look, fonts);
-        let config = kit::config(&name, dark, &palette, &themes.default_fonts).into();
+        let config = kit::config(&theme.name, dark, &palette, &themes.default_fonts).into();
         let themes = cx.global_mut::<Themes>();
         match dark {
             true => themes.dark = palette,
@@ -368,6 +414,15 @@ fn own(cx: &App) -> &ThemeFile {
         .expect("Posto's own theme comes with it")
 }
 
+/// What text is in without any theme's font.
+pub fn default_font(cx: &App) -> SharedString {
+    let themes = cx.try_global::<Themes>();
+    themes.map_or_else(
+        || Theme::global(cx).font_family.clone(),
+        |themes| themes.default_fonts.text.clone(),
+    )
+}
+
 pub fn appearance(cx: &App) -> Appearance {
     cx.global::<Themes>().choice.appearance
 }
@@ -387,7 +442,7 @@ pub fn from_repository<'a>(repo: &str, cx: &'a App) -> Option<&'a ThemeFile> {
 /// of a theme that came or went.
 fn change(
     cx: &mut App,
-    file: Option<(String, Option<String>)>,
+    file: Option<(String, Change)>,
     change: impl FnOnce(&mut ThemeChoice),
 ) -> Task<Result<(), String>> {
     change(&mut cx.global_mut::<Themes>().choice);
@@ -395,13 +450,15 @@ fn change(
     save(cx, file)
 }
 
-fn save(cx: &App, file: Option<(String, Option<String>)>) -> Task<Result<(), String>> {
+fn save(cx: &App, file: Option<(String, Change)>) -> Task<Result<(), String>> {
     let themes = cx.global::<Themes>();
     let to_save = themes.to_save.clone();
     {
         let mut to_save = to_save.lock().unwrap_or_else(PoisonError::into_inner);
         to_save.choice = Some(themes.choice.clone());
-        to_save.files.extend(file);
+        if let Some((id, change)) = file {
+            to_save.add(id, change);
+        }
     }
     run(cx, move |backend| {
         let mut to_save = to_save.lock().unwrap_or_else(PoisonError::into_inner);
@@ -417,8 +474,9 @@ pub fn choose(id: String, cx: &mut App) -> Task<Result<(), String>> {
     change(cx, None, |choice| choice.id = Some(id))
 }
 
-/// Keeps an imported theme and uses it.
-pub fn import(theme: ThemeFile, cx: &mut App) -> Task<Result<(), String>> {
+/// Keeps an imported theme with its fonts, and uses it.
+pub fn import(theme: ThemeFile, fonts: Vec<Vec<u8>>, cx: &mut App) -> Task<Result<(), String>> {
+    load_fonts(&theme, Some(&fonts), cx);
     let list = &mut cx.global_mut::<Themes>().list;
     list.retain(|known| !known.id.eq_ignore_ascii_case(&theme.id));
     list.push(theme.clone());
@@ -427,9 +485,8 @@ pub fn import(theme: ThemeFile, cx: &mut App) -> Task<Result<(), String>> {
     sort(&mut list[come_with_posto..]);
     let text = as_text(&theme);
     let id = theme.id.clone();
-    change(cx, Some((theme.id, Some(text))), |choice| {
-        choice.id = Some(id)
-    })
+    let file = (theme.id, Change::Kept(text, Some(fonts)));
+    change(cx, Some(file), |choice| choice.id = Some(id))
 }
 
 fn as_text(theme: &ThemeFile) -> String {
@@ -443,7 +500,7 @@ pub fn set_license(id: &str, license: String, cx: &mut App) -> Task<Result<(), S
         return Task::ready(Ok(()));
     };
     theme.license = Some(license);
-    let file = (theme.id.clone(), Some(as_text(theme)));
+    let file = (theme.id.clone(), Change::Kept(as_text(theme), None));
     save(cx, Some(file))
 }
 
@@ -451,7 +508,7 @@ pub fn set_license(id: &str, license: String, cx: &mut App) -> Task<Result<(), S
 pub fn remove(id: String, cx: &mut App) -> Task<Result<(), String>> {
     let list = &mut cx.global_mut::<Themes>().list;
     list.retain(|theme| theme.id != id);
-    change(cx, Some((id.clone(), None)), |choice| {
+    change(cx, Some((id.clone(), Change::Removed)), |choice| {
         if choice.id.as_ref() == Some(&id) {
             choice.id = None;
         }
@@ -500,7 +557,7 @@ mod tests {
         cx.update(|cx| set_appearance(Appearance::Light, cx))
             .await
             .unwrap();
-        cx.update(|cx| import(dark_only("someone/night"), cx))
+        cx.update(|cx| import(dark_only("someone/night"), Vec::new(), cx))
             .await
             .unwrap();
         assert_eq!(page(cx), "#1e1e2e");

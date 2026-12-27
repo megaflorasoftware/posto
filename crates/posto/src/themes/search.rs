@@ -149,8 +149,8 @@ impl ThemeSearch {
             this.update_in(cx, |this, window, cx| {
                 this.importing = None;
                 match result {
-                    Ok(theme) => {
-                        let saved = theme::import(theme, cx);
+                    Ok((theme, fonts)) => {
+                        let saved = theme::import(theme, fonts, cx);
                         report(saved, window, cx);
                         // Another may have opened over it.
                         if let Some(id) = this.dialog {

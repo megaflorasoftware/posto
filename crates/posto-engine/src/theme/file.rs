@@ -34,6 +34,18 @@ pub struct ThemeFile {
     pub light_look: Look,
     #[serde(default, skip_serializing_if = "Look::is_empty")]
     pub dark_look: Look,
+    /// The fonts it came with, which are kept beside it.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub fonts: Vec<PackedFont>,
+}
+
+/// A font family that came with a theme.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub struct PackedFont {
+    /// What the theme calls it.
+    pub name: String,
+    /// What it's called here, which is like no other font there may be.
+    pub family: String,
 }
 
 impl ThemeFile {

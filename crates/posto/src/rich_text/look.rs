@@ -2,7 +2,7 @@
 //! them.
 
 use super::text_block::TextMetrics;
-use crate::theme::{hsla, ActiveColors as _, Align, Line, Part, Style, Token};
+use crate::theme::{default_font, hsla, ActiveColors as _, Align, Line, Part, Style, Token};
 use gpui_kit::component::ActiveTheme as _;
 use gpui_kit::{prelude::*, *};
 use posto_richtext::model::Node;
@@ -261,6 +261,7 @@ pub(super) fn marked(marks: &Marked, around: &TextStyle, cx: &App) -> (Font, Hsl
         }
         color = look.color.map_or(color, hsla);
     }
+    font = visibly(font, &around.font, cx);
     if marks.code {
         let look = cx.look(Part::Code);
         font.family = cx.theme().mono_font_family.clone();
@@ -274,6 +275,20 @@ pub(super) fn marked(marks: &Marked, around: &TextStyle, cx: &App) -> (Font, Hsl
         color = cx.color(Token::LinkColor);
     }
     (font, color, size)
+}
+
+/// A theme may come with a font that's neither bold nor slanted. Nobody would see
+/// which words are, so those are in the usual font.
+fn visibly(marked: Font, plain: &Font, cx: &App) -> Font {
+    let text = cx.text_system();
+    let differs = || text.resolve_font(&marked) != text.resolve_font(plain);
+    if marked == *plain || differs() {
+        return marked;
+    }
+    Font {
+        family: default_font(cx),
+        ..marked
+    }
 }
 
 /// What's behind code among other text, how round that is, and the line around

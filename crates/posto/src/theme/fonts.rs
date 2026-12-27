@@ -1,7 +1,7 @@
 //! Finds the fonts a theme asks for among those there are.
 
-use gpui_kit::{App, SharedString};
-use posto_engine::theme::{Look, Part};
+use gpui_kit::{font, App, SharedString};
+use posto_engine::theme::{Look, Part, ThemeFile};
 use std::collections::HashMap;
 
 /// What the app is written in without a theme's own fonts.
@@ -33,12 +33,33 @@ impl Installed {
 /// be without it.
 pub type Fonts = HashMap<Part, SharedString>;
 
-pub fn find(look: &Look, installed: &Installed, defaults: &Defaults) -> Fonts {
+/// The fonts that came with a theme and can be used, by what it calls them in
+/// lowercase.
+pub fn packed(theme: &ThemeFile, cx: &App) -> HashMap<String, SharedString> {
+    let text = cx.text_system();
+    let nothing = text.resolve_font(&font("Posto has no such font"));
+    let there = |family: &SharedString| text.resolve_font(&font(family.clone())) != nothing;
+    let fonts = theme.fonts.iter();
+    fonts
+        .map(|font| (font.name.to_lowercase(), font.family.clone().into()))
+        .filter(|(_, family)| there(family))
+        .collect()
+}
+
+pub fn find(
+    look: &Look,
+    packed: &HashMap<String, SharedString>,
+    installed: &Installed,
+    defaults: &Defaults,
+) -> Fonts {
     let mut fonts: Fonts = look
         .parts()
         .filter_map(|(part, style)| {
             let mut wanted = style.font.iter();
-            let font = wanted.find_map(|name| named(name, installed, defaults))?;
+            let font = wanted.find_map(|name| {
+                let own = packed.get(&name.to_lowercase()).cloned();
+                own.or_else(|| named(name, installed, defaults))
+            })?;
             Some((part, font))
         })
         .collect();
@@ -87,7 +108,8 @@ mod tests {
         };
         let find = |families: &str| {
             let json = format!(r#"{{"h1":{{"font":[{families}]}}}}"#);
-            let fonts = find(&look(&json), &installed, &defaults);
+            let packed = [("own".to_string(), "Posto own 1".into())].into();
+            let fonts = find(&look(&json), &packed, &installed, &defaults);
             assert_eq!(fonts[&Part::Page], "System");
             fonts.get(&Part::H1).map(|name| name.to_string())
         };
@@ -96,6 +118,7 @@ mod tests {
         assert_eq!(found(r#""Nowhere","serif""#), "Georgia");
         assert_eq!(found(r#""Nowhere","system-ui","Georgia""#), "System");
         assert_eq!(found(r#""ui-monospace""#), "Menlo");
+        assert_eq!(found(r#""Own","Georgia""#), "Posto own 1");
         assert_eq!(find(r#""Nowhere""#), None);
     }
 }

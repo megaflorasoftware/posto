@@ -113,5 +113,92 @@
     "text-selection": "#57a5ff66",
     "text-success": "#7ee787",
     "text-warning": "#ffa657"
+  },
+  "light_look": {
+    "h1": {
+      "size": 2.0,
+      "weight": 700.0
+    },
+    "h2": {
+      "size": 1.6,
+      "weight": 600.0
+    },
+    "h3": {
+      "size": 1.37,
+      "weight": 600.0
+    },
+    "h4": {
+      "size": 1.25,
+      "weight": 600.0
+    },
+    "h5": {
+      "size": 1.12,
+      "weight": 600.0
+    },
+    "h6": {
+      "size": 1.12,
+      "weight": 600.0
+    },
+    "link": {
+      "underline": false
+    },
+    "code": {
+      "background": "#aeb8c133",
+      "radius": 6.0
+    },
+    "marker": {
+      "color": "#24292f"
+    },
+    "table-row-alt": {
+      "background": "#f6f8fa"
+    },
+    "main-button": {
+      "background": "#2da44f"
+    },
+    "input": {
+      "background": "#f6f8fa"
+    }
+  },
+  "dark_look": {
+    "h1": {
+      "size": 2.0,
+      "weight": 700.0
+    },
+    "h2": {
+      "size": 1.6,
+      "weight": 600.0
+    },
+    "h3": {
+      "size": 1.37,
+      "weight": 600.0
+    },
+    "h4": {
+      "size": 1.25,
+      "weight": 600.0
+    },
+    "h5": {
+      "size": 1.12,
+      "weight": 600.0
+    },
+    "h6": {
+      "size": 1.12,
+      "weight": 600.0
+    },
+    "link": {
+      "underline": false
+    },
+    "code": {
+      "background": "#6e768166",
+      "radius": 6.0
+    },
+    "marker": {
+      "color": "#c9d1d9"
+    },
+    "table-row-alt": {
+      "background": "#161b22"
+    },
+    "main-button": {
+      "background": "#238636"
+    }
   }
 }

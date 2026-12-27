@@ -1,8 +1,8 @@
 # Themes that come with Posto
 
 `posto.json` is Posto's own, and has every color of the design system. The
-others hold the colors that these Obsidian themes come down to, read the way
-Posto imports a theme. To update one, import it and take what Posto saved in the
+others hold the colors, fonts, sizes and lines that these Obsidian themes come
+down to, read the way Posto imports a theme. To update one, import it and take what Posto saved in the
 `themes` folder beside its settings.
 
 | File              | From                                                 | License                                  |

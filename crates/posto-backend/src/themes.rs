@@ -160,20 +160,65 @@ pub fn load(backend: &Backend) -> Vec<String> {
         .collect()
 }
 
-pub fn save(backend: &Backend, id: &str, theme: &str) -> Result<(), String> {
+/// Keeps a theme, with the fonts that belong to it.
+pub fn save(backend: &Backend, id: &str, theme: &str, fonts: &[Vec<u8>]) -> Result<(), String> {
     let file = file(backend, id)?;
     std::fs::create_dir_all(folder(backend)?).map_err(|error| error.to_string())?;
+    save_fonts(&file, fonts).map_err(|error| error.to_string())?;
+    save_text(&file, theme)
+}
+
+/// Changes what's kept of a theme, and leaves its fonts.
+pub fn update(backend: &Backend, id: &str, theme: &str) -> Result<(), String> {
+    save_text(&file(backend, id)?, theme)
+}
+
+fn save_text(file: &Path, theme: &str) -> Result<(), String> {
     // Not a file cut short, should this be interrupted.
-    let partial = tempfile_beside(&file);
+    let partial = tempfile_beside(file);
     std::fs::write(&partial, theme).map_err(|error| error.to_string())?;
     std::fs::rename(partial, file).map_err(|error| error.to_string())
 }
 
-pub fn remove(backend: &Backend, id: &str) -> Result<(), String> {
-    match std::fs::remove_file(file(backend, id)?) {
-        Err(error) if error.kind() != std::io::ErrorKind::NotFound => Err(error.to_string()),
+fn save_fonts(theme: &Path, fonts: &[Vec<u8>]) -> std::io::Result<()> {
+    let folder = theme.with_extension("fonts");
+    remove_folder(&folder)?;
+    if fonts.is_empty() {
+        return Ok(());
+    }
+    std::fs::create_dir_all(&folder)?;
+    for (index, font) in fonts.iter().enumerate() {
+        std::fs::write(folder.join(format!("{index}.ttf")), font)?;
+    }
+    Ok(())
+}
+
+fn remove_folder(folder: &Path) -> std::io::Result<()> {
+    match std::fs::remove_dir_all(folder) {
+        Err(error) if error.kind() != std::io::ErrorKind::NotFound => Err(error),
         _ => Ok(()),
     }
+}
+
+/// The fonts kept with a theme, as many as can be read.
+pub fn load_fonts(backend: &Backend, id: &str) -> Vec<Vec<u8>> {
+    let Ok(theme) = file(backend, id) else {
+        return Vec::new();
+    };
+    let files = std::fs::read_dir(theme.with_extension("fonts"));
+    let files = files.into_iter().flatten().flatten();
+    files
+        .filter_map(|file| std::fs::read(file.path()).ok())
+        .collect()
+}
+
+pub fn remove(backend: &Backend, id: &str) -> Result<(), String> {
+    let theme = file(backend, id)?;
+    match std::fs::remove_file(&theme) {
+        Err(error) if error.kind() != std::io::ErrorKind::NotFound => return Err(error.to_string()),
+        _ => {}
+    }
+    remove_folder(&theme.with_extension("fonts")).map_err(|error| error.to_string())
 }
 
 #[cfg(test)]
@@ -226,6 +271,30 @@ mod tests {
         block_on(picture(backend.clone(), url)).unwrap();
         assert_eq!(std::fs::read(&file).unwrap(), b"kept");
         assert!(block_on(picture(backend, format!("{server}/nothing"))).is_err());
+    }
+
+    #[test]
+    fn keeps_fonts_with_their_theme() {
+        let root = tempfile::tempdir().unwrap();
+        let backend = Backend::new(AppDirs::in_root(root.path()));
+        let fonts = |id| {
+            let mut fonts = load_fonts(&backend, id);
+            fonts.sort();
+            fonts
+        };
+        save(&backend, "A/b", "{}", &[vec![1], vec![2]]).unwrap();
+        save(&backend, "a/c", "{}", &[]).unwrap();
+        update(&backend, "A/b", "{1}").unwrap();
+        assert_eq!(fonts("a/B"), [[1], [2]]);
+        let mut themes = load(&backend);
+        themes.sort();
+        assert_eq!(themes, ["{1}", "{}"]);
+        // A newer version may have fewer.
+        save(&backend, "a/b", "{}", &[vec![3]]).unwrap();
+        assert_eq!(fonts("a/b"), [[3]]);
+        remove(&backend, "a/b").unwrap();
+        remove(&backend, "a/b").unwrap();
+        assert!(fonts("a/b").is_empty() && load(&backend).len() == 1);
     }
 
     #[test]
