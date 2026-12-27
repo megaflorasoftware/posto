@@ -48,7 +48,7 @@ fn tinted(button: Button, on: bool, cx: &App) -> Button {
     button.selected(on).toggled(on).when(on, |button| {
         button
             .bg(cx.color(Token::BackgroundModifierActiveHover))
-            .text_color(cx.color(Token::TextAccent))
+            .text_color(cx.color(Token::IconColorActive))
     })
 }
 

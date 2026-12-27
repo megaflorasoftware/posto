@@ -1,28 +1,22 @@
 //! Turns an Obsidian theme on GitHub into one of Posto's.
 
-use crate::backend::run;
-use crate::preview::ask_page;
-use gpui_kit::AsyncWindowContext;
 use posto_backend::{block_on, themes};
-use posto_engine::theme::community::{stylesheet_urls, CommunityTheme};
-use posto_engine::theme::reader::{question, read_answer, sides, Sides, PAGE};
+use posto_engine::theme::community::{manifest_url, stylesheet_urls, CommunityTheme};
+use posto_engine::theme::reader::{read_theme, sides, Sides};
 use posto_engine::theme::ThemeFile;
 
 const NO_THEME: &str = "There's no Obsidian theme in this repository.";
 
 /// Gets the theme and works out its colors. `listed` tells whether it's from
-/// Obsidian's list, which knows what the theme is made for.
-pub async fn fetch(
-    theme: &CommunityTheme,
-    listed: bool,
-    cx: &mut AsyncWindowContext,
-) -> Result<ThemeFile, String> {
-    let urls = stylesheet_urls(&theme.repo);
-    let css = cx
-        .update(|_, cx| run(cx, move |_| first_there(urls)))
-        .map_err(|error| error.to_string())?
-        .await?
-        .ok_or(NO_THEME)?;
+/// Obsidian's list, which knows what the theme is made for. This blocks.
+pub fn fetch(theme: &CommunityTheme, listed: bool) -> Result<ThemeFile, String> {
+    let manifest = match manifest_url(&theme.repo) {
+        // The stylesheet is what matters, and it may be there all the same.
+        Some(url) => block_on(themes::download(url)).ok().flatten(),
+        None => None,
+    };
+    let urls = stylesheet_urls(&theme.repo, manifest.as_deref());
+    let css = first_there(urls)?.ok_or(NO_THEME)?;
     let made_for = match listed {
         true => Sides {
             light: theme.light,
@@ -30,10 +24,13 @@ pub async fn fetch(
         },
         false => sides(&css).ok_or(NO_THEME)?,
     };
-    let answer = ask_page(PAGE, &question(&css), cx)
-        .await
-        .map_err(|error| format!("Its colors could not be read: {error}"))?;
-    read_answer(&answer, made_for, &theme.repo, &theme.name, &theme.author)
+    Ok(read_theme(
+        &css,
+        made_for,
+        &theme.repo,
+        &theme.name,
+        &theme.author,
+    ))
 }
 
 fn first_there(urls: Vec<String>) -> Result<Option<String>, String> {

@@ -1,0 +1,1128 @@
+[
+  {
+    "css": "body { --x: #abc }",
+    "color": [
+      170,
+      187,
+      204,
+      255
+    ]
+  },
+  {
+    "css": "body { --x: #abcd }",
+    "color": [
+      170,
+      187,
+      204,
+      221
+    ]
+  },
+  {
+    "css": "body { --x: #A1B2C3 }",
+    "color": [
+      161,
+      178,
+      195,
+      255
+    ]
+  },
+  {
+    "css": "body { --x: #a1b2c380 }",
+    "color": [
+      161,
+      177,
+      195,
+      128
+    ]
+  },
+  {
+    "css": "body { --x: #abcde }",
+    "color": null
+  },
+  {
+    "css": "body { --x: RebeccaPurple }",
+    "color": [
+      102,
+      51,
+      153,
+      255
+    ]
+  },
+  {
+    "css": "body { --x: transparent }",
+    "color": [
+      0,
+      0,
+      0,
+      0
+    ]
+  },
+  {
+    "css": "body { --x: nonsense }",
+    "color": null
+  },
+  {
+    "css": "body { --x: rgb(1, 2, 3) }",
+    "color": [
+      1,
+      2,
+      3,
+      255
+    ]
+  },
+  {
+    "css": "body { --x: rgba(1, 2, 3, .5) }",
+    "color": [
+      2,
+      2,
+      4,
+      128
+    ]
+  },
+  {
+    "css": "body { --x: rgb(1 2 3 / 50%) }",
+    "color": [
+      2,
+      2,
+      4,
+      128
+    ]
+  },
+  {
+    "css": "body { --x: rgb(10%, 20%, 30%) }",
+    "color": [
+      26,
+      51,
+      77,
+      255
+    ]
+  },
+  {
+    "css": "body { --x: rgb(10% 20 30) }",
+    "color": [
+      26,
+      20,
+      30,
+      255
+    ]
+  },
+  {
+    "css": "body { --x: rgb(10%, 20, 30) }",
+    "color": null
+  },
+  {
+    "css": "body { --x: rgba(#fff, .5) }",
+    "color": null
+  },
+  {
+    "css": "body { --x: rgb(300, -5, 12.6) }",
+    "color": [
+      255,
+      0,
+      13,
+      255
+    ]
+  },
+  {
+    "css": "body { --x: rgb(1, 2) }",
+    "color": null
+  },
+  {
+    "css": "body { --x: rgb(1 2 3, .5) }",
+    "color": null
+  },
+  {
+    "css": "body { --x: rgb(none 20 30) }",
+    "color": [
+      0,
+      20,
+      30,
+      255
+    ]
+  },
+  {
+    "css": "body { --x: hsl(258, 88%, 66%) }",
+    "color": [
+      138,
+      92,
+      245,
+      255
+    ]
+  },
+  {
+    "css": "body { --x: hsl(258deg 88% 66%) }",
+    "color": [
+      138,
+      92,
+      245,
+      255
+    ]
+  },
+  {
+    "css": "body { --x: hsl(258 88 66) }",
+    "color": [
+      138,
+      92,
+      245,
+      255
+    ]
+  },
+  {
+    "css": "body { --x: hsl(258, 88, 66%) }",
+    "color": null
+  },
+  {
+    "css": "body { --x: hsla(0.5turn, 40%, 50%, 25%) }",
+    "color": [
+      76,
+      179,
+      179,
+      64
+    ]
+  },
+  {
+    "css": "body { --x: hsl(-120, 150%, 50%) }",
+    "color": [
+      0,
+      0,
+      255,
+      255
+    ]
+  },
+  {
+    "css": "body { --x: hsl(calc(258 - 3), calc(88% * 1.02), calc(66% * 1.15)) }",
+    "color": [
+      166,
+      138,
+      249,
+      255
+    ]
+  },
+  {
+    "css": "body { --x: hsl(258 calc(88% + 5) 66%) }",
+    "color": null
+  },
+  {
+    "css": "body { --x: hwb(200 20% 30%) }",
+    "color": [
+      51,
+      136,
+      179,
+      255
+    ]
+  },
+  {
+    "css": "body { --x: hwb(200 80% 80%) }",
+    "color": [
+      128,
+      128,
+      128,
+      255
+    ]
+  },
+  {
+    "css": "body { --x: lab(50% 40 -30) }",
+    "color": [
+      165,
+      91,
+      171,
+      255
+    ]
+  },
+  {
+    "css": "body { --x: lch(60 50% 120) }",
+    "color": [
+      97,
+      161,
+      0,
+      255
+    ]
+  },
+  {
+    "css": "body { --x: oklab(0.6 0.1 -0.1) }",
+    "color": [
+      159,
+      99,
+      186,
+      255
+    ]
+  },
+  {
+    "css": "body { --x: oklch(70% 0.1 200) }",
+    "color": [
+      64,
+      177,
+      183,
+      255
+    ]
+  },
+  {
+    "css": "body { --x: oklch(0.7 40% 200deg / 0.4) }",
+    "color": [
+      0,
+      185,
+      198,
+      102
+    ]
+  },
+  {
+    "css": "body { --x: oklch(0.8 0.3 150) }",
+    "color": [
+      0,
+      237,
+      56,
+      255
+    ]
+  },
+  {
+    "css": "body { --x: color(srgb 0.2 0.4 0.6) }",
+    "color": [
+      51,
+      102,
+      153,
+      255
+    ]
+  },
+  {
+    "css": "body { --x: color(srgb-linear 0.2 0.4 0.6) }",
+    "color": [
+      124,
+      170,
+      203,
+      255
+    ]
+  },
+  {
+    "css": "body { --x: color(display-p3 0.2 0.4 0.6 / .5) }",
+    "color": [
+      26,
+      104,
+      157,
+      128
+    ]
+  },
+  {
+    "css": "body { --x: color(xyz 0.2 0.3 0.4) }",
+    "color": [
+      0,
+      167,
+      164,
+      255
+    ]
+  },
+  {
+    "css": "body { --x: color(xyz-d50 0.2 0.3 0.4) }",
+    "color": [
+      0,
+      168,
+      189,
+      255
+    ]
+  },
+  {
+    "css": "body { --x: color-mix(in srgb, red, blue) }",
+    "color": [
+      128,
+      0,
+      128,
+      255
+    ]
+  },
+  {
+    "css": "body { --x: color-mix(in srgb, red 20%, blue) }",
+    "color": [
+      51,
+      0,
+      204,
+      255
+    ]
+  },
+  {
+    "css": "body { --x: color-mix(in srgb, red, 20% blue) }",
+    "color": [
+      204,
+      0,
+      51,
+      255
+    ]
+  },
+  {
+    "css": "body { --x: color-mix(in srgb, red 20%, blue 20%) }",
+    "color": [
+      128,
+      0,
+      128,
+      102
+    ]
+  },
+  {
+    "css": "body { --x: color-mix(in srgb, red 0%, blue 0%) }",
+    "color": null
+  },
+  {
+    "css": "body { --x: color-mix(in srgb, #123456 30%, transparent) }",
+    "color": [
+      17,
+      53,
+      86,
+      77
+    ]
+  },
+  {
+    "css": "body { --x: color-mix(in oklch, #123456 30%, transparent) }",
+    "color": [
+      17,
+      53,
+      86,
+      77
+    ]
+  },
+  {
+    "css": "body { --x: color-mix(in oklch, #dce0e8 55%, transparent) }",
+    "color": [
+      231,
+      220,
+      222,
+      140
+    ]
+  },
+  {
+    "css": "body { --x: color-mix(in oklch, white 6.7%, transparent) }",
+    "color": [
+      255,
+      255,
+      255,
+      17
+    ]
+  },
+  {
+    "css": "body { --x: color-mix(in oklab, rgba(255, 0, 0, .3), blue) }",
+    "color": [
+      75,
+      69,
+      214,
+      166
+    ]
+  },
+  {
+    "css": "body { --x: color-mix(in hsl, red, blue) }",
+    "color": [
+      255,
+      0,
+      255,
+      255
+    ]
+  },
+  {
+    "css": "body { --x: color-mix(in hsl longer hue, red, lime) }",
+    "color": [
+      0,
+      0,
+      255,
+      255
+    ]
+  },
+  {
+    "css": "body { --x: color-mix(in oklch increasing hue, red 40%, blue) }",
+    "color": [
+      0,
+      149,
+      78,
+      255
+    ]
+  },
+  {
+    "css": "body { --x: color-mix(in lch decreasing hue, red 40%, blue) }",
+    "color": [
+      227,
+      0,
+      161,
+      255
+    ]
+  },
+  {
+    "css": "body { --x: color-mix(in hwb, #808080, red) }",
+    "color": [
+      191,
+      64,
+      64,
+      255
+    ]
+  },
+  {
+    "css": "body { --x: color-mix(in lab, teal 60%, gold) }",
+    "color": [
+      138,
+      163,
+      101,
+      255
+    ]
+  },
+  {
+    "css": "body { --x: color-mix(in display-p3, teal 60%, gold) }",
+    "color": [
+      124,
+      163,
+      98,
+      255
+    ]
+  },
+  {
+    "css": "body { --x: color-mix(in srgb-linear, teal 60%, gold) }",
+    "color": [
+      170,
+      170,
+      101,
+      255
+    ]
+  },
+  {
+    "css": "body { --x: color-mix(in xyz, teal 60%, gold) }",
+    "color": [
+      170,
+      170,
+      101,
+      255
+    ]
+  },
+  {
+    "css": "body { --x: color-mix(in srgb, color-mix(in oklch, red, blue) 40%, white) }",
+    "color": [
+      227,
+      135,
+      231,
+      255
+    ]
+  },
+  {
+    "css": "body { --x: color-mix(in nowhere, red, blue) }",
+    "color": null
+  },
+  {
+    "css": "body { --x: color-mix(in srgb, red) }",
+    "color": null
+  },
+  {
+    "css": "body { --x: rgb(from #123456 r g b / 50%) }",
+    "color": [
+      18,
+      52,
+      86,
+      128
+    ]
+  },
+  {
+    "css": "body { --x: rgb(from #123456 calc(r * 2) g 0) }",
+    "color": [
+      36,
+      52,
+      0,
+      255
+    ]
+  },
+  {
+    "css": "body { --x: hsl(from #4080c0 h s calc(l + 10)) }",
+    "color": [
+      102,
+      154,
+      205,
+      255
+    ]
+  },
+  {
+    "css": "body { --x: hsl(from #4080c0 calc(h + 180) s l / alpha) }",
+    "color": [
+      192,
+      128,
+      64,
+      255
+    ]
+  },
+  {
+    "css": "body { --x: oklch(from #4080c0 calc(l * 0.8) c h) }",
+    "color": [
+      26,
+      93,
+      154,
+      255
+    ]
+  },
+  {
+    "css": "body { --x: oklch(from #4080c0 l calc(c / 2) h) }",
+    "color": [
+      98,
+      127,
+      159,
+      255
+    ]
+  },
+  {
+    "css": "body { --x: oklab(from rgba(9, 9, 200, .4) l a b) }",
+    "color": [
+      10,
+      10,
+      200,
+      102
+    ]
+  },
+  {
+    "css": "body { --x: color(from #4080c0 srgb r calc(g * 0.5) b) }",
+    "color": [
+      64,
+      64,
+      192,
+      255
+    ]
+  },
+  {
+    "css": "body { --x: light-dark(red, blue) }",
+    "color": [
+      0,
+      0,
+      255,
+      255
+    ]
+  },
+  {
+    "css": "body { --x: contrast-color(#777) }",
+    "color": [
+      0,
+      0,
+      0,
+      255
+    ]
+  },
+  {
+    "css": "body { --x: contrast-color(#123456) }",
+    "color": [
+      255,
+      255,
+      255,
+      255
+    ]
+  },
+  {
+    "css": "body { --x: rgb(min(10, 20) max(10, 20) clamp(0, 300, 255)) }",
+    "color": [
+      10,
+      20,
+      255,
+      255
+    ]
+  },
+  {
+    "css": "body { --x: rgb(calc(1 -1) 2 3) }",
+    "color": null
+  },
+  {
+    "css": "body { --x: var(--y, #111) }",
+    "color": [
+      17,
+      17,
+      17,
+      255
+    ]
+  },
+  {
+    "css": "body { --x: var(--y,) }",
+    "color": null
+  },
+  {
+    "css": "body { --x: var(--y); --y: var(--x) }",
+    "color": null
+  },
+  {
+    "css": "body { --x: var(--y, #111); --y: var(--z, #222); --z: var(--y) }",
+    "color": [
+      17,
+      17,
+      17,
+      255
+    ]
+  },
+  {
+    "css": "body { --x: rgb(var(--y)); --y: 1, 2, 3 }",
+    "color": [
+      1,
+      2,
+      3,
+      255
+    ]
+  },
+  {
+    "css": "body { --x: rgba(var(--y), var(--z)); --y: 1, 2, 3; --z: .5 }",
+    "color": [
+      2,
+      2,
+      4,
+      128
+    ]
+  },
+  {
+    "css": "body { --x: hsl(var(--h)var(--s)50%); --h: 20; --s: 30% }",
+    "color": [
+      166,
+      115,
+      89,
+      255
+    ]
+  },
+  {
+    "css": "body { --x: #111; --x: var(-y) }",
+    "color": [
+      17,
+      17,
+      17,
+      255
+    ]
+  },
+  {
+    "css": "body { --x: #111; --x: color.mix(var(var(--y))) }",
+    "color": [
+      17,
+      17,
+      17,
+      255
+    ]
+  },
+  {
+    "css": "body { --x: #111; --x: #222) }",
+    "color": [
+      17,
+      17,
+      17,
+      255
+    ]
+  },
+  {
+    "css": "body { --x: #111; --x: }",
+    "color": null
+  },
+  {
+    "css": "body { --X: #111 }",
+    "color": null
+  },
+  {
+    "css": "body { --\\78: #111 }",
+    "color": [
+      17,
+      17,
+      17,
+      255
+    ]
+  },
+  {
+    "css": "body { --x : #111 ! important; --x: #222 }",
+    "color": [
+      17,
+      17,
+      17,
+      255
+    ]
+  },
+  {
+    "css": "body { --x: #111; ; ; color: red; --y: { a: b } ; }",
+    "color": [
+      17,
+      17,
+      17,
+      255
+    ]
+  },
+  {
+    "css": ":root { --x: var(--y); --y: #111 } body { --y: #222 }",
+    "color": [
+      17,
+      17,
+      17,
+      255
+    ]
+  },
+  {
+    "css": ":root { --x: #111 } body { --x: inherit }",
+    "color": [
+      17,
+      17,
+      17,
+      255
+    ]
+  },
+  {
+    "css": ":root { --x: #111 } body { --x: initial }",
+    "color": null
+  },
+  {
+    "css": ":root { --x: #111 !important } body { --x: #222 }",
+    "color": [
+      34,
+      34,
+      34,
+      255
+    ]
+  },
+  {
+    "css": ".theme-dark { --x: #111 } body { --x: #222 }",
+    "color": [
+      17,
+      17,
+      17,
+      255
+    ]
+  },
+  {
+    "css": ".theme-dark { --x: #111 } body.theme-dark { --x: #222 } .theme-dark { --x: #333 }",
+    "color": [
+      34,
+      34,
+      34,
+      255
+    ]
+  },
+  {
+    "css": "body:not(.a) { --x: #111 } .theme-dark { --x: #222 }",
+    "color": [
+      17,
+      17,
+      17,
+      255
+    ]
+  },
+  {
+    "css": "body:not(#a) { --x: #111 } .theme-dark { --x: #222 }",
+    "color": [
+      17,
+      17,
+      17,
+      255
+    ]
+  },
+  {
+    "css": ":is(body, #a) { --x: #111 } .theme-dark { --x: #222 }",
+    "color": [
+      17,
+      17,
+      17,
+      255
+    ]
+  },
+  {
+    "css": ":where(.theme-dark) { --x: #111 } body { --x: #222 }",
+    "color": [
+      34,
+      34,
+      34,
+      255
+    ]
+  },
+  {
+    "css": ":is(:nonsense, body) { --x: #111 }",
+    "color": [
+      17,
+      17,
+      17,
+      255
+    ]
+  },
+  {
+    "css": "body, :nonsense { --x: #111 }",
+    "color": null
+  },
+  {
+    "css": "body, ::-webkit-nonsense { --x: #111 }",
+    "color": [
+      17,
+      17,
+      17,
+      255
+    ]
+  },
+  {
+    "css": "body:has(.nothing) { --x: #111 }",
+    "color": null
+  },
+  {
+    "css": "body::before { --x: #111 }",
+    "color": null
+  },
+  {
+    "css": "body[class] { --x: #111 }",
+    "color": [
+      17,
+      17,
+      17,
+      255
+    ]
+  },
+  {
+    "css": "body[class*='dark' i] { --x: #111 }",
+    "color": [
+      17,
+      17,
+      17,
+      255
+    ]
+  },
+  {
+    "css": "body[class~=theme-dark] { --x: #111 }",
+    "color": [
+      17,
+      17,
+      17,
+      255
+    ]
+  },
+  {
+    "css": "html > body.theme-dark { --x: #111 }",
+    "color": [
+      17,
+      17,
+      17,
+      255
+    ]
+  },
+  {
+    "css": "* { --x: #111 }",
+    "color": [
+      17,
+      17,
+      17,
+      255
+    ]
+  },
+  {
+    "css": "BODY { --x: #111 }",
+    "color": [
+      17,
+      17,
+      17,
+      255
+    ]
+  },
+  {
+    "css": ".THEME-DARK { --x: #111 }",
+    "color": null
+  },
+  {
+    "css": "body { &.theme-dark { --x: #111 } --x: #222 }",
+    "color": [
+      17,
+      17,
+      17,
+      255
+    ]
+  },
+  {
+    "css": "body { .theme-dark& { --x: #111 } }",
+    "color": [
+      17,
+      17,
+      17,
+      255
+    ]
+  },
+  {
+    "css": ".theme-dark { body& { --x: #111 } }",
+    "color": [
+      17,
+      17,
+      17,
+      255
+    ]
+  },
+  {
+    "css": "html { body { --x: #111 } > body { --x: #222 } }",
+    "color": [
+      34,
+      34,
+      34,
+      255
+    ]
+  },
+  {
+    "css": "body { @media screen { --x: #111 } }",
+    "color": [
+      17,
+      17,
+      17,
+      255
+    ]
+  },
+  {
+    "css": "@media (min-width: 400px) { body { --x: #111 } }",
+    "color": [
+      17,
+      17,
+      17,
+      255
+    ]
+  },
+  {
+    "css": "@media print { body { --x: #111 } }",
+    "color": null
+  },
+  {
+    "css": "@media not print { body { --x: #111 } }",
+    "color": [
+      17,
+      17,
+      17,
+      255
+    ]
+  },
+  {
+    "css": "@media (width >= 400px) and (hover: hover) { body { --x: #111 } }",
+    "color": [
+      17,
+      17,
+      17,
+      255
+    ]
+  },
+  {
+    "css": "@supports (color: red) { body { --x: #111 } }",
+    "color": [
+      17,
+      17,
+      17,
+      255
+    ]
+  },
+  {
+    "css": "@supports not (color: red) { body { --x: #111 } }",
+    "color": null
+  },
+  {
+    "css": "@supports (-moz-appearance: none) { body { --x: #111 } }",
+    "color": null
+  },
+  {
+    "css": "@supports selector(:has(a)) { body { --x: #111 } }",
+    "color": [
+      17,
+      17,
+      17,
+      255
+    ]
+  },
+  {
+    "css": "@layer a, b; @layer b { body { --x: #111 } } @layer a { body { --x: #222 } }",
+    "color": [
+      17,
+      17,
+      17,
+      255
+    ]
+  },
+  {
+    "css": "@layer a { body { --x: #111 } } body { --x: #222 }",
+    "color": [
+      34,
+      34,
+      34,
+      255
+    ]
+  },
+  {
+    "css": "@layer a { body { --x: #111 !important } } body { --x: #222 !important }",
+    "color": [
+      17,
+      17,
+      17,
+      255
+    ]
+  },
+  {
+    "css": "@layer { body { --x: #111 } } @layer { body { --x: #222 } }",
+    "color": [
+      34,
+      34,
+      34,
+      255
+    ]
+  },
+  {
+    "css": "@import 'x.css'; body { --x: #111 }",
+    "color": [
+      17,
+      17,
+      17,
+      255
+    ]
+  },
+  {
+    "css": "@font-face { src: url(data:font/woff2;base64,{}) } body { --x: #111 }",
+    "color": [
+      17,
+      17,
+      17,
+      255
+    ]
+  },
+  {
+    "css": "@keyframes a { from { --x: #222 } } body { --x: #111 }",
+    "color": [
+      17,
+      17,
+      17,
+      255
+    ]
+  },
+  {
+    "css": "/* body { --x: #222 } */ body { --x: #111 /* } */ }",
+    "color": [
+      17,
+      17,
+      17,
+      255
+    ]
+  },
+  {
+    "css": "body { --x: #111 } } body { --x: #222 } body { --y: 0 }",
+    "color": [
+      17,
+      17,
+      17,
+      255
+    ]
+  },
+  {
+    "css": "body { content: '}'; --x: #111 }",
+    "color": [
+      17,
+      17,
+      17,
+      255
+    ]
+  },
+  {
+    "css": "body { content: 'a\n'; --x: #111; --z: 1; --x: #222 }",
+    "color": null
+  },
+  {
+    "css": "body { background: url(a;b}c); --x: #111 }",
+    "color": [
+      17,
+      17,
+      17,
+      255
+    ]
+  },
+  {
+    "css": "body { --x: #111",
+    "color": [
+      17,
+      17,
+      17,
+      255
+    ]
+  },
+  {
+    "css": "<!-- body { --x: #111 } -->",
+    "color": [
+      17,
+      17,
+      17,
+      255
+    ]
+  }
+]

@@ -125,8 +125,12 @@ impl ThemeSearch {
         let listed = self.unlisted.as_ref() != Some(&theme);
         self.importing = Some(theme.repo.clone());
         self.error = None;
+        let fetched = run(cx, {
+            let theme = theme.clone();
+            move |_| fetch(&theme, listed)
+        });
         cx.spawn_in(window, async move |this, cx| {
-            let result = fetch(&theme, listed, cx).await;
+            let result = fetched.await;
             this.update_in(cx, |this, window, cx| {
                 this.importing = None;
                 match result {

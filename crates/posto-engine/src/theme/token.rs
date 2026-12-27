@@ -86,6 +86,9 @@ tokens! {
     /// Labels and buttons on top of a picture, whatever the picture is.
     BackgroundModifierMessage = "background-modifier-message", Tint, Plain(0x000000e6, 0x000000e6);
 
+    /// Over everything but the dialog that's open.
+    BackgroundModifierCover = "background-modifier-cover", Tint, Plain(0xdcdcdc66, 0x0a0a0a66);
+
     // States
 
     /// Under the pointer.
@@ -133,10 +136,12 @@ tokens! {
     TextFaint = "text-faint", Text, Faded(TextNormal, 0.5);
     /// On the accent, and on other strong colors where it's readable.
     TextOnAccent = "text-on-accent", OnAccent, Plain(0xffffffff, 0xffffffff);
-    /// Links in the interface, and buttons that are turned on.
+    /// Links in the interface.
     TextAccent = "text-accent", Text, Same(InteractiveAccent);
     /// The same under the pointer.
     TextAccentHover = "text-accent-hover", Text, Same(TextAccent);
+    /// A button that's turned on.
+    IconColorActive = "icon-color-active", Text, Same(TextAccent);
     /// Something is as it should be.
     TextSuccess = "text-success", Text, Plain(0x08b94eff, 0x44cf6eff);
     /// Something needs a look.
@@ -146,7 +151,7 @@ tokens! {
     /// Behind selected text.
     TextSelection = "text-selection", Tint, Faded(InteractiveAccent, 0.33);
     /// Behind what a search found.
-    TextHighlightBg = "text-highlight-bg", Tint, Plain(0xffd00066, 0xffd00066);
+    HighlightBackground = "highlight-background", Tint, Plain(0xe0ac004d, 0xe0de714d);
     /// The text cursor.
     CaretColor = "caret-color", Text, Same(TextNormal);
 
@@ -216,14 +221,16 @@ impl ThemeColors {
     pub fn on(&self, token: Token) -> Color {
         let on_accent = self.get(Token::TextOnAccent);
         let page = self.get(Token::BackgroundPrimary);
-        readable(on_accent, self.get(token).over(page))
+        readable(on_accent, self.get(token).over(page), page)
     }
 }
 
-/// `wanted`, unless it can't be read on `below`.
-fn readable(wanted: Color, below: Color) -> Color {
-    if wanted.over(below).contrast(below) >= UNREADABLE {
-        return wanted;
+/// `wanted`, unless it can't be read on `below`. Then it's the color of the page,
+/// as in Obsidian's phone apps, if that can.
+fn readable(wanted: Color, below: Color, page: Color) -> Color {
+    let can_be_read = |color: &Color| color.over(below).contrast(below) >= UNREADABLE;
+    if let Some(color) = [wanted, page].into_iter().find(can_be_read) {
+        return color;
     }
     match Color::WHITE.contrast(below) >= Color::BLACK.contrast(below) {
         true => Color::WHITE,
@@ -242,11 +249,14 @@ impl<F: Fn(&str) -> Option<Color>> Resolver<F> {
         let color = set.unwrap_or_else(|| self.otherwise(token));
         match token.role() {
             Role::Surface | Role::Track => self.on_page(token, color),
-            Role::OnAccent => readable(color, self.get(Token::InteractiveAccent)),
+            Role::OnAccent => {
+                let page = self.get(Token::BackgroundPrimary);
+                readable(color, self.get(Token::InteractiveAccent), page)
+            }
             Role::OnActive => {
                 let page = self.get(Token::BackgroundPrimary);
                 let below = self.get(Token::NavItemBackgroundActive);
-                readable(color, below.over(page))
+                readable(color, below.over(page), page)
             }
             _ => color,
         }
@@ -375,16 +385,17 @@ mod tests {
     #[test]
     fn text_on_strong_colors_is_readable() {
         let set = [
+            ("background-primary", "#1e1e2e"),
             ("interactive-accent", "#cba6f7"),
             ("text-on-accent", "#ffffff"),
             ("background-modifier-error", "#a00000"),
         ];
         let colors = resolve(true, &set);
-        assert_eq!(colors.get(Token::TextOnAccent), Color::BLACK);
+        assert_eq!(colors.get(Token::TextOnAccent).to_string(), "#1e1e2e");
         assert_eq!(
             colors.on(Token::BackgroundModifierError),
             Color::WHITE,
-            "black isn't readable on dark red"
+            "the page's color isn't readable on dark red"
         );
     }
 }

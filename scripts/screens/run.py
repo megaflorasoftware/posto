@@ -209,7 +209,6 @@ def main():
     app.picture("08-deployments")
     app.do('click "label:Themes"', pause=1.5)
     app.picture("08b-themes")
-    # Reads the theme's stylesheet in a page that's never shown.
     app.do('click "label:Import Theme…"', pause=6)
     app.do('type "minimal"', pause=2)
     app.picture("08c-search-themes")

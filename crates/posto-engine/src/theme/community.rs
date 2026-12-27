@@ -128,12 +128,29 @@ pub fn repository(text: &str) -> Option<String> {
     (valid(owner) && valid(name)).then(|| format!("{owner}/{name}"))
 }
 
-/// Where a theme's stylesheet may be. Old themes only have the second.
-pub fn stylesheet_urls(repo: &str) -> Vec<String> {
-    ["theme.css", "obsidian.css"]
-        .iter()
-        .filter_map(|file| file_url(repo, file))
-        .collect()
+/// What says which release of a theme is the one to install.
+pub fn manifest_url(repo: &str) -> Option<String> {
+    file_url(repo, "manifest.json")
+}
+
+/// Where a theme's stylesheet may be, the best place first: in the release that
+/// its manifest names, which is the one Obsidian installs, or among its files.
+/// Old themes have no release, and a file by another name.
+pub fn stylesheet_urls(repo: &str, manifest: Option<&str>) -> Vec<String> {
+    let manifest: Value = manifest
+        .and_then(|text| serde_json::from_str(text).ok())
+        .unwrap_or_default();
+    let released = manifest["version"].as_str().and_then(|version| {
+        let mut url = Url::parse("https://github.com").ok()?;
+        url.path_segments_mut()
+            .ok()?
+            .extend(repo.split('/'))
+            .extend(["releases", "download", version, "theme.css"]);
+        Some(url.into())
+    });
+    let files = ["theme.css", "obsidian.css"];
+    let files = files.iter().filter_map(|file| file_url(repo, file));
+    released.into_iter().chain(files).collect()
 }
 
 fn file_url(repo: &str, path: &str) -> Option<String> {
@@ -198,6 +215,26 @@ mod tests {
         assert_eq!(names("three"), ["Obsidian Nord"]);
         assert_eq!(names("https://github.com/Two/pine"), ["Rosé Pine"]);
         assert!(names("missing").is_empty());
+    }
+
+    #[test]
+    fn prefers_what_was_released() {
+        let raw = "https://raw.githubusercontent.com/a/b/HEAD";
+        let files = [format!("{raw}/theme.css"), format!("{raw}/obsidian.css")];
+        let urls = stylesheet_urls("a/b", Some(r#"{"version": "1.2.0"}"#));
+        let released = "https://github.com/a/b/releases/download/1.2.0/theme.css";
+        assert_eq!(urls[0], released);
+        assert_eq!(urls[1..], files);
+        for manifest in [None, Some("<html>"), Some("{}")] {
+            assert_eq!(stylesheet_urls("a/b", manifest), files);
+        }
+        // It stays within the repository's releases.
+        let urls = stylesheet_urls("a/b", Some(r#"{"version": "../../../x"}"#));
+        assert!(
+            urls[0].contains("/a/b/releases/download/..%2F"),
+            "{}",
+            urls[0]
+        );
     }
 
     #[test]

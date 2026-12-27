@@ -76,11 +76,22 @@ the tokens. People choose one theme for light and one for dark. Those that come
 with Posto are in `crates/posto-engine/themes`; `posto.json` sets every token.
 
 **Importing.** The dialog searches Obsidian's list of community themes, or takes
-any GitHub repository. An Obsidian theme is a stylesheet whose variables refer to
-each other and are computed, so only a browser can say what they come down to.
-`preview::ask_page` puts it in a page that's never shown, on top of Obsidian's
-documented defaults (`reader.css`), and `reader.js` reads the tokens back. The
-page can't load anything. Only the resulting colors are kept, in the `themes`
-folder beside the settings, and none of the stylesheet.
+any GitHub repository. An Obsidian theme is a stylesheet that can change all of
+Obsidian. Posto takes from it what
+[Obsidian's phone apps](https://docs.obsidian.md/themes/native-interface) take for
+the parts of them that aren't a page: the variables, on the body. So an import
+takes over a theme's colors, not its fonts, spacing or layout.
 
-An import takes over a theme's colors, not its fonts, spacing or layout.
+`theme::css` works out what the variables come down to, without a browser: which
+rule wins, what refers to what, and colors that are computed or mixed. It starts
+from `reader.css`, Obsidian's own values. These colors of the phone apps have no
+use in Posto, which has no callouts and no colored highlights: `--callout-*` and
+`--color-red` to `--color-purple`.
+
+The stylesheet comes from the release that the theme's manifest names, as in
+Obsidian, or else from the repository's files. Only the colors are kept, in the
+`themes` folder beside the settings.
+
+`tests/theme_css.rs` holds `theme::css` to what Chromium says, which Obsidian runs
+in. To add a case, put it in `scripts/golden/theme-css.mjs` and record it again.
+When Obsidian changes its values, change `reader.css`.

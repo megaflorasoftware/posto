@@ -299,7 +299,7 @@ impl Frame<'_> {
                 true,
             );
         }
-        let found = cx.color(Token::TextHighlightBg);
+        let found = cx.color(Token::HighlightBackground);
         for (index, range) in self.matches.iter().enumerate() {
             let strength = match self.current_match == Some(index) {
                 true => 1.,

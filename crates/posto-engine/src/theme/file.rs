@@ -125,6 +125,11 @@ mod tests {
                 // Rosé Pine means it to be this quiet.
                 on(Token::TextMuted, Token::BackgroundPrimary, 2.5);
                 on(Token::TextMuted, Token::BackgroundSecondary, 2.5);
+                on(
+                    Token::IconColorActive,
+                    Token::BackgroundModifierActiveHover,
+                    2.,
+                );
                 on(Token::TextOnAccent, Token::InteractiveAccent, 2.5);
                 on(
                     Token::NavItemColorActive,

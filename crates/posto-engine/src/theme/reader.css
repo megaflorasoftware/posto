@@ -1,6 +1,7 @@
-/* What Obsidian's own stylesheet gives the variables a theme builds on, as its
-   documentation has them. A theme often sets only some of these, and the rest
-   has to follow. */
+/* What Obsidian 1.16 gives the variables a theme builds on. A theme often sets
+   only some of these, and the rest has to follow. Each is where Obsidian has it,
+   on the body or on one of its two classes, because that decides whether a
+   theme's own rule wins. */
 body {
   --accent-h: 258;
   --accent-s: 88%;
@@ -10,9 +11,13 @@ body {
   --background-primary: var(--color-base-00);
   --background-primary-alt: var(--color-base-10);
   --background-secondary: var(--color-base-20);
-  --background-secondary-alt: var(--color-base-05);
-  --background-modifier-hover: rgba(var(--mono-rgb-100), 0.067);
-  --background-modifier-active-hover: hsla(var(--color-accent-hsl), 0.15);
+  --modal-background: var(--background-primary);
+  --background-modifier-hover: color-mix(in oklch, var(--mono-100) 6.7%, transparent);
+  --background-modifier-active-hover: color-mix(
+    in oklch,
+    var(--interactive-accent) 10%,
+    transparent
+  );
   --background-modifier-border: var(--color-base-30);
   --background-modifier-border-hover: var(--color-base-35);
   --background-modifier-border-focus: var(--color-base-40);
@@ -20,7 +25,7 @@ body {
   --background-modifier-error: var(--color-red);
   --background-modifier-success-rgb: var(--color-green-rgb);
   --background-modifier-success: var(--color-green);
-  --background-modifier-message: rgba(0, 0, 0, 0.9);
+  --background-modifier-message: color-mix(in oklch, black 90%, transparent);
   --interactive-accent-hsl: var(--color-accent-hsl);
   --text-normal: var(--color-base-100);
   --text-muted: var(--color-base-70);
@@ -33,7 +38,9 @@ body {
   --text-accent: var(--color-accent);
   --text-accent-hover: var(--color-accent-2);
   --text-highlight-bg-rgb: 255, 208, 0;
-  --text-highlight-bg: rgba(var(--text-highlight-bg-rgb), 0.4);
+  /* The old name, which most themes still set. */
+  --text-highlight-bg: color-mix(in oklch, var(--color-yellow) 30%, transparent);
+  --icon-color-active: var(--text-accent);
   --caret-color: var(--text-normal);
   --link-color: var(--text-accent);
   --code-background: var(--background-primary-alt);
@@ -48,7 +55,13 @@ body {
   --code-string: var(--color-green);
   --code-tag: var(--color-red);
   --code-value: var(--color-purple);
-  --scrollbar-thumb-bg: rgba(var(--mono-rgb-100), 0.1);
+  --scrollbar-thumb-bg: color-mix(in oklch, var(--mono-100) 10%, transparent);
+  --interactive-normal: var(--color-base-00);
+  --interactive-hover: var(--color-base-10);
+  --interactive-accent: var(--color-accent-1);
+  --interactive-accent-hover: var(--color-accent-2);
+  --text-selection: color-mix(in oklch, var(--interactive-accent) 20%, transparent);
+  --highlight-background: var(--text-highlight-bg);
 }
 .theme-light {
   --mono-rgb-0: 255, 255, 255;
@@ -93,11 +106,8 @@ body {
     calc(var(--accent-s) * 1.02),
     calc(var(--accent-l) * 1.15)
   );
-  --interactive-normal: var(--color-base-00);
-  --interactive-hover: var(--color-base-10);
-  --interactive-accent: var(--color-accent-1);
-  --interactive-accent-hover: var(--color-accent-2);
-  --text-selection: hsla(var(--color-accent-hsl), 0.2);
+  --background-secondary-alt: var(--color-base-05);
+  --background-modifier-cover: rgba(220, 220, 220, 0.4);
 }
 .theme-dark {
   --mono-rgb-0: 0, 0, 0;
@@ -146,5 +156,8 @@ body {
   --interactive-hover: var(--color-base-35);
   --interactive-accent: var(--color-accent);
   --interactive-accent-hover: var(--color-accent-1);
-  --text-selection: hsla(var(--color-accent-hsl), 0.33);
+  --text-accent: var(--color-accent-1);
+  --text-selection: color-mix(in oklch, var(--interactive-accent) 33%, transparent);
+  --background-secondary-alt: var(--color-base-30);
+  --background-modifier-cover: rgba(10, 10, 10, 0.4);
 }

@@ -167,7 +167,7 @@ impl<T: 'static> Render for Palette<T> {
                 .child(move |window, cx| {
                     let muted = cx.color(Token::TextMuted);
                     let mark = HighlightStyle {
-                        background_color: Some(cx.color(Token::TextHighlightBg)),
+                        background_color: Some(cx.color(Token::HighlightBackground)),
                         ..HighlightStyle::default()
                     };
                     let label = StyledText::new(label.clone())

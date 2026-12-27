@@ -43,6 +43,7 @@ const COLORS: &[(&str, Token)] = &[
     ("sidebar.accent.foreground", Token::NavItemColorActive),
     ("list.active.background", Token::NavItemBackgroundActive),
     ("list.hover.background", Token::BackgroundModifierHover),
+    ("overlay", Token::BackgroundModifierCover),
     ("title_bar.background", Token::BackgroundPrimary),
     ("title_bar.border", Token::BackgroundModifierBorder),
     ("drag.border", Token::InteractiveAccent),
