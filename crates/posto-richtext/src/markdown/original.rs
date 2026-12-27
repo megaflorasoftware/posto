@@ -8,7 +8,7 @@ use super::marked::{Lexer, LinkDef, Token};
 use super::merge::merge;
 use super::parse::Parser;
 use super::serialize::{is_empty_paragraph, other_marker, render, Rendering};
-use super::stand_ins::{joins_closing_tag, space_between, with_space_between, StandIns};
+use super::stand_ins::{joined_tags, StandIns};
 use super::{clear_component_raw, document, extensions, BodySyntax, Style};
 use crate::model::{Attrs, Node, NodeKind};
 use std::cell::{OnceCell, RefCell};
@@ -727,7 +727,7 @@ impl Original {
         let accept = |text: String| {
             let text = text.trim_matches('\n').to_string();
             let whole = hidden.iter().all(|gap| text.contains(gap.as_str()));
-            let fits = whole && !is_blank(&text) && !joins_closing_tag(&text, was);
+            let fits = whole && !is_blank(&text) && joined_tags(&text) <= joined_tags(was);
             let ends = || self.reads_as(&format!("{text}\n\nbelow"), &all);
             (fits && ends()).then_some(text)
         };
@@ -737,9 +737,9 @@ impl Original {
             let render = |nodes: &[Arc<Node>]| self.render(&stand_ins.put_in(nodes), None);
             let (mut base, mut theirs) = (render(&base), render(nodes));
             // With as much space between them as the file has.
-            if let Some(space) = space_between(&ours) {
-                base = with_space_between(&base, space);
-                theirs = with_space_between(&theirs, space);
+            if let Some(space) = stand_ins.space_between(&ours) {
+                base = stand_ins.with_space_between(&base, space);
+                theirs = stand_ins.with_space_between(&theirs, space);
             }
             accept(stand_ins.take_out(&merge(&base, &ours, &theirs)?, &theirs)?)
         });

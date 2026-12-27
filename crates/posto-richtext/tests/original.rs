@@ -305,6 +305,68 @@ fn undo_brings_back_an_import() {
     );
 }
 
+/// Moved out of what holds it, a component still is as it was, only without
+/// the indentation it had there.
+#[test]
+fn a_component_moved_out_keeps_its_source() {
+    let tight = |n: usize| format!("<Item\n  name=\"n{n}\">Text {n}.</Item>");
+    let open = |n: usize| format!("<Item\n  name=\"n{n}\"\n  role=\"r\"\n>\n  Text {n}.\n</Item>");
+    for item in [&open as &dyn Fn(usize) -> String, &tight] {
+        let list = |items: &[String]| format!("<List>\n{}\n</List>", items.join("\n\n"));
+        let body = format!("{}\n", list(&[item(1), item(2), item(3)]));
+        let open = || Editor::open(&body, &BodySyntax::MDX);
+        let (editor, whole) = (open(), open().state.doc.content[0].node_size());
+        let items = editor.state.doc.content[0].content[0].content.clone();
+        let second = 2 + items[0].node_size();
+        let third = second + items[1].node_size();
+        let mut below = open();
+        let moved = body_node_move_transaction(&below.state, third, whole, true).unwrap();
+        below.state = below.state.apply(moved);
+        let expected = format!("{}\n\n{}\n", list(&[item(1), item(2)]), item(3));
+        assert_eq!(below.save(), expected);
+        let mut above = open();
+        let moved = body_node_move_transaction(&above.state, second, 0, true).unwrap();
+        above.state = above.state.apply(moved);
+        let expected = format!("{}\n\n{}\n", item(2), list(&[item(1), item(3)]));
+        assert_eq!(above.save(), expected);
+    }
+}
+
+/// Editing text that shares a line with a tag is an edit like any other.
+#[test]
+fn text_beside_a_closing_tag_can_be_edited() {
+    let body = "<List>\n  <Item\n    name=\"n1\"\n    role=\"r\"\n  >Text 1.</Item>\n\n  * a\n  * b\n</List>\n";
+    let mut editor = Editor::open(body, &BodySyntax::MDX);
+    editor.replace("Text 1", "New");
+    assert_eq!(editor.save(), body.replace("Text 1", "New"));
+}
+
+#[test]
+fn text_stays_off_the_line_of_an_opening_tag() {
+    let body = "<List>\n<Item />\n<Item>\nOne.\n</Item>\n</List>\n";
+    let mut editor = Editor::open(body, &BodySyntax::MDX);
+    editor.replace("One", "New");
+    editor.save();
+    let mut tr = editor.state.tr();
+    let size = editor.state.doc.content[0].content[0].content[0].node_size();
+    tr.delete(2, 2 + size).unwrap();
+    editor.state = editor.state.apply(tr);
+    assert_eq!(editor.save(), "<List>\n<Item>\nNew.\n</Item>\n</List>\n");
+}
+
+#[test]
+fn an_import_shown_as_code_isnt_one() {
+    let body = "import B from './B.astro';\n\n<B />\n\n```js\nimport B from './B.astro';\n```\n";
+    let mut editor = Editor::open(body, &BodySyntax::MDX);
+    let before = editor.state.clone();
+    let mut tr = before.tr();
+    tr.delete(0, before.doc.content[0].node_size()).unwrap();
+    editor.state = before.apply(tr);
+    editor.save();
+    editor.state = before;
+    assert_eq!(editor.save(), body);
+}
+
 #[test]
 fn definitions_stay_when_what_is_around_them_goes() {
     let markdown = "[a][r]\n> b\nlazy\n{% if a %}\nc\n{% endif %}\n[r]: /u 'v'";

@@ -4,7 +4,7 @@
 //! whose components the body no longer uses (`BodyEditor.tsx`).
 
 use crate::markdown::js::js_re;
-use crate::markdown::{BodySyntax, Loss, Original};
+use crate::markdown::{parse, BodySyntax, Loss, Original};
 use crate::model::{Node, NodeKind};
 use posto_core::js::ast::{Arena, Module};
 use posto_core::mdx::{import_bindings, import_info, scan_braces, split_leading_imports};
@@ -169,12 +169,18 @@ impl ManagedImports {
     }
 }
 
-/// The names that the body imports itself, below other text.
+/// The names that the body imports itself, below other text. An import in code
+/// isn't one.
 fn own_imports(body: &str) -> BTreeSet<String> {
-    let statement = js_re!(r"(?m)^import\b[^;]*?['\x22][^'\x22\n]+['\x22]");
-    let statements = statement.find_iter(body);
-    let bindings = statements.flat_map(|found| import_bindings(found.as_str()));
-    bindings.map(|import| import.local).collect()
+    let mut names = BTreeSet::new();
+    parse(body, &BodySyntax::MDX).descendants(|node, _, _, _| {
+        let statement = node.attrs.get("statement").and_then(Value::as_str);
+        let statement = statement.filter(|_| node.kind == NodeKind::MdxImport);
+        let bindings = statement.into_iter().flat_map(import_bindings);
+        names.extend(bindings.map(|import| import.local));
+        true
+    });
+    names
 }
 
 /// Where the text before each blank line ends, and the end of the text.
