@@ -1,7 +1,7 @@
 //! The menu that "/" opens in the text, to turn a block into another kind or
 //! to add a component.
 
-use super::{RichText, RichTextEvent};
+use super::{AddComponent, RichText, RichTextEvent};
 use crate::rich_text::keys::Press;
 use gpui_kit::assets::IconName;
 use gpui_kit::component::{h_flex, v_flex, ActiveTheme as _, Icon, Sizable as _};
@@ -15,6 +15,7 @@ const ROW: Pixels = px(28.);
 /// Ends within a row, which shows that there are more.
 const HIGHEST: Pixels = px(300.);
 const GAP: Pixels = px(4.);
+const WIDTH: Pixels = px(240.);
 
 #[derive(Clone, Debug)]
 pub struct SlashItem {
@@ -194,7 +195,10 @@ impl RichText {
                     let (from, to) = (typed.start, typed.end);
                     self.run(&Command::DeleteRange { from, to }, cx);
                 }
-                self.ask_to_add(place, Some(component), cx);
+                cx.emit(RichTextEvent::AddComponent(AddComponent {
+                    range: place,
+                    component,
+                }));
             }
         }
         cx.notify();
@@ -232,7 +236,7 @@ impl RichText {
         let at = self.boxes.caret(slash.start);
         if at.is_some() && at != slash.at {
             slash.at = at;
-            cx.notify();
+            notify_later(cx);
         }
     }
 
@@ -259,6 +263,7 @@ impl RichText {
                 .rounded(theme.radius)
                 .role(Role::MenuItem)
                 .aria_label(item.label.clone())
+                .aria_selected(index == slash.chosen)
                 .when(index == slash.chosen, |row| row.bg(accent))
                 .hover(|row| row.bg(accent))
                 .on_click(cx.listener(move |this, _, _, cx| {
@@ -271,7 +276,7 @@ impl RichText {
             .id("slash-menu")
             .role(Role::Menu)
             .aria_label("Insert")
-            .w(px(240.))
+            .w(WIDTH)
             .max_h(HIGHEST)
             .overflow_y_scroll()
             .track_scroll(&slash.scroll)
@@ -288,15 +293,25 @@ impl RichText {
             // The caret stays where it is.
             .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
             .children(rows);
+        // Beside the editor may be the preview, which covers it on some systems.
+        let editor = self.scroll.bounds().intersect(&self.bounds);
+        let left = at.left().min(editor.right() - WIDTH).max(editor.left());
         let place = match above {
             true => anchored()
                 .anchor(Anchor::BottomLeft)
-                .position(point(at.left(), at.top() - GAP)),
-            false => anchored().position(point(at.left(), at.bottom() + GAP)),
+                .position(point(left, at.top() - GAP)),
+            false => anchored().position(point(left, at.bottom() + GAP)),
         };
         let place = place.snap_to_window_with_margin(px(8.));
         Some(deferred(place.child(menu)).with_priority(1))
     }
+}
+
+/// Draws again once this frame is done. Asking for that while the window is
+/// drawn does nothing.
+pub(super) fn notify_later(cx: &mut Context<RichText>) {
+    let editor = cx.entity();
+    cx.defer(move |cx| editor.update(cx, |_, cx| cx.notify()));
 }
 
 #[cfg(test)]

@@ -87,7 +87,7 @@ impl Part {
             .icon(IconName::Ellipsis)
             .accessibility_label(format!("Actions for {}", self.title()))
             .tab_stop(false)
-            .dropdown_menu(move |menu, _, _| {
+            .dropdown_menu_with_anchor(Anchor::TopRight, move |menu, _, _| {
                 let act = |label: &'static str, icon: IconName, act: Act| {
                     let target = target.clone();
                     PopupMenuItem::new(label)

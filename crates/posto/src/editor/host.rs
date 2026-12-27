@@ -84,13 +84,14 @@ impl BodyHost {
         *self.listed.borrow_mut() = components;
     }
 
-    pub fn set_usage(&self, usage: Usage) {
-        *self.usage.borrow_mut() = Rc::new(usage);
+    /// Changes what's known of which components go in which.
+    pub fn update_usage(&self, update: impl FnOnce(&mut Usage)) {
+        update(Rc::make_mut(&mut self.usage.borrow_mut()));
     }
 
     /// Counts what's in the document's components again.
     pub fn count_usage(&self, doc: &Node) {
-        Rc::make_mut(&mut self.usage.borrow_mut()).read_own(doc);
+        self.update_usage(|usage| usage.read_own(doc));
     }
 
     pub fn usage(&self) -> Rc<Usage> {
@@ -153,21 +154,23 @@ impl NodeHost for BodyHost {
         facts.has_props = shown;
         // By what a prop takes, not by its name. The one shown isn't said too.
         let pictured = rows.iter().find_map(|row| {
-            let path = match &row.control {
-                Control::Image(image) => image.preview_path.clone()?,
+            let (path, picks) = match &row.control {
+                Control::Image(image) => (image.preview_path.clone()?, image.media.is_some()),
                 Control::ImageLibraryReference { value, library } => {
                     let entry = value.as_ref()?.as_str()?;
                     let index = site.read(cx).media.clone();
                     let library = MediaIndex::library(&index, library, cx);
                     let mut assets = library.assets.iter();
                     let asset = assets.find(|asset| asset.entry_id == entry)?;
-                    asset.image_path.clone().or(asset.image_url.clone())?
+                    let path = asset.image_path.clone().or(asset.image_url.clone())?;
+                    (path, true)
                 }
                 _ => return None,
             };
-            Some((row.name.clone(), path))
+            Some((row.name.clone(), path, picks))
         });
-        if let Some((prop, path)) = pictured {
+        if let Some((prop, path, picks)) = pictured {
+            facts.picks_picture = picks;
             facts.values.retain(|(name, _)| **name != *prop);
             facts.picture = Some((prop, path));
         }

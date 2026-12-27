@@ -21,6 +21,8 @@ pub struct Facts {
     pub values: Vec<(SharedString, SharedString)>,
     /// A prop that takes an image, and the image's file.
     pub picture: Option<(String, String)>,
+    /// Whether another image can be picked for that.
+    pub picks_picture: bool,
     pub has_props: bool,
 }
 

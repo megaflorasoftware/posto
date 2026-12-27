@@ -1,6 +1,7 @@
 //! The rich text editor: keyboard, mouse and input methods over an
 //! [`EditorState`].
 
+use super::components::Spot;
 use super::document::{render_document, Frame};
 use super::drop::{locate, locate_block, DropLocation, NodeBoxes};
 use super::find::Find;
@@ -60,6 +61,12 @@ pub enum RichTextEvent {
     /// The edit button on an image.
     EditImage(NodeId),
     AddComponent(AddComponent),
+    /// Ask which component to add there, for [`RichText::add_beside`].
+    PickComponent {
+        id: NodeId,
+        spot: Spot,
+        inside: Option<String>,
+    },
     InsertMedia,
     InsertHtml,
 }
@@ -68,10 +75,7 @@ pub enum RichTextEvent {
 #[derive(Clone, Debug)]
 pub struct AddComponent {
     pub range: Range<usize>,
-    /// The component it goes into.
-    pub inside: Option<String>,
-    /// `None` asks which.
-    pub component: Option<ComponentRef>,
+    pub component: ComponentRef,
 }
 
 /// What each step of a drag selects, from the number of clicks it began with.
@@ -208,6 +212,7 @@ impl RichText {
     pub fn reset(&mut self, doc: Arc<Node>, cx: &mut Context<Self>) {
         self.state = self.state.reset_doc(doc);
         self.document_changed(cx);
+        self.slash = None;
         self.composing = None;
         self.typing = false;
         self.column = None;
@@ -239,6 +244,8 @@ impl RichText {
         transaction.meta.mdx_schemas = Some(Arc::new(schemas));
         self.state = self.state.apply(transaction);
         self.document_changed(cx);
+        // Components have other slots now, so its "/" may be elsewhere.
+        self.slash = None;
         self.settle_added();
         cx.notify();
     }
@@ -337,6 +344,9 @@ impl RichText {
         self.reveal_caret |= changed;
         self.restart_blink(cx);
         self.follow_slash(cx);
+        if changed || moved {
+            self.forget_added();
+        }
         if changed {
             cx.emit(RichTextEvent::Changed);
         }
@@ -511,8 +521,7 @@ impl RichText {
     /// was typed (`# `, `**bold**`) into formatting.
     fn type_text(&mut self, range: Option<Range<usize>>, text: &str, cx: &mut Context<Self>) {
         let selection = self.state.selection;
-        // A stray key must not replace a whole component.
-        if selection.is_node() && self.is_component(selection.from()) {
+        if self.component_is_selected() {
             return;
         }
         let Range {
@@ -1004,6 +1013,9 @@ impl EntityInputHandler for RichText {
         _: &mut Window,
         cx: &mut Context<Self>,
     ) {
+        if self.component_is_selected() {
+            return;
+        }
         let range = match (range, self.input_context()) {
             (Some(range), Some(context)) => Some(context.positions(range)),
             _ => self.composing.clone(),

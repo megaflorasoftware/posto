@@ -216,6 +216,95 @@ fn a_moved_component_keeps_its_indentation() {
     }
 }
 
+/// An edit in one component leaves the source of the others alone, wherever
+/// they're moved to after it.
+#[test]
+fn an_edit_and_a_move_leave_other_components_alone() {
+    let item = |n: usize| {
+        format!("  <Item\n    name=\"n{n}\"\n    role=\"r\"\n  >\n    Text {n}.\n\n    ```python\n    if a:\n        b\n    ```\n  </Item>")
+    };
+    // A tab anywhere made this looser once.
+    for other in [
+        "",
+        "\n\n  <Code>\n    ```js\n    \tif (a) b();\n    ```\n  </Code>",
+    ] {
+        let source = format!(
+            "<List>\n{}\n\n{}\n\n{}{other}\n</List>\n",
+            item(1),
+            item(2),
+            item(3)
+        );
+        let mut editor = Editor::open(&source, &BodySyntax::MDX);
+        editor.replace("Text 1", "Edited 1");
+        editor.save();
+        let items = editor.state.doc.content[0].content[0].content.clone();
+        let second = 2 + items[0].node_size();
+        let moved = body_node_move_transaction(&editor.state, second, 2, true).unwrap();
+        editor.state = editor.state.apply(moved);
+        let saved = editor.save();
+        assert!(
+            saved.starts_with(&format!("<List>\n{}\n", item(2))),
+            "{saved}"
+        );
+        assert!(saved.contains(&item(3)), "{saved}");
+        assert!(
+            saved.contains(other) && saved.contains("Edited 1."),
+            "{saved}"
+        );
+    }
+}
+
+/// MDX can't read a closing tag right behind text when the opening one is on
+/// a line of its own.
+#[test]
+fn a_closing_tag_stays_on_its_line() {
+    let body = "<List>\n  Some text.\n  <Item />\n</List>\n";
+    let mut editor = Editor::open(body, &BodySyntax::MDX);
+    let slot = editor.state.doc.content[0].content[0].clone();
+    let item = 2 + slot.content[0].node_size();
+    let mut tr = editor.state.tr();
+    tr.delete(item, item + slot.content[1].node_size()).unwrap();
+    editor.state = editor.state.apply(tr);
+    let saved = editor.save();
+    assert!(
+        saved.ends_with("\n</List>\n") && saved.contains("Some text."),
+        "{saved}"
+    );
+}
+
+#[test]
+fn a_list_in_a_component_with_text_before_it_opens() {
+    let body = "<Card>\nOne.\n\nTwo.\n\n- a\n- b\n</Card>\n";
+    let mut editor = Editor::open(body, &BodySyntax::MDX);
+    assert!(editor.body.loss().is_none());
+    editor.replace("Two", "Three");
+    assert_eq!(editor.save(), body.replace("Two", "Three"));
+}
+
+#[test]
+fn undo_brings_back_an_import() {
+    let body = "import A from './A.astro';\nimport B from './B.astro';\n\n<A />\n\n<B />\n";
+    let mut editor = Editor::open(body, &BodySyntax::MDX);
+    let before = editor.state.clone();
+    let size = editor.state.doc.content[0].node_size();
+    let mut tr = editor.state.tr();
+    tr.delete(0, size).unwrap();
+    editor.state = editor.state.apply(tr);
+    assert!(!editor.save().contains("import A"));
+    editor.state = before.clone();
+    assert_eq!(editor.save(), body);
+    // One that the text has itself by then isn't written twice.
+    let mut tr = before.tr();
+    tr.delete(0, size).unwrap();
+    editor.state = before.apply(tr);
+    editor.save();
+    let own = "import A from './other.astro';\n\n<A />\n";
+    assert_eq!(
+        editor.body.imports.compose(own).matches("import A").count(),
+        1
+    );
+}
+
 #[test]
 fn definitions_stay_when_what_is_around_them_goes() {
     let markdown = "[a][r]\n> b\nlazy\n{% if a %}\nc\n{% endif %}\n[r]: /u 'v'";

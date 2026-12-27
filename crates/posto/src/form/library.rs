@@ -216,10 +216,8 @@ impl LibraryField {
         let muted = cx.theme().muted_foreground;
         let line = |text: SharedString| div().truncate().text_xs().text_color(muted).child(text);
         let status = match (missing, alt) {
-            (true, _) => "This image is gone from the library.".into(),
-            (_, Some(alt)) if !alt.is_empty() => alt.into(),
-            _ if empty => "No image".into(),
-            _ => "No alt text".into(),
+            (true, _) => Some("The selected image entry is missing.".to_string()),
+            (false, alt) => alt.filter(|alt| !alt.is_empty()),
         };
         div().w_full().flex().gap_3().child(thumbnail).child(
             v_flex()
@@ -230,7 +228,7 @@ impl LibraryField {
                     let name = SharedString::from(self.value.clone());
                     words.child(div().truncate().text_sm().child(name))
                 })
-                .child(line(status))
+                .children(status.map(|status| line(status.into())))
                 .child(
                     h_flex().child(
                         Button::new("replace-image")

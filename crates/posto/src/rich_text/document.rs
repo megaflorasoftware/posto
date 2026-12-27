@@ -73,7 +73,7 @@ pub fn render_document(frame: &Frame, window: &mut Window, cx: &mut App) -> Div 
 
 impl Frame<'_> {
     /// Whether a caret can stand between two blocks, as neither takes text.
-    fn takes_gap(&self, position: usize) -> bool {
+    pub(super) fn takes_gap(&self, position: usize) -> bool {
         self.doc
             .resolve(position)
             .is_ok_and(|position| gap_valid(&position))

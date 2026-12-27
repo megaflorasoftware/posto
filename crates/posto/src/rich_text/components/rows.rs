@@ -10,6 +10,8 @@ use posto_richtext::model::{Node, NodeKind};
 use serde_json::Value;
 
 const LINE: Pixels = px(24.);
+/// How far from a row's edge a press puts the caret beside it.
+const EDGE: Pixels = px(5.);
 const PICTURE: Size<Pixels> = Size {
     width: px(72.),
     height: px(48.),
@@ -30,7 +32,7 @@ impl Frame<'_> {
             return self.container(&part, style, window, cx);
         }
         let row = self.row(&part, true, style, window, cx);
-        list(vec![row], cx).into_any_element()
+        list([row], cx).into_any_element()
     }
 
     /// One that's there for others: its name, and a list of what it holds.
@@ -67,7 +69,7 @@ impl Frame<'_> {
             .when(part.dragged, |shell| shell.opacity(0.4))
             .child(self.nodes.record(part.position, false))
             .child(header)
-            .children(form.map(|form| list(vec![form.into_any_element()], cx).ml(px(20.))))
+            .children(form.map(|form| list([form.into_any_element()], cx).ml(px(20.))))
             .child(
                 div()
                     .ml(px(7.))
@@ -132,16 +134,23 @@ impl Frame<'_> {
         let mut position = start;
         let mut blocks = Vec::new();
         let mut rows = Vec::new();
-        for child in &slot.content {
+        for (index, child) in slot.content.iter().enumerate() {
             if is_component(child) {
                 let part = self.part(child, position, window, cx);
-                rows.push(match part.is_container() {
+                let row = match part.is_container() {
                     true => {
                         let inner = self.container(&part, style, window, cx);
                         div().p_2().child(inner).into_any_element()
                     }
                     false => self.row(&part, !alike, style, window, cx),
-                });
+                };
+                let end = position + child.node_size();
+                let last = index + 1 == slot.content.len();
+                let strip = |at| self.gap_strip(at, EDGE, cx);
+                let above = self.takes_gap(position).then(|| strip(position).top_0());
+                let below = (last && self.takes_gap(end)).then(|| strip(end).bottom_0());
+                let row = div().relative().w_full().child(row);
+                rows.push(row.children(above).children(below).into_any_element());
             } else {
                 if !rows.is_empty() {
                     blocks.push(list(std::mem::take(&mut rows), cx).into_any_element());
@@ -182,7 +191,13 @@ impl Frame<'_> {
         let theme = cx.theme();
         let tint = theme.primary.opacity(0.08);
         let values = self.values(part, cx);
+        // What takes drops beside the component. Its text takes them itself.
+        let header = |element: Div| {
+            let record = self.nodes.record(part.position, true);
+            element.relative().child(record)
+        };
         let line = h_flex().w_full().items_start().gap_2();
+        let line = if headed { header(line) } else { line };
         let line = match beside {
             None => line.child(
                 self.toggle(
@@ -212,14 +227,19 @@ impl Frame<'_> {
             .child(self.nodes.record(part.position, false))
             .child(
                 h_flex()
-                    .relative()
                     .w_full()
                     .items_start()
                     .gap_2()
                     .px_2()
                     .py_1p5()
-                    .child(self.nodes.record(part.position, true))
-                    .child(h_flex().h(LINE).child(part.grip(cx)))
+                    .child({
+                        let grip = h_flex().h(LINE).child(part.grip(cx));
+                        if headed {
+                            grip
+                        } else {
+                            header(grip)
+                        }
+                    })
                     .children(picture)
                     .child(
                         v_flex()
@@ -257,6 +277,12 @@ impl Frame<'_> {
         let (prop, path) = part.facts.picture.clone()?;
         let (host, id) = (self.host.clone(), part.target.id);
         let picture = crate::ui::Thumbnail::new(Some(path), 320).contain();
+        if !part.facts.picks_picture {
+            let theme = cx.theme();
+            let frame = div().id(part.key("picture")).flex_none().overflow_hidden();
+            let frame = frame.rounded(theme.radius).bg(theme.muted).child(picture);
+            return Some(frame.w(PICTURE.width).h(PICTURE.height));
+        }
         let picture = crate::form::image_button(part.key("picture"), picture, false, cx);
         Some(
             picture
@@ -321,7 +347,7 @@ fn chevron(open: bool) -> IconName {
     }
 }
 
-fn list(rows: Vec<AnyElement>, cx: &App) -> Div {
+fn list(rows: impl IntoIterator<Item = AnyElement>, cx: &App) -> Div {
     let theme = cx.theme();
     let border = theme.border;
     v_flex()

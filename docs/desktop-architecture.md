@@ -112,9 +112,9 @@ of. A file that has one opens as text, with a notice.
 `tests/corpus/` has bodies as Hugo, Jekyll, Eleventy and Astro sites write them.
 Editing any text in one may change nothing else.
 
-Components in another that weren't edited are merged as the file has them, with
-their indentation and the space between them, so moving one only changes where
-it is.
+While a block with components in it is merged, a character stands in for each of
+those that weren't edited (`markdown/stand_ins.rs`). The merge can't change them
+then, so moving one only changes where it is.
 
 ## Components in the body
 

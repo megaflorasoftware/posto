@@ -5,7 +5,7 @@ use super::find::{FindBar, FIND_HEIGHT};
 use super::host::BodyHost;
 use super::props::DocumentContext;
 use super::toolbar::TOOLBAR_HEIGHT;
-use super::usage::read_usage;
+use super::usage::{names, read_others};
 use crate::form::{ImageRequest, MediaReference};
 use crate::media::{path_strings, MediaDrag};
 use crate::rich_text::{DropLocation, NodeRef, RichText, RichTextEvent};
@@ -64,6 +64,9 @@ pub struct BodyEditor {
     /// What the component schemas were last read for.
     components_read: Option<(Vec<String>, usize)>,
     components: Task<()>,
+    /// The same for which components go in which.
+    usage_read: Option<usize>,
+    usage: Task<()>,
     pub(super) rich: Entity<RichText>,
     pub(super) link_input: Entity<InputState>,
     pub(super) editing_link: bool,
@@ -100,6 +103,9 @@ impl BodyEditor {
                 cx.emit(BodyEvent::EditImage(NodeRef { editor, id: *id }));
             }
             RichTextEvent::AddComponent(add) => this.add_component(add, window, cx),
+            RichTextEvent::PickComponent { id, spot, inside } => {
+                this.pick(Some((*id, *spot)), inside.as_deref(), window, cx)
+            }
             RichTextEvent::InsertMedia => cx.emit(BodyEvent::PickMedia),
             RichTextEvent::InsertHtml => this.insert_html(window, cx),
         })
@@ -130,6 +136,8 @@ impl BodyEditor {
             emitted: None,
             components_read: None,
             components: Task::ready(()),
+            usage_read: None,
+            usage: Task::ready(()),
             rich,
             link_input,
             editing_link: false,
@@ -180,6 +188,8 @@ impl BodyEditor {
     /// Reads what the imported components take, if that may have changed.
     fn read_components(&mut self, cx: &mut Context<Self>) {
         let Some(source) = self.component_source(cx) else {
+            // Nor does "/" offer any then.
+            self.host.set_listed(Vec::new());
             return;
         };
         let data = self.site.read(cx).data.clone();
@@ -206,19 +216,44 @@ impl BodyEditor {
             return;
         }
         let (path, imports) = (self.path.clone(), wanted.0.clone());
-        let root = self.site.read(cx).root();
+        self.read_usage(source, wanted.1, cx);
         let components = cx.background_executor().spawn(async move {
             let config = &data.schemas.config;
             let components = load_components(source, &path, &imports, config);
-            (components, read_usage(source, &root, &path, &imports))
+            (components, names(source, &path, &imports))
         });
         self.components_read = Some(wanted);
         self.components = cx.spawn(async move |this, cx| {
-            let (components, usage) = components.await;
+            let (components, names) = components.await;
             this.update(cx, |this, cx| {
-                this.host.set_usage(usage);
+                this.host.update_usage(|usage| usage.set_names(names));
                 this.host.count_usage(&this.rich.read(cx).state().doc);
                 this.show_components(components, cx)
+            })
+            .ok();
+        });
+    }
+
+    /// Reads which components the site's other pages have in which. That's all
+    /// of them, so nothing waits for it.
+    fn read_usage(
+        &mut self,
+        source: &'static dyn ComponentSchemaSource,
+        revision: usize,
+        cx: &mut Context<Self>,
+    ) {
+        if self.usage_read.replace(revision) == Some(revision) {
+            return;
+        }
+        let (root, path) = (self.site.read(cx).root(), self.path.clone());
+        let others = cx
+            .background_executor()
+            .spawn(async move { read_others(source, &root, &path) });
+        self.usage = cx.spawn(async move |this, cx| {
+            let others = others.await;
+            this.update(cx, |this, cx| {
+                this.host.update_usage(|usage| usage.set_others(others));
+                this.rich.update(cx, |_, cx| cx.notify());
             })
             .ok();
         });

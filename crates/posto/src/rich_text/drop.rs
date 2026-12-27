@@ -174,12 +174,23 @@ pub fn locate_block(
                 continue;
             }
             let mut start = here + 1;
+            let mut slots = Vec::new();
             for slot in &child.content {
                 if slot.can_replace_with(0, 0, dragged.kind, None) {
-                    holder = (slot, start + 1, Some(bounds));
-                    continue 'inner;
+                    let area = area(start..start + slot.node_size());
+                    let away = area.map_or(f32::MAX, |area| {
+                        let y = pointer.y;
+                        (area.top() - y).max(y - area.bottom()).max(px(0.)).as_f32()
+                    });
+                    slots.push((away, slot, start + 1));
                 }
                 start += slot.node_size();
+            }
+            // The one the pointer is on, or else the nearest.
+            let nearest = slots.into_iter().min_by(|a, b| a.0.total_cmp(&b.0));
+            if let Some((_, slot, start)) = nearest {
+                holder = (slot, start, Some(bounds));
+                continue 'inner;
             }
         }
         break;

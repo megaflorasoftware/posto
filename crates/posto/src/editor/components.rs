@@ -1,7 +1,8 @@
 //! Components in the body: reading what they take, and inserting them.
 
 use super::body::BodyEditor;
-use crate::rich_text::AddComponent;
+use crate::rich_text::components::Spot;
+use crate::rich_text::{AddComponent, NodeId};
 use crate::ui::Palette;
 use gpui_kit::assets::IconName;
 use gpui_kit::*;
@@ -157,18 +158,14 @@ impl BodyEditor {
         json!({"type": "mdxComponent", "attrs": attrs, "content": slots})
     }
 
-    /// Adds a component at a place in the page, or asks which one first.
+    /// Adds a component at a place in the page.
     pub(super) fn add_component(
         &mut self,
         add: &AddComponent,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        let Some(component) = &add.component else {
-            self.pick(Some(add.clone()), window, cx);
-            return;
-        };
-        let Some((name, form)) = self.import_component(component, cx) else {
+        let Some((name, form)) = self.import_component(&add.component, cx) else {
             return;
         };
         let Ok(node) = serde_json::from_value(self.new_component(&name, form)) else {
@@ -180,11 +177,18 @@ impl BodyEditor {
     }
 
     pub(super) fn pick_component(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        self.pick(None, window, cx);
+        self.pick(None, None, window, cx);
     }
 
-    /// Lists the site's components, to insert at the caret or in a place.
-    fn pick(&mut self, add: Option<AddComponent>, window: &mut Window, cx: &mut Context<Self>) {
+    /// Lists the site's components, to insert at the caret or beside or in one
+    /// that's there.
+    pub(super) fn pick(
+        &mut self,
+        place: Option<(NodeId, Spot)>,
+        inside: Option<&str>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
         let Some(source) = self.component_source(cx) else {
             return;
         };
@@ -205,28 +209,23 @@ impl BodyEditor {
         };
         let usage = self.host.usage();
         // What's usual there comes first.
-        let usual = add.as_ref().and_then(|add| add.inside.as_deref());
+        let usual = inside;
         let usual_in = usual.map(str::to_string);
         let usual = usual.map_or(Vec::new(), |inside| usage.of_name(inside));
-        let first = add.is_none().then(html).into_iter().collect();
-        let has_html = add.is_none();
+        let first = place.is_none().then(html).into_iter().collect();
+        let has_html = place.is_none();
         let framework = self.site.read(cx).data.info.kind.framework();
         let this = cx.weak_entity();
         // It opens at once, with a spinner until the components are listed.
         let palette = Palette::build("Search components…", nothing.to_string(), first, {
             move |component: &Option<ComponentRef>, window, cx| {
-                this.update(cx, |this, cx| match component {
-                    Some(component) if add.is_some() => {
-                        let place = add.clone().map(|add| AddComponent {
-                            component: Some(component.clone()),
-                            ..add
-                        });
-                        if let Some(place) = place {
-                            this.add_component(&place, window, cx);
-                        }
-                    }
-                    Some(component) => this.insert_component(component, window, cx),
-                    None => this.insert_html(window, cx),
+                this.update(cx, |this, cx| match (component, place) {
+                    // Where that is by now.
+                    (Some(component), Some((id, spot))) => this.rich.update(cx, |rich, cx| {
+                        rich.add_beside(id, spot, Some(component.clone()), cx)
+                    }),
+                    (Some(component), None) => this.insert_component(component, window, cx),
+                    (None, _) => this.insert_html(window, cx),
                 })
                 .ok();
             }

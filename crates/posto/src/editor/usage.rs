@@ -10,17 +10,18 @@ use posto_richtext::document::LoadedBody;
 use posto_richtext::model::{Node, NodeKind};
 use std::collections::HashMap;
 use std::path::Path;
+use std::sync::Arc;
 
 /// The most pages to read.
 const PAGES: usize = 400;
 
 /// By the holder's file, what it holds and how often.
-type Inside = HashMap<String, Vec<(ComponentRef, usize)>>;
+pub type Inside = HashMap<String, Vec<(ComponentRef, usize)>>;
 
 #[derive(Clone, Default)]
 pub struct Usage {
     /// In the site's other pages.
-    others: Inside,
+    others: Arc<Inside>,
     /// In this document, as it is now.
     own: Inside,
     /// What this document calls the components it imports.
@@ -37,13 +38,21 @@ impl Usage {
     pub fn of(&self, component: &ComponentRef) -> Vec<ComponentRef> {
         let key_of = key(component);
         let mut all: Vec<(ComponentRef, usize)> = Vec::new();
-        for inside in [&self.own, &self.others] {
+        for inside in [&self.own, &*self.others] {
             for (component, count) in inside.get(&key_of).into_iter().flatten() {
                 add(&mut all, component, *count);
             }
         }
         all.sort_by_key(|(_, count)| std::cmp::Reverse(*count));
         all.into_iter().map(|(component, _)| component).collect()
+    }
+
+    pub fn set_names(&mut self, names: HashMap<String, ComponentRef>) {
+        self.names = names;
+    }
+
+    pub fn set_others(&mut self, others: Inside) {
+        self.others = Arc::new(others);
     }
 
     /// Counts this document again, as it was edited.
@@ -82,7 +91,8 @@ fn key(component: &ComponentRef) -> String {
     format!("{}#{export}", component.path)
 }
 
-fn names(
+/// What a page calls the components that these statements import. Blocks.
+pub fn names(
     source: &dyn ComponentSchemaSource,
     path: &str,
     imports: impl IntoIterator<Item = impl AsRef<str>>,
@@ -97,29 +107,26 @@ fn names(
     known.collect()
 }
 
-/// Reads the site's MDX, for the document at `path` with these imports. Blocks.
-pub fn read_usage(
-    source: &dyn ComponentSchemaSource,
-    root: &str,
-    path: &str,
-    imports: &[String],
-) -> Usage {
-    let mut usage = Usage {
-        names: names(source, path, imports),
-        ..Usage::default()
-    };
+/// Reads the site's MDX, but for the page at `path`. Blocks.
+pub fn read_others(source: &dyn ComponentSchemaSource, root: &str, path: &str) -> Inside {
+    let mut inside = Inside::default();
     let mut pages = Vec::new();
     find_pages(Path::new(root), &mut pages);
     for page in pages.into_iter().filter(|page| page != path) {
         let Ok(text) = std::fs::read_to_string(&page) else {
             continue;
         };
+        let text = text.replace("\r\n", "\n");
+        // Only a component with something in it can hold another.
+        if !text.contains("</") {
+            continue;
+        }
         let body = LoadedBody::load(without_frontmatter(&text), &BodySyntax::MDX);
         let imports = body.imports.list().iter().map(|import| &import.statement);
         let names = names(source, &page, imports);
-        count(&body.doc, &names, &mut usage.others);
+        count(&body.doc, &names, &mut inside);
     }
-    usage
+    inside
 }
 
 fn find_pages(folder: &Path, pages: &mut Vec<String>) {
@@ -155,7 +162,7 @@ fn without_frontmatter(text: &str) -> &str {
 
 #[cfg(test)]
 mod tests {
-    use super::{read_usage, BodySyntax, LoadedBody};
+    use super::{names, read_others, BodySyntax, LoadedBody, Usage};
     use posto_backend::paths::PathExt as _;
     use posto_core::project::astro::ASTRO_COMPONENT_BLOCKS;
 
@@ -178,14 +185,15 @@ mod tests {
         let two = write("two.mdx", "Nothing here yet.");
         let imports = ["import Shelf from './Shelf.astro';".to_string()];
         let root = dir.path().to_text();
-        let usage = read_usage(&ASTRO_COMPONENT_BLOCKS, &root, &two, &imports);
+        let mut usage = Usage::default();
+        usage.set_names(names(&ASTRO_COMPONENT_BLOCKS, &two, &imports));
+        usage.set_others(read_others(&ASTRO_COMPONENT_BLOCKS, &root, &two));
         let inside = usage.of_name("Shelf");
-        let names: Vec<_> = inside.iter().map(|component| &*component.name).collect();
-        assert_eq!(names, ["Cup", "Plate"]);
+        let found: Vec<_> = inside.iter().map(|component| &*component.name).collect();
+        assert_eq!(found, ["Cup", "Plate"]);
         assert!(usage.of_name("Cup").is_empty());
 
         // What this document holds counts as it is, and only for as long.
-        let mut usage = usage;
         let doc = |body: &str| LoadedBody::load(body, &BodySyntax::MDX).doc;
         usage.names.insert("Cup".into(), inside[0].clone());
         usage.read_own(&doc("<Cup>\n<Shelf />\n</Cup>"));

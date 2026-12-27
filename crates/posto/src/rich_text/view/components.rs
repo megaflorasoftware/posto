@@ -1,6 +1,7 @@
 //! What the editor does with components: moving, adding and deleting them, and
 //! which of them show their props.
 
+use super::slash::notify_later;
 use super::{AddComponent, RichText, RichTextEvent};
 use crate::rich_text::components::{self, Act, Spot};
 use crate::rich_text::keys::Press;
@@ -29,6 +30,17 @@ impl RichText {
     pub(super) fn is_component(&self, position: usize) -> bool {
         let node = self.state.doc.node_at(position);
         node.is_some_and(|node| node.kind == NodeKind::MdxComponent)
+    }
+
+    /// Whether typing would replace a whole component, which it must not.
+    pub(super) fn component_is_selected(&self) -> bool {
+        self.selected_component().is_some()
+    }
+
+    /// The document changed by the user's hand, so it's not about what was
+    /// added anymore.
+    pub(super) fn forget_added(&mut self) {
+        self.cards.added = None;
     }
 
     fn selected_component(&self) -> Option<NodeId> {
@@ -75,9 +87,10 @@ impl RichText {
                             .node_at(position)
                             .map_or(0, |n| n.node_size());
                         let from = if down { position + size } else { position };
-                        if let Some(at) = self.boxes.next_to(from, down) {
-                            self.select(Selection::cursor(at), cx);
-                        }
+                        let Some(at) = self.boxes.next_to(from, down) else {
+                            return false;
+                        };
+                        self.select(Selection::cursor(at), cx);
                     }
                 }
             }
@@ -135,7 +148,7 @@ impl RichText {
         components::is_container(node, usual)
     }
 
-    /// Adds a component next to or in another, or asks which.
+    /// Adds a component next to or in another, or has the user asked which.
     pub fn add_beside(
         &mut self,
         id: NodeId,
@@ -143,6 +156,15 @@ impl RichText {
         component: Option<ComponentRef>,
         cx: &mut Context<Self>,
     ) {
+        // Which one is asked first. What's there may change until it's chosen.
+        if component.is_none() {
+            let inside = self.node(id).and_then(|(position, node)| match spot {
+                Spot::Inside(_) => Some(node.attrs.get("name")?.as_str()?.to_string()),
+                Spot::Above | Spot::Below => self.holder(position),
+            });
+            cx.emit(RichTextEvent::PickComponent { id, spot, inside });
+            return;
+        }
         let Some((position, node)) = self.node(id) else {
             return;
         };
@@ -164,7 +186,12 @@ impl RichText {
                 }
             }
         };
-        self.ask_to_add(range, component, cx);
+        if let Some(component) = component {
+            cx.emit(RichTextEvent::AddComponent(AddComponent {
+                range,
+                component,
+            }));
+        }
     }
 
     /// The component that holds this position, by name.
@@ -174,20 +201,6 @@ impl RichText {
         let mut slot = slot.filter(|depth| resolved.node(*depth).kind == NodeKind::MdxSlot);
         let holder = resolved.node(slot.next()?.checked_sub(1)?);
         Some(holder.attrs.get("name")?.as_str()?.to_string())
-    }
-
-    pub(super) fn ask_to_add(
-        &mut self,
-        range: Range<usize>,
-        component: Option<ComponentRef>,
-        cx: &mut Context<Self>,
-    ) {
-        let inside = self.holder(range.start);
-        cx.emit(RichTextEvent::AddComponent(AddComponent {
-            range,
-            inside,
-            component,
-        }));
     }
 
     /// Puts a new component there and shows it, ready to be filled in.
@@ -225,24 +238,36 @@ impl RichText {
 
     /// Moves a component with everything the editor knows about it.
     pub(super) fn move_component(&mut self, source: usize, target: usize, cx: &mut Context<Self>) {
-        let Some(size) = self.state.doc.node_at(source).map(|n| n.node_size()) else {
-            return;
-        };
         let Some(mut transaction) = body_node_move_transaction(&self.state, source, target, true)
         else {
             return;
         };
-        let order = self.ids.order_after_move(source..source + size, target);
-        let now = if target > source {
-            target - size
-        } else {
-            target
+        // What's left of where it was may take more or less room than before.
+        let now = transaction.mapping.map(target, -1);
+        // Text that was only there to write in makes way.
+        let blank = transaction.doc().resolve(now).ok().and_then(|at| {
+            let [a, b] = &at.parent().content[..] else {
+                return None;
+            };
+            let slot = at.parent().kind == NodeKind::MdxSlot;
+            let empty = |node: &Node| node.kind == NodeKind::Paragraph && node.content.is_empty();
+            let start = at.start(at.depth());
+            match (slot && empty(a), slot && empty(b)) {
+                (true, false) => Some(start..start + a.node_size()),
+                (false, true) => Some(start + a.node_size()..start + a.node_size() + b.node_size()),
+                _ => None,
+            }
+        });
+        let now = match blank {
+            Some(blank) if transaction.delete(blank.start, blank.end).is_ok() => {
+                now.min(blank.start)
+            }
+            _ => now,
         };
         if let Some(selection) = Selection::node(transaction.doc(), now) {
             transaction.set_selection(selection);
         }
         self.dispatch(transaction, cx);
-        self.ids.assign(&order);
         self.cards.reveal = self.ids.at(now);
     }
 
@@ -274,6 +299,6 @@ impl RichText {
         let offset = self.scroll.offset();
         self.scroll
             .set_offset(point(offset.x, (offset.y + shift).min(px(0.))));
-        cx.notify();
+        notify_later(cx);
     }
 }

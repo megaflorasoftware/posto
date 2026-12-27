@@ -18,7 +18,17 @@ pub fn read_facts(name: &str, schema: Option<&ComponentFields>, form: &FieldForm
     let values = rows
         .iter()
         .filter(|row| Some(&row.name) != label.map(|row| &row.name));
-    let values = values.filter_map(|row| Some((shown(&row.name), value(&row.control)?)));
+    let values = values.filter_map(|row| {
+        // A switch shows its default too, which isn't something it's given.
+        let value = match &row.control {
+            Control::Boolean { checked } if form.is_given(&row.name) => {
+                if *checked { "on" } else { "off" }.into()
+            }
+            Control::Boolean { .. } => return None,
+            control => value(control)?,
+        };
+        Some((shown(&row.name), value))
+    });
     Facts {
         name: name.to_string().into(),
         label: label.and_then(|row| value(&row.control)),

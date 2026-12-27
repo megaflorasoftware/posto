@@ -112,6 +112,8 @@ pub fn init(cx: &mut App) {
         ]);
     } else {
         keys.extend([
+            ("alt-up", "Alt-ArrowUp", Nothing),
+            ("alt-down", "Alt-ArrowDown", Nothing),
             ("ctrl-left", "Mod-ArrowLeft", Move(WordLeft)),
             ("ctrl-right", "Mod-ArrowRight", Move(WordRight)),
             ("ctrl-home", "Mod-Home", Move(DocumentStart)),

@@ -117,7 +117,9 @@ pub struct FieldForm {
     pub(super) controls: HashMap<String, ControlState>,
     /// Last frame's controls, until this frame claims them.
     pub(super) previous: HashMap<String, ControlState>,
-    /// Optional props shown though they're empty, in [`FieldForm::is_list`].
+    /// The props a component is given, for [`FormLayout::Card`].
+    given: HashSet<String>,
+    /// Optional props shown though they're empty, in [`FormLayout::Card`].
     revealed: HashSet<String>,
     _site: Subscription,
 }
@@ -157,6 +159,7 @@ impl FieldForm {
             showing: None,
             controls: HashMap::new(),
             previous: HashMap::new(),
+            given: HashSet::new(),
             revealed: HashSet::new(),
             _site: subscription,
         };
@@ -178,6 +181,15 @@ impl FieldForm {
 
     pub fn form(&self) -> &Form {
         &self.form
+    }
+
+    pub fn set_given(&mut self, given: HashSet<String>) {
+        self.given = given;
+    }
+
+    /// Whether a component has this prop, whatever a control shows without it.
+    pub fn is_given(&self, name: &str) -> bool {
+        self.given.contains(name)
     }
 
     pub fn rows(&self) -> Rc<[FieldRow]> {
@@ -357,13 +369,7 @@ impl FieldForm {
                             .child(text.clone())
                     }),
             )
-            .children(row.error.clone().map(|error| {
-                let error = match row.unsaved {
-                    true => format!("Not saved: {error}"),
-                    false => error,
-                };
-                div().text_xs().text_color(theme.danger).child(error)
-            }))
+            .children(error_text(row, cx))
             .children(
                 row.hint
                     .clone()
@@ -923,7 +929,11 @@ impl FieldForm {
     ) -> Div {
         let (shown, hidden): (Vec<_>, Vec<_>) = rows.iter().partition(|row| {
             let needed = self.is_needed(row) || row.error.is_some();
-            let wanted = needed || !is_blank(&row.control);
+            let given = match row.control {
+                Control::Boolean { .. } => self.is_given(&row.name),
+                _ => !is_blank(&row.control),
+            };
+            let wanted = needed || given;
             wanted || self.revealed.contains(&row.key)
         });
         // One that's emptied while it's edited doesn't go away.
@@ -984,6 +994,17 @@ fn is_blank(control: &Control) -> bool {
     }
 }
 
+/// What's wrong with a field's value, and whether that keeps it out of the file.
+fn error_text(row: &FieldRow, cx: &App) -> Option<Div> {
+    let error = row.error.clone()?;
+    let error = match row.unsaved {
+        true => format!("Not saved: {error}"),
+        false => error,
+    };
+    let danger = cx.theme().danger;
+    Some(div().text_xs().text_color(danger).child(error))
+}
+
 /// A prop's name beside its value, and what's wrong with it below.
 fn property(
     row: &FieldRow,
@@ -996,7 +1017,6 @@ fn property(
     let notes = [
         (&row.inherited, theme.muted_foreground),
         (&row.description, theme.muted_foreground),
-        (&row.error, theme.danger),
         (&row.hint, theme.warning),
     ];
     let notes = notes.into_iter().filter_map(|(note, color)| {
@@ -1030,7 +1050,8 @@ fn property(
                 .min_w_0()
                 .gap_1()
                 .child(control)
-                .children(notes),
+                .children(notes)
+                .children(error_text(row, cx)),
         )
         .children(actions)
         .into_any_element()

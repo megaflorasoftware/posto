@@ -78,6 +78,8 @@ impl PropsForm {
         props: &[MdxProp],
         cx: &mut Context<Self>,
     ) {
+        let given = props.iter().map(|prop| prop.name.clone()).collect();
+        self.form.update(cx, |form, _| form.set_given(given));
         let rows = prop_rows(schema, props, self.tag);
         let values = prop_values(&rows, props, self.tag);
         // An expression that isn't complete yet is in the form alone.

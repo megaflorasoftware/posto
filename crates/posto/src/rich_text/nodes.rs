@@ -497,38 +497,43 @@ impl Frame<'_> {
         if !valid {
             return gap;
         }
+        // Easier to hit than the gap alone.
+        let strip = self.gap_strip(position, px(14.), cx);
+        gap.child(strip.top((height - px(14.)) / 2.))
+    }
+
+    /// Puts the caret between two blocks when it's pressed, and shows it there.
+    /// Goes over the edge of what's drawn before it.
+    pub(super) fn gap_strip(&self, position: usize, height: Pixels, cx: &App) -> Div {
         let editor = self.editor.clone();
         let here = self.selection.is_gap() && self.selection.head == position;
         let caret = cx.theme().caret;
-        gap.child(
-            // Easier to hit than the gap alone.
-            div()
-                .absolute()
-                .left_0()
-                .right_0()
-                .top((height - px(14.)) / 2.)
-                .h(px(14.))
-                .on_mouse_down(MouseButton::Left, move |_, window, cx| {
-                    cx.stop_propagation();
-                    editor
-                        .update(cx, |editor, cx| {
-                            editor.focus_handle(cx).focus(window, cx);
-                            editor.select(Selection::gap(position), cx);
-                        })
-                        .ok();
-                })
-                .when(here && self.caret_visible, |strip| {
-                    strip.child(
-                        div()
-                            .absolute()
-                            .top(px(6.))
-                            .left_0()
-                            .w(px(20.))
-                            .h(px(1.5))
-                            .bg(caret),
-                    )
-                }),
-        )
+        div()
+            .absolute()
+            .left_0()
+            .right_0()
+            .h(height)
+            .cursor_text()
+            .on_mouse_down(MouseButton::Left, move |_, window, cx| {
+                cx.stop_propagation();
+                editor
+                    .update(cx, |editor, cx| {
+                        editor.focus_handle(cx).focus(window, cx);
+                        editor.select(Selection::gap(position), cx);
+                    })
+                    .ok();
+            })
+            .when(here && self.caret_visible, |strip| {
+                strip.child(
+                    div()
+                        .absolute()
+                        .top((height - px(1.5)) / 2.)
+                        .left_0()
+                        .w(px(20.))
+                        .h(px(1.5))
+                        .bg(caret),
+                )
+            })
     }
 }
 
