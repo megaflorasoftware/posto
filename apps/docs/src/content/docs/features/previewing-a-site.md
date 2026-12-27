@@ -14,6 +14,7 @@ The preview pane shows the running site:
 - Changing what decides a page's address, such as a `slug` or `permalink`, moves the preview along with it.
 - Saving refreshes the running site through its development server.
 - A site that is published under a path (Astro's `base`, Eleventy's `pathPrefix`, Hugo's `baseURL`, or Jekyll's `baseurl`) opens at that path.
+- The toolbars that frameworks add to pages in development, such as Astro's dev toolbar, Nuxt DevTools, and the Next.js indicator, are left out. This is only so in Posto: your site's files and settings stay as they are, and the toolbars are there when you run the site yourself. Error messages still show.
 - **Home** returns to the site root, and **Restart Preview** restarts the development server.
 
 The live preview is desktop only; it depends on the local development server, which the mobile app does not run.
