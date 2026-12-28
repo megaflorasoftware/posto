@@ -66,7 +66,7 @@ import {
   pathAfter,
   type FileChanges,
 } from "../../../../packages/editor/src/fileChanges";
-import { OpenEntry } from "../../../../packages/editor/src/openEntry";
+import { OpenEntry, type EditedEntry } from "../../../../packages/editor/src/openEntry";
 import { scanBodyEmbeds, type BodyEmbed } from "./bodyEmbeds";
 import { dateControls, type DateControl } from "./dates";
 import { fieldViews, inheritedNotes, shownValues, type FieldView } from "./fieldViews";
@@ -156,6 +156,9 @@ export interface DocumentView {
   raw: string | null;
 }
 
+/** How much text is kept, in characters, to tell what an edit of an older one changed. */
+const REPLACED_SIZE = 8_000_000;
+
 let nextSession = 1;
 
 export class DocumentSession {
@@ -167,7 +170,8 @@ export class DocumentSession {
   /** The entry of a data file that this is. */
   private openEntry: OpenEntry | null = null;
   content: string;
-  /** The text that `content` was made from, and what the file has for it. */
+  /** The text that `content` was made from, and what the file has for it. An entry of a
+   * data file has its own. */
   private saved: EditedFile;
   /** The collection it belongs to, by name. */
   collection: string | null;
@@ -230,6 +234,16 @@ export class DocumentSession {
    * else is saved all the same. */
   get saveState(): SaveState {
     return this.incomplete ? "invalid" : this.state;
+  }
+
+  /** What edits are made to. */
+  private get made(): EditedFile {
+    return this.openEntry?.made ?? this.saved;
+  }
+
+  private set made(made: EditedFile) {
+    if (this.openEntry) this.openEntry.made = made as EditedEntry;
+    else this.saved = made;
   }
 
   get dataEntry(): FileEntry["dataEntry"] {
@@ -512,20 +526,23 @@ export class DocumentSession {
     if (base === undefined || revision === undefined) return;
     // The editor can still get the text that's here now.
     this.replaced.delete(revision);
-    this.replaced.set(this.textRevision, this.saved);
-    this.saved = base;
+    this.replaced.set(this.textRevision, this.made);
+    this.made = base;
     this.textRevision = revision;
     // Views from before this are out of date.
     this.revision += 1;
   }
 
-  /** Puts a text in the place of the one that's edited. */
-  private replace(content: string): void {
-    // More than a few can't be on their way.
-    for (const revision of [...this.replaced.keys()].slice(0, -3)) this.replaced.delete(revision);
-    this.replaced.set(this.textRevision, this.saved);
-    this.content = content;
-    this.saved = { text: content, disk: content };
+  /** Before another text takes the place of the one that's edited. The text view can keep
+   * the old one for as long as someone is in it, whatever happens to the file. */
+  private leave(made = this.made): void {
+    this.replaced.set(this.textRevision, made);
+    this.textRevision = this.revision += 1;
+    let size = 0;
+    for (const [at, [revision, { text }]] of [...this.replaced].reverse().entries()) {
+      size += text.length;
+      if (at >= 4 && size > REPLACED_SIZE) this.replaced.delete(revision);
+    }
   }
 
   /** `revision` is that of the text it was typed in. */
@@ -588,7 +605,7 @@ export class DocumentSession {
       while (this.unformatted) {
         this.unformatted = false;
         const { path } = this;
-        const file = this.openEntry ?? this.saved;
+        const file = this.made;
         const { disk } = file;
         const text = await formatSavedFile(path, disk).catch(() => null);
         if (text === null) {
@@ -623,7 +640,9 @@ export class DocumentSession {
       const fields = await this.fieldsFor(text);
       if (this.content !== content || this.incomplete || this.closed) return;
       if (schema !== this.currentSchema()) continue;
-      this.replace(text);
+      this.leave();
+      this.content = text;
+      this.saved = { text, disk: text };
       this.build(fields);
       return;
     }
@@ -637,6 +656,7 @@ export class DocumentSession {
       const fields = dataEntry && (await this.fieldsFor(saved.content, dataEntry));
       // An edit that was made meanwhile isn't one of that text.
       if (this.content !== content) return this.followEntry();
+      this.leave();
       entry.accept(saved);
       this.content = saved.content;
       if (fields && entry.missing === null && !this.closed) this.build(fields);
@@ -648,6 +668,18 @@ export class DocumentSession {
   /** Edits that a failed delete left in the form are saved after all. */
   keepEdits(): void {
     if (this.openEntry && this.content !== this.openEntry.base) this.onEdit(this.content);
+  }
+
+  /** Deletes its file, once the saves before that are done. What's typed meanwhile isn't
+   * saved, as that would write the file back. */
+  async delete(work: () => Promise<void>): Promise<void> {
+    this.clearPendingSave();
+    await this.flushPendingSave();
+    await this.inSaveQueue(async () => {
+      await work();
+      this.clearPendingSave();
+      this.closed = this.removed = true;
+    });
   }
 
   /** Runs work after the saves that are waiting, and before later ones. */
@@ -733,9 +765,9 @@ export class DocumentSession {
 
   private async readFromDisk(discardUnsaved = false): Promise<boolean> {
     if (this.saveTimer !== undefined) return false;
-    const { path, openEntry, content: before } = this;
-    const { disk } = openEntry ?? this.saved;
-    const isUnsaved = before !== (openEntry ? openEntry.base : this.saved.text);
+    const { path, openEntry, made, content: before } = this;
+    const { disk } = made;
+    const isUnsaved = before !== made.text;
     if (isUnsaved && !discardUnsaved) return false;
     let content: string;
     try {
@@ -753,12 +785,15 @@ export class DocumentSession {
     const found = await openEntry?.found(path, content);
     // The form and what it's for change at once, so no edit is of the old text.
     const fields = found?.missing ? null : await this.fieldsFor(content, found?.dataEntry);
+    // Where someone types on in what they had, only that is an edit.
+    const shown = isUnsaved && openEntry ? (await this.fieldsFor(before)).dataEntry : null;
     if (!isSame()) return false;
+    const left = { ...made, ...(shown && { ref: shown }), text: before, disk: before };
+    this.leave(isUnsaved ? left : this.made);
     if (found) openEntry?.reloaded(content, found);
+    else this.saved = { text: content, disk: content };
+    this.content = content;
     this.followEntry();
-    this.replace(content);
-    // What was typed since isn't wanted either.
-    if (discardUnsaved) this.replaced.clear();
     this.state = "saved";
     if (fields && !openEntry?.missing) this.build(fields);
     else this.lose(openEntry?.missing ?? "");

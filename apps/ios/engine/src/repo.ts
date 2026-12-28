@@ -600,22 +600,20 @@ export class RepoSession {
     const isOpen = isNamed || (folder !== null && document?.path.startsWith(`${folder}/`));
     const sharesOpenDocument =
       !isOpen && Boolean(listed.dataEntry) && document?.path === listed.path;
-    if (document && isOpen) {
-      // A pending autosave would write the file back; one already running
-      // finishes first.
-      document.clearPendingSave();
-      await document.flushPendingSave();
-    } else if (document && sharesOpenDocument) {
+    if (document && sharesOpenDocument) {
       // The open entry saves its whole data file, deleted entry included.
       await document.flushPendingSave();
     }
-    // It can have been renamed just now, after its template, or saved.
-    const file =
-      document && isNamed
-        ? { ...listed, path: document.path, dataEntry: document.dataEntry }
-        : listed;
+    let file = listed;
+    const work = () => {
+      // It can have been renamed just now, after its template, or saved.
+      if (document && isNamed) {
+        file = { ...listed, path: document.path, dataEntry: document.dataEntry };
+      }
+      return deleteEntry(file, folder);
+    };
     try {
-      await deleteEntry(file, folder);
+      await (document && isOpen ? document.delete(work) : work());
     } catch (error) {
       if (file.dataEntry) {
         if (isOpen) document?.keepEdits();
@@ -625,7 +623,6 @@ export class RepoSession {
       throw error;
     }
     if (document && isOpen) {
-      document.closed = true;
       if (this.document === document) this.document = null;
     } else if (document && sharesOpenDocument && (await document.reloadFromDisk())) {
       this.documentChanged();

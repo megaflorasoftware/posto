@@ -17,6 +17,9 @@ const format = (text: string) => text.replace(/^\* /gm, "- ");
 const page = (title: string, mine: string, theirs: string) =>
   `---\ntitle: ${title}\n---\n* ${mine}\n* ${theirs}\n`;
 
+const identity = { positional: false, id: "a", content: "", shared: false, list: "" };
+const dataEntry = { collection: "x", id: "a", path: ["a"], format: "yaml" as const, identity };
+
 /** A file that others change as well, and Rust, which takes its time. */
 class Disk {
   path = "/site/one.md";
@@ -46,21 +49,23 @@ class Disk {
         return text;
       }
       case "form_fields":
-        return { fields: [{ name: "title", type: "string" }], error: null };
+        return { fields: [{ name: "title", type: "string" }], error: null, dataEntry };
+      case "save_data_entry":
       case "save_formatted_file": {
+        const found = { dataEntry, givenEntry: dataEntry, problem: null };
         if (this.fails) throw new Error("The disk is full.");
         const { base, content } = args;
         const known = this.formatted?.[0] === args.disk ? this.formatted[1] : args.disk;
         this.formatted = null;
         if (this.text === known || this.text === content) {
           this.text = content;
-          return { content, disk: content };
+          return { content, disk: content, ...found };
         }
         // All versions are formatted for that.
         await this.later(this.slowest);
         const text = (this.text = this.merge(base, content));
         await this.later(20);
-        return { content: text, disk: content };
+        return { content: text, disk: content, ...found };
       }
       case "format_saved_file": {
         const { path, disk } = args;
@@ -84,7 +89,7 @@ class Disk {
 
 /** The app's `DocumentModel`: it has the text, and sends it a little later. */
 class Editor {
-  body: string;
+  text: string;
   private view: DocumentView;
   private revision: number;
   private pending: string | null = null;
@@ -99,9 +104,11 @@ class Editor {
     private readonly random: () => number,
   ) {
     this.view = document.view();
-    this.body = this.view.body!.text;
+    this.text = this.textOf(this.view);
     this.revision = this.view.textRevision;
   }
+
+  private textOf = ({ body, raw }: DocumentView) => raw ?? body!.text;
 
   private get isBusy() {
     return this.sending > 0 || this.pending !== null || this.isEditing;
@@ -124,12 +131,12 @@ class Editor {
     }
     this.isOutdated = false;
     this.revision = view.textRevision;
-    this.body = view.body!.text;
+    this.text = this.textOf(view);
   }
 
   type(mine: string) {
-    this.body = this.body.replace(/m\d+/, mine);
-    this.pending = this.body;
+    this.text = this.text.replace(/m\d+/, mine);
+    this.pending = this.text;
     clearTimeout(this.timer);
     this.timer = setTimeout(() => void this.send(), 250);
   }
@@ -141,7 +148,8 @@ class Editor {
     this.pending = null;
     this.sending += 1;
     await wait(this.random() * 10);
-    this.document.setBody(text, revision);
+    if (this.view.raw === null) this.document.setBody(text, revision);
+    else this.document.setRaw(text, revision);
     await wait(this.random() * 10);
     this.sending -= 1;
     await this.catchUp();
@@ -158,7 +166,7 @@ afterEach(() => {
   vi.restoreAllMocks();
 });
 
-async function open(seed: number, slowest: number) {
+async function open(seed: number, slowest: number, isEntry = false) {
   const random = numbers(seed);
   const disk = new Disk(random, slowest);
   setTransport({ invoke: (command, args) => disk.invoke(command, args as Record<string, string>) });
@@ -177,9 +185,12 @@ async function open(seed: number, slowest: number) {
       show();
     },
   };
-  const opening = DocumentSession.open(host, { name: "one.md", path: disk.path, collection: null });
+  const entry = isEntry ? { key: `${disk.path}#x:a`, dataEntry } : {};
+  const file = { name: "one.md", path: disk.path, collection: null, ...entry };
+  const opening = DocumentSession.open(host, file);
   await vi.advanceTimersByTimeAsync(200);
   const document = await opening;
+  if (isEntry) await document.setTab("raw");
   editor = new Editor(document, random);
   return { random, disk, document, editor, show };
 }
@@ -199,12 +210,14 @@ it("writes the newest edit at once, however long formatting takes", async () => 
 });
 
 it.each([
-  ["quick", 5],
-  ["slow", 4000],
-])("loses nothing with %s formatting, whatever happens meanwhile", async (_, slowest) => {
+  ["a page", "quick", 5, false],
+  ["a page", "slow", 4000, false],
+  ["an entry's file", "quick", 5, true],
+  ["an entry's file", "slow", 4000, true],
+])("loses nothing of %s with %s formatting", async (_, _speed, slowest, isEntry) => {
   for (let seed = 1; seed <= 150; seed++) {
     vi.clearAllTimers();
-    const { random, disk, document, editor, show } = await open(seed, slowest);
+    const { random, disk, document, editor, show } = await open(seed, slowest, isEntry);
     const last = { title: "t0", mine: "m0", theirs: "o0" };
     const steps: string[] = [];
     for (let step = 1; step <= 25; step++) {
@@ -213,10 +226,10 @@ it.each([
       editor.isEditing = kind <= 3 ? random() < 0.8 : editor.isEditing && random() < 0.7;
       if (!editor.isEditing) void editor.catchUp();
       if (kind <= 3) editor.type((last.mine = `m${step}`));
-      else if (kind === 4) document.edit(["title"], (last.title = `t${step}`));
+      else if (kind === 4 && !isEntry) document.edit(["title"], (last.title = `t${step}`));
       else if (kind === 5) disk.change((last.theirs = `o${step}`));
       else if (kind === 6) void document.reloadFromDisk().then((isNew) => isNew && show());
-      else if (kind === 7) {
+      else if (kind === 7 && !isEntry) {
         const to = `/site/${step}.md`;
         void document.renameOpenFile(async () => {
           await wait(random() * 30);
@@ -235,6 +248,7 @@ it.each([
     expect([at, disk.text.replaceAll('"', "")]).toEqual([at, format(text)]);
     void document.reloadFromDisk().then((isNew) => isNew && show());
     await vi.advanceTimersByTimeAsync(1000);
-    expect([at, format(editor.body).trim()]).toEqual([at, format(text).split("---\n")[2].trim()]);
+    const shown = isEntry ? editor.text : `---\ntitle: ${last.title}\n---\n${editor.text}`;
+    expect([at, format(shown).trim()]).toEqual([at, format(text).trim()]);
   }
 });

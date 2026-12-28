@@ -150,3 +150,105 @@ it("keeps an edit of an entry that waits for a slow save when the file is read a
   expect(disk).toBe("a: 1\nb: 2\nc: 3\n");
   vi.useRealTimers();
 });
+
+/** Someone's in the text, which stays as it is there while the file changes. */
+async function openText(path: string, isEntry: boolean) {
+  const disk = { text: "a: 0\nb: 0\nc: 0\n" };
+  const identity = { positional: false, id: "a", content: "", shared: false, list: "" };
+  const dataEntry = { collection: "x", id: "a", path: ["a"], format: "yaml" as const, identity };
+  /** Takes the lines that were edited, and the others as they are now. */
+  const save = ({ base, disk: known, content }: Record<string, string>) => {
+    const [before, ours, now] = [base, content, disk.text].map((text) => text.split("\n"));
+    const merged = now.map((line, at) => (ours[at] === before[at] ? line : ours[at])).join("\n");
+    disk.text = disk.text === known ? content : merged;
+    return { content: disk.text, disk: content };
+  };
+  setTransport({
+    async invoke(command, args) {
+      switch (command) {
+        case "read_text_file":
+          return disk.text;
+        case "form_fields":
+          return { fields: [], error: null, dataEntry, missing: null };
+        case "save_formatted_file":
+          return save(args as Record<string, string>);
+        case "save_data_entry": {
+          const saved = save(args as Record<string, string>);
+          return { ...saved, dataEntry, givenEntry: dataEntry, problem: null };
+        }
+        case "format_saved_file":
+          return null;
+        default:
+          throw new Error(`Unexpected command: ${command}`);
+      }
+    },
+  });
+  const entry = isEntry ? { key: `${path}#x:a`, dataEntry, collection: "x" } : {};
+  const file = { name: "a", path, collection: null, ...entry };
+  const document = await DocumentSession.open(host, file);
+  await document.setTab("raw");
+  return { disk, document };
+}
+
+it.each([
+  ["a file", "/site/a.txt", false],
+  ["an entry of a data file", "/site/d.yml", true],
+])("keeps all that changed in %s while someone was in its text", async (_, path, isEntry) => {
+  const { disk, document } = await openText(path, isEntry);
+  const { textRevision } = document.view();
+  for (let change = 1; change <= 12; change++) {
+    disk.text = disk.text.replace(/b: \d+/, `b: ${change}`);
+    expect(await document.reloadFromDisk()).toBe(true);
+  }
+  document.setRaw("a: 1\nb: 0\nc: 0\n", textRevision);
+  await document.flushPendingSave();
+  expect(disk.text).toBe("a: 1\nb: 12\nc: 0\n");
+  expect(document.content).toBe(disk.text);
+
+  // The save brought that in, and the text view can still have the text from before it.
+  document.setRaw("a: 1\nb: 0\nc: 2\n", textRevision);
+  await document.flushPendingSave();
+  expect(disk.text).toBe("a: 1\nb: 12\nc: 2\n");
+
+  // And the text from after it.
+  document.setRaw("a: 3\nb: 12\nc: 2\n", document.view().textRevision);
+  await document.flushPendingSave();
+  expect(disk.text).toBe("a: 3\nb: 12\nc: 2\n");
+});
+
+it.each([
+  ["a file", "/site/a.txt", false],
+  ["an entry of a data file", "/site/d.yml", true],
+])("doesn't bring back what was reverted in %s", async (_, path, isEntry) => {
+  const { disk, document } = await openText(path, isEntry);
+  const original = disk.text;
+  document.setRaw("a: 1\nb: 0\nc: 0\n", document.view().textRevision);
+  await document.flushPendingSave();
+  document.setRaw("a: 1\nb: 2\nc: 0\n", document.view().textRevision);
+  document.clearPendingSave();
+  const { textRevision } = document.view();
+  disk.text = original;
+  expect(await document.reloadFromDisk(true)).toBe(true);
+  document.setRaw("a: 1\nb: 2\nc: 3\n", textRevision);
+  await document.flushPendingSave();
+  expect(disk.text).toBe("a: 0\nb: 0\nc: 3\n");
+});
+
+it("doesn't write a deleted file again for what's typed meanwhile", async () => {
+  vi.useFakeTimers();
+  const { disk, document } = await openText("/site/a.txt", false);
+  const deleting = document.delete(async () => {
+    await new Promise((done) => setTimeout(done, 3000));
+    disk.text = "";
+  });
+  await vi.advanceTimersByTimeAsync(500);
+  document.setRaw("a: 1\n", document.view().textRevision);
+  await vi.advanceTimersByTimeAsync(2000);
+  vi.spyOn(console, "error").mockImplementation(() => {});
+  document.setRaw("a: 2\n", document.view().textRevision);
+  await vi.advanceTimersByTimeAsync(5000);
+  await deleting;
+  expect(disk.text).toBe("");
+  vi.restoreAllMocks();
+  vi.useRealTimers();
+});
