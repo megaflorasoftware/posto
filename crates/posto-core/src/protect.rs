@@ -25,9 +25,6 @@ static MATH: LazyLock<Regex> = LazyLock::new(|| {
     pattern(r"\$\$[\s\S]+?\$\$|\$[^\s$](?:[^$\n]*[^\s$\\])?\$|\\\([^\n]+?\\\)|\\\[[\s\S]+?\\\]")
 });
 
-/// `::name`, as Nuxt Content has it. There, what ends it can't be indented.
-static MDC: LazyLock<Regex> = LazyLock::new(|| pattern(r"(?m)^::[A-Za-z]"));
-
 /// The start of a tag that can have content which isn't Markdown, and its name.
 static NAME: LazyLock<Regex> =
     LazyLock::new(|| pattern(r"^(?:\{\{<\s*(/?)\s*([\w./-]+)|\{%[-+]?\s*(end)?([\w-]+))"));
@@ -53,6 +50,23 @@ static ATTRIBUTES: LazyLock<Regex> =
 static INLINE_ATTRIBUTES: LazyLock<Regex> = LazyLock::new(|| pattern(r"\{[:#.][^{}\n]*\}"));
 
 static ROWS: LazyLock<Regex> = LazyLock::new(|| pattern(r"(?m)^[ \t>]*\|"));
+
+/// What's between the head of a table and its rows. Not everyone sees one that starts
+/// without `|`.
+static RULERS: LazyLock<Regex> = LazyLock::new(|| {
+    pattern(
+        r"(?m)^[ \t>]*(?:[-*+][ \t]+|\d+[.)][ \t]+)?(?:\|[ \t]*:?-+:?[ \t]*(?:\|[ \t]*:?-+:?[ \t]*)*\|?|:?-+:?[ \t]*(?:\|[ \t]*:?-+:?[ \t]*)+\|?)[ \t]*\r?$",
+    )
+});
+
+/// The start of a line in a quote, and not the end of a shortcode, `>}}`.
+static QUOTES: LazyLock<Regex> = LazyLock::new(|| pattern(r"(?m)^[ \t]*(?:>[ \t]?)+([^}>]|\z)"));
+
+/// All of the quotes that a line is in.
+static QUOTE: LazyLock<Regex> = LazyLock::new(|| pattern(r"^[ \t]*(?:>[ \t]?)*>"));
+
+/// Signs that some make another of, unless there's a backslash before them.
+static ESCAPES: LazyLock<Regex> = LazyLock::new(|| pattern(r#"\\["'{}:.$|^~=<-]"#));
 
 /// What says which language code is in. Without knowing it, nothing formats that.
 static LANGUAGES: LazyLock<Regex> = LazyLock::new(|| {
@@ -88,7 +102,8 @@ static OTHERS: LazyLock<Regex> =
     LazyLock::new(|| pattern(r"</?[A-Z][\w.]*|\[!\w+\][ \t]*(?:\r?\n|\z)"));
 
 /// Lines that mean something by how they start, to Hugo and Jekyll.
-static STARTS: LazyLock<Regex> = LazyLock::new(|| pattern(r"^ {0,3}(?::[ \t]+\S|\*\[[^\]\n]+\]:)"));
+static STARTS: LazyLock<Regex> =
+    LazyLock::new(|| pattern(r"^[ \t]*(?:[:~][ \t]+\S|\*\[[^\]\n]+\]:)"));
 
 /// The most that Markdown has before a line without it meaning anything.
 const MARGIN: usize = 3;
@@ -183,11 +198,11 @@ impl Line {
     }
 
     /// Whether it's in something else at another place. Containers can be anywhere
-    /// that isn't code, but one that starts below a list isn't part of it.
-    fn is_moved_to(&self, indent: usize, text: &str, is_mdc: bool) -> bool {
-        let starts = !self.text(text).trim_matches(':').trim().is_empty();
+    /// that isn't code, but what's below a list isn't part of it, and MDC doesn't take a
+    /// line for the end of one if it's indented.
+    fn is_moved_to(&self, indent: usize) -> bool {
         match self.kind {
-            Kind::Container if (is_mdc || starts) && self.indent == 0 => indent > 0,
+            Kind::Container if self.indent == 0 => indent > 0,
             Kind::Container => self.indent <= MARGIN && indent > MARGIN,
             _ => self.indent != indent,
         }
@@ -340,6 +355,18 @@ fn definitions(text: &str) -> Vec<String> {
         let above = lines[..at].iter().rev().find(|line| !is_blank(line));
         let mut own: String = letters(above.map_or("", |above| above)).collect();
         own.push(':');
+        // In a list, one that's this far in is text.
+        let margin = &line[..line.len() - line.trim_start().len()];
+        let width: usize = margin
+            .chars()
+            .map(|ch| if ch == '\t' { 4 } else { 1 })
+            .sum();
+        if width > MARGIN {
+            own += &width.to_string();
+        }
+        // With two blank lines between them, some take it for text.
+        let blank = lines[..at].iter().rev().take_while(|line| is_blank(line));
+        own.push_str(&".".repeat(blank.count().min(2)));
         own.extend(letters(line));
         let below = lines[at + 1..].iter();
         let below = below
@@ -359,8 +386,8 @@ fn borders(text: &str) -> (usize, usize) {
     let mut above = "";
     for line in text.lines() {
         let is_row = ROWS.is_match(line);
-        is_table = is_row || is_table && !line.trim().is_empty();
-        rows += usize::from(is_table && !is_row);
+        is_table = is_row || RULERS.is_match(line) || is_table && !line.trim().is_empty();
+        rows += usize::from(is_table && !line.contains('|'));
         let follows = is_text(above) && !ITEMS.is_match(above);
         no_items += usize::from(follows && NO_ITEMS.is_match(line));
         above = line;
@@ -368,40 +395,99 @@ fn borders(text: &str) -> (usize, usize) {
     (rows, no_items)
 }
 
-/// How the lines are marked that look like items of a list: how many there are, which
-/// sign those have that are empty, and whether the lists above and below a container
-/// have different ones. Those are two lists, and otherwise it can be one.
-fn items(text: &str) -> (usize, Vec<char>, Vec<bool>) {
-    let mut all = 0;
-    let mut empty = Vec::new();
-    let mut around = Vec::new();
-    let mut last = None;
-    let mut has_container = false;
-    for line in text.lines() {
-        let Some(item) = ITEMS.find(line).filter(|_| !RULE.is_match(line)) else {
-            has_container |= line.starts_with(':') || line.starts_with('{');
-            continue;
-        };
-        let sign = item.as_str().trim_end().chars().last().unwrap_or_default();
-        all += 1;
-        if item.end() == line.trim_end().len() || line[item.end()..].trim().is_empty() {
-            empty.push(sign);
-        }
-        if line.starts_with(|ch: char| !ch.is_whitespace() && ch != '>') {
-            let is_apart = last.replace(sign).is_some_and(|last| last != sign);
-            if std::mem::take(&mut has_container) {
-                around.push(is_apart);
-            }
-        }
-    }
-    (all, empty, around)
+/// The lines of a text that look like items of a list.
+#[derive(Debug, Default, PartialEq)]
+struct Items {
+    count: usize,
+    /// The signs of those that are empty.
+    empty: Vec<char>,
+    /// How many are right below one with another sign.
+    changed: usize,
+    /// Whether the lists above and below each container have other signs. Those are two
+    /// lists, and otherwise it can be one.
+    around: Vec<bool>,
 }
 
-/// Whether `after` has the lists of `before`.
-fn has_items(before: &str, after: &str) -> bool {
-    let ((were, was_empty, apart), (are, is_empty, now)) = (items(before), items(after));
-    let mut around = apart.iter().zip(&now);
-    were <= are && was_empty == is_empty && around.all(|(was, is)| !was || *is)
+impl Items {
+    fn new(text: &str) -> Self {
+        let mut items = Self::default();
+        let mut last = None;
+        let mut has_container = false;
+        // The item in the line above, with its margin.
+        let mut above = None;
+        for line in text.lines() {
+            let Some(item) = ITEMS.find(line).filter(|_| !RULE.is_match(line)) else {
+                has_container |= line.starts_with(':') || line.starts_with('{');
+                above = None;
+                continue;
+            };
+            let marker = item.as_str().trim_end();
+            let sign = marker.chars().last().unwrap_or_default();
+            let margin = marker.trim_end_matches(|ch: char| !ch.is_whitespace() && ch != '>');
+            let here = (margin.len(), sign);
+            let is_changed = |above: &(usize, char)| above.0 == here.0 && above.1 != here.1;
+            items.changed +=
+                usize::from(above.replace(here).is_some_and(|above| is_changed(&above)));
+            items.count += 1;
+            if line[item.end()..].trim().is_empty() {
+                items.empty.push(sign);
+            }
+            if line.starts_with(|ch: char| !ch.is_whitespace() && ch != '>') {
+                let is_apart = last.replace(sign).is_some_and(|last| last != sign);
+                if std::mem::take(&mut has_container) {
+                    items.around.push(is_apart);
+                }
+            }
+        }
+        items
+    }
+
+    /// Whether `after` still has them.
+    fn are_in(&self, after: &Self) -> bool {
+        let mut around = self.around.iter().zip(&after.around);
+        self.count <= after.count
+            && self.empty == after.empty
+            && self.changed == after.changed
+            && around.all(|(was, is)| !was || *is)
+    }
+}
+
+/// How many lines of text start further to the left than the one right above them, which
+/// can be out of the list that's in, or not. Parsers have that wrong now and then.
+fn dedents(text: &str) -> usize {
+    let mut above = None;
+    let mut dedents = 0;
+    for line in text.lines() {
+        let margin = line.len() - line.trim_start().len();
+        let is_text = !line.trim().is_empty() && !ITEMS.is_match(line);
+        dedents += usize::from(is_text && above.is_some_and(|above| above > margin));
+        // What's in a container can be anywhere.
+        let is_tag = line.trim_start().starts_with([':', '{']);
+        above = (!line.trim().is_empty() && !is_tag).then_some(margin);
+    }
+    dedents
+}
+
+/// Where the attributes of blocks are: in how many quotes, and how much further in than
+/// what's above them, as in a list they can be for that or for its last item.
+fn places(text: &str) -> Vec<(usize, isize)> {
+    let mut above = 0;
+    let mut places = Vec::new();
+    for line in text.lines() {
+        let quote = QUOTE.find(line).map_or("", |quote| quote.as_str());
+        let rest = &line[quote.len()..];
+        let margin = &rest[..rest.len() - rest.trim_start().len()];
+        let width: usize = margin
+            .chars()
+            .map(|ch| if ch == '\t' { 4 } else { 1 })
+            .sum();
+        let width = isize::try_from(width).unwrap_or(isize::MAX);
+        if ATTRIBUTES.is_match(rest) {
+            places.push((quote.matches('>').count(), width - above));
+        }
+        above = width;
+    }
+    places
 }
 
 /// `text` with something else for each tag, and for what's in those that aren't Markdown:
@@ -420,8 +506,27 @@ pub fn without_tags(text: &str, with: Option<&str>) -> String {
     replaced + &text[at..]
 }
 
+/// How often each sign has a backslash before it.
+fn escapes(text: &str) -> HashMap<&str, usize> {
+    let mut escapes = HashMap::new();
+    for found in ESCAPES.find_iter(text) {
+        *escapes.entry(found.as_str()).or_default() += 1;
+    }
+    escapes
+}
+
 /// What formatting `before` as `after` did harm to, of all that isn't Markdown.
 pub fn harm(before: &str, after: &str) -> Option<&'static str> {
+    // The same can be in a quote.
+    let unquoted = || {
+        let [before, after] = [before, after].map(|text| QUOTES.replace_all(text, "$1"));
+        harm_outside(&before, &after)
+    };
+    let harm = harm_outside(before, after);
+    harm.or_else(|| QUOTES.is_match(before).then(unquoted).flatten())
+}
+
+fn harm_outside(before: &str, after: &str) -> Option<&'static str> {
     let others = |text: &str| -> Vec<String> {
         let found = OTHERS.find_iter(text);
         found.map(|found| plain(found.as_str())).collect()
@@ -432,7 +537,6 @@ pub fn harm(before: &str, after: &str) -> Option<&'static str> {
         were.len() == are.len() && pairs.all(|(a, b)| is_same_tag((before, a), (after, b)))
     };
     let same_places = || {
-        let is_mdc = MDC.is_match(before);
         let mut left = lines(after, &are).into_iter();
         // Wrapping can leave a tag of a text on a line by itself, so there can be more.
         lines(before, &were).iter().all(|line| {
@@ -440,7 +544,7 @@ pub fn harm(before: &str, after: &str) -> Option<&'static str> {
             let same = left.find(|other| plain(other.text(after)) == was);
             same.is_some_and(|other| {
                 let is_attributes = line.kind == Kind::Attributes;
-                !line.is_moved_to(other.indent, before, is_mdc)
+                !line.is_moved_to(other.indent)
                     && (!is_attributes || neighbors(before, line) == neighbors(after, &other))
             })
         })
@@ -451,11 +555,45 @@ pub fn harm(before: &str, after: &str) -> Option<&'static str> {
     };
     // Goldmark has a table right below a list, which others take for its text.
     let rows = |text: &str| ROWS.find_iter(text).count();
-    let checks: [(&str, &dyn Fn() -> bool); 8] = [
+    // With their head right above them.
+    let rulers = |text: &str| {
+        let found = RULERS.find_iter(text);
+        let is_apart = |at: usize| {
+            text[..at]
+                .lines()
+                .last()
+                .is_none_or(|line| line.trim().is_empty())
+        };
+        let found: Vec<bool> = found.map(|ruler| is_apart(ruler.start())).collect();
+        found
+    };
+    // Spaces that aren't like others, and signs that can't be seen.
+    let spaces = |text: &str| {
+        let is_other = |ch: &char| {
+            !ch.is_ascii() && ch.is_whitespace()
+                || matches!(ch, '\u{200b}'..='\u{200f}' | '\u{2060}')
+        };
+        text.chars().filter(is_other).count()
+    };
+    let keeps_escapes = || {
+        let (was, is) = (escapes(before), escapes(after));
+        let kept = |(sign, count): (&&str, &usize)| is.get(*sign).is_some_and(|now| now >= count);
+        // Before a dash, a new one changes what that's made into.
+        was.iter().all(kept) && (was.contains_key(r"\-") || !is.contains_key(r"\-"))
+    };
+    let checks: [(&str, &dyn Fn() -> bool); 12] = [
+        ("backslashes", &keeps_escapes),
+        ("spaces", &|| spaces(before) == spaces(after)),
+        ("the end of lists", &|| dedents(before) >= dedents(after)),
         ("definitions", &|| definitions(before) == definitions(after)),
         ("attributes", &|| attributes(before) == attributes(after)),
-        ("tables", &|| rows(before) <= rows(after)),
-        ("lists", &|| has_items(before, after)),
+        ("tables", &|| {
+            rows(before) <= rows(after) && rulers(before) == rulers(after)
+        }),
+        ("lists", &|| Items::new(before).are_in(&Items::new(after))),
+        ("the place of attributes", &|| {
+            places(before) == places(after)
+        }),
         ("lines below a table or text", &|| {
             borders(before) == borders(after)
         }),
@@ -708,7 +846,7 @@ mod tests {
         );
         // One in a text can end up on a line of its own.
         same("Some text {{ here }} is.\n", "Some text\n{{ here }}\nis.\n");
-        same(":::note\n* a\n:::\n", ":::note\n\n- a\n  :::\n");
+        same(":::note\n* a\n:::\n", ":::note\n\n- a\n\n:::\n");
         same("{: .note }\nText\n", "{: .note}\nText\n");
         same(
             "{% if a %}\n* a\n{% endif %}\n",
@@ -833,11 +971,49 @@ mod tests {
         other("a\n2. b\n", "a\n\n2. b\n");
         other("a\n1.\n", "a\n\n1.\n");
         same("1. a\n1. b\n", "1. a\n2. b\n");
+        other("1. a\n   ---\n   b\n", "1. a\n   ---\n b\n");
+        same("  :::a\n  b\n  :::\n", "  :::a\nb\n  :::\n");
+        other("a\n\n\n: b\n", "a\n\n: b\n");
+        other("a|b\n-|-\n", "a|b\n\n-|-\n");
+        other("|\u{a0}|\n", "| |\n");
+        other("a\n    ---\n", "a\n\\---\n");
         same("* a\n\n* * *\n", "- a\n\n---\n");
         other("</A>\n3) a\n4) b\n", "</A>\n3) a 4) b\n");
         other("a\n\n*\n", "a\n\n-\n");
         other("+ a\n::b\n\n::\n\n* c\n", "- a\n::b\n\n::\n\n- c\n");
         same("a | b\n-|-\n", "| a | b |\n| --- | --- |\n");
+    }
+
+    #[test]
+    fn what_is_in_a_quote_is_kept_too() {
+        other("> Text\n> {: .note}\n", "> Text {: .note}\n");
+        other("> * a\n> {.x}\n", "> - a\n>   {.x}\n");
+        other("> > q\n> {.x}\n", "> > q\n> > {.x}\n");
+        other("- a\n\n    * b\n    {.x}\n", "- a\n\n  - b\n    {.x}\n");
+        other("> Term\n> : Def\n", "> Term : Def\n");
+        other("> :::note\n> Text\n> :::\n", "> :::note Text :::\n");
+        other(
+            "- Term\n\n    : Def\n    : Two\n",
+            "- Term\n\n  : Def : Two\n",
+        );
+        same("> * a\n> * b\n", "> - a\n> - b\n");
+    }
+
+    #[test]
+    fn tables_and_backslashes_stay() {
+        other("`a`|b\n---|---\n`c`|d\n", "`a`|b ---|--- `c`|d\n");
+        same(
+            "`a`|b\n---|---\n`c`|d\n",
+            "| `a` | b |\n| --- | --- |\n| `c` | d |\n",
+        );
+        other(
+            "`a`|b\n---|---\nText\n{.c}\n",
+            "| `a` | b |\n| --- | --- |\n\nText\n{.c}\n",
+        );
+        other("- a\n+ b\n", "- a\n\n* b\n");
+        other(":::a\n1. b\n:::\n", ":::a\n\n1. b\n   :::\n");
+        other("\\--flag \\\"a\\\"\n", "--flag \"a\"\n");
+        same("a_b\n", "a\\_b\n");
     }
 
     #[test]

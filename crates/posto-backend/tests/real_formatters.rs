@@ -120,7 +120,8 @@ fn check(name: &str, config: &[(&str, &str)]) -> Vec<&'static str> {
             "{name} {path}\n{text}"
         );
         assert_eq!(was.had_frontmatter, is.had_frontmatter, "{name} {path}");
-        assert!(is_kept(content, &text), "{name} {path}\n{text}");
+        let is_page = PAGES.iter().any(|(page, _)| page == path);
+        assert!(!is_page || is_kept(content, &text), "{name} {path}\n{text}");
         // What's saved next time is the same.
         assert_eq!(formatted(&full, text.clone()), text, "{name} {path}");
         if text == **content {

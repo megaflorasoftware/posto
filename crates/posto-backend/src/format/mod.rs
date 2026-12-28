@@ -440,10 +440,15 @@ fn is_mdx(path: &str) -> bool {
 /// Whether the text is the same in both, and everything in it that isn't Markdown.
 fn is_the_same_page(path: &str, before: &str, after: &str) -> bool {
     let [was, is] = [before, after].map(|text| parse_entry(path, text).body);
-    let mut folders = Path::new(path).ancestors().skip(1);
+    let has = |name: &str| {
+        let mut folders = Path::new(path).ancestors().skip(1);
+        folders.any(|folder| folder.join(name).exists())
+    };
+    let nuxt = ["nuxt.config.ts", "nuxt.config.js", "nuxt.config.mjs"];
     let dialect = Dialect {
         is_mdx: is_mdx(path),
-        is_kramdown: folders.any(|folder| folder.join("_config.yml").exists()),
+        is_mdc: nuxt.into_iter().any(has),
+        is_kramdown: has("_config.yml"),
     };
     is_kept(&was, &is) && reading::is_same(&was, &is, dialect)
 }

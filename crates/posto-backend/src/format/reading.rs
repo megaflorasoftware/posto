@@ -6,7 +6,7 @@
 //! So nothing is taken for granted: every block, item, link and character of text has
 //! to be the same, and what can't be read can't be formatted.
 
-use markdown::mdast::{AttributeContent, AttributeValue, Node};
+use markdown::mdast::{AttributeContent, AttributeValue, Node, ReferenceKind};
 use markdown::{to_mdast, Constructs, MdxSignal, ParseOptions};
 use posto_core::code::{is_module, meaning, steps};
 use posto_core::frontmatter::parse_file;
@@ -69,6 +69,8 @@ fn options(is_mdx: bool, has_math: bool) -> ParseOptions {
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub struct Dialect {
     pub is_mdx: bool,
+    /// Nuxt's, which doesn't take `[a]` for a link.
+    pub is_mdc: bool,
     /// Jekyll's. It takes some for the same that others tell apart, and the other way
     /// around.
     pub is_kramdown: bool,
@@ -79,11 +81,17 @@ pub fn is_same(before: &str, after: &str, dialect: Dialect) -> bool {
     let is_mdx = dialect.is_mdx;
     let read = |text: &str, options: &ParseOptions| {
         let tree = to_mdast(text, options).ok()?;
-        Some(outline(&tree, text, dialect.is_kramdown))
+        Some(outline(&tree, text, dialect))
     };
     let [before, after] = [before, after].map(|text| text.replace("\r\n", "\n"));
     if before == after {
         return true;
+    }
+    if dialect.is_kramdown {
+        let was = kramdown(&before);
+        if was.is_none() || was != kramdown(&after) {
+            return false;
+        }
     }
     let same = |before: &str, after: &str, options: &ParseOptions| {
         read(before, options).is_some_and(|was| read(after, options) == Some(was))
@@ -125,6 +133,127 @@ pub fn is_same(before: &str, after: &str, dialect: Dialect) -> bool {
             || same_without(&CONTAINERS, "\n$1<!-- -->\n"))
 }
 
+/// What kramdown has another meaning for, or takes as it is, and others don't. `None` if
+/// there's something that can't be compared.
+fn kramdown(text: &str) -> Option<Vec<String>> {
+    static HTML: LazyLock<Regex> = LazyLock::new(|| {
+        let names = "address|article|aside|blockquote|body|center|dd|details|dialog|dir|div|dl|dt|\
+            fieldset|figcaption|figure|footer|form|h[1-6]|header|iframe|li|main|menu|nav|noscript|\
+            object|ol|p|pre|script|section|style|summary|table|tbody|td|tfoot|th|thead|tr|ul|video";
+        Regex::new(&format!(r"(?mi)^[ \t]*<({names})\b[^>]*>")).expect("a pattern")
+    });
+    static CELL_CODE: LazyLock<Regex> =
+        LazyLock::new(|| Regex::new(r"`[^`\n]*[^\\`\n]?\|[^`\n]*`").expect("a pattern"));
+    // `^` ends a list, a line of `---|` can start a table, `-` below a text makes a heading
+    // of it, and code with more than its language isn't code.
+    static OTHERS: LazyLock<Regex> = LazyLock::new(|| {
+        let others = [
+            r"^[ \t>]*\^[ \t]*$",
+            r"^[ \t>]*[-*+][ \t]*$",
+            r"^[ \t]*>[ ]?\t",
+            r"(?:\A|\n[ \t]*\n)[ \t]*\|[-:| \t]*-[-:| \t]*(?:\n|\z)",
+            r"^[ \t>]*(?:`{3,}|~{3,})[ \t]*[^\s`]+[ \t]+\S",
+        ];
+        Regex::new(&format!("(?m){}", others.join("|"))).expect("a pattern")
+    });
+    // Items of both kinds, without a blank line between them.
+    static NUMBERED: LazyLock<Regex> =
+        LazyLock::new(|| Regex::new(r"^[ \t>]*\d+[.)][ \t]").expect("a pattern"));
+    static DOTTED: LazyLock<Regex> =
+        LazyLock::new(|| Regex::new(r"^[ \t>]*[-*+][ \t]").expect("a pattern"));
+    static EXTENSIONS: LazyLock<Regex> =
+        LazyLock::new(|| Regex::new(r"\{::[^}]*[^}/]\}[\s\S]*?\{:/[^}]*\}").expect("a pattern"));
+    static RULE: LazyLock<Regex> = LazyLock::new(|| {
+        Regex::new(r"^ {0,3}(?:(?:\*[ \t]*){3,}|(?:-[ \t]*){3,}|(?:_[ \t]*){3,})$")
+            .expect("a pattern")
+    });
+    let lines: Vec<_> = text.lines().collect();
+    let is_mixed = lines.windows(2).any(|pair| {
+        let margin = |line: &str| line.len() - line.trim_start().len();
+        NUMBERED.is_match(pair[0]) && DOTTED.is_match(pair[1]) && margin(pair[0]) >= margin(pair[1])
+            || DOTTED.is_match(pair[0]) && NUMBERED.is_match(pair[1])
+            // What's right below HTML, and a table right below a text.
+            || pair[0].trim_start().starts_with("</") && (DOTTED.is_match(pair[1]) || NUMBERED.is_match(pair[1]))
+            || pair[1].trim_start().starts_with('|')
+                && !pair[0].trim().is_empty()
+                && !pair[0].contains('|')
+    });
+    if is_mixed || OTHERS.is_match(text) {
+        return None;
+    }
+    let mut found = Vec::new();
+    let extensions = EXTENSIONS.find_iter(text);
+    found.extend(extensions.map(|extension| extension.as_str().to_string()));
+    // What's right below these is part of them there.
+    let is_quote = |line: &str| line.trim_start().starts_with('>');
+    let is_item = |line: &str| NUMBERED.is_match(line) || DOTTED.is_match(line);
+    let is_inside = |line: &str| line.starts_with("    ") || line.starts_with('\t');
+    let is_block = |line: &str| line.starts_with("```") || line.starts_with(['~', '#', '<']);
+    let joined = lines.windows(2).filter(|pair| {
+        let (above, line) = (pair[0], pair[1]);
+        let is_text = !above.trim().is_empty() && !line.trim().is_empty();
+        let is_code = is_inside(above) && !line.starts_with([' ', '\t']);
+        is_text
+            && (RULE.is_match(line)
+                || is_quote(above) && !is_quote(line)
+                || is_code && !is_item(above) && !is_item(line)
+                || is_block(line) && (is_item(above) || above.starts_with(' ')))
+    });
+    found.push(joined.count().to_string());
+    // Formatters write one before what's no mark to them.
+    found.push(text.matches("\\*").count().to_string());
+    // Code can have `|` in it there.
+    let lines = lines.iter().filter(|line| CELL_CODE.is_match(line));
+    found.extend(lines.map(|line| line.trim().to_string()));
+    let mut at = 0;
+    while let Some(tag) = HTML.captures_at(text, at) {
+        let (whole, name) = (tag.get(0)?, tag.get(1)?.as_str());
+        let end = match whole.as_str().contains("markdown=") {
+            true => whole.end(),
+            false => end_of_element(text, whole.start(), name),
+        };
+        found.push(text[whole.start()..end].to_string());
+        at = end.max(whole.start() + 1);
+    }
+    Some(found)
+}
+
+/// Where the element ends that starts at `start`, with all that's in it.
+fn end_of_element(text: &str, start: usize, name: &str) -> usize {
+    let name = name.to_ascii_lowercase();
+    let lower = text[start..].to_ascii_lowercase();
+    let mut depth = 0_usize;
+    for (at, _) in lower.match_indices(&name) {
+        let ends = !lower[at + name.len()..].starts_with(|ch: char| ch.is_alphanumeric());
+        if !ends {
+            continue;
+        }
+        if lower[..at].ends_with("</") {
+            depth = depth.saturating_sub(1);
+            if depth == 0 {
+                let close = lower[at..]
+                    .find('>')
+                    .map_or(lower.len(), |close| at + close + 1);
+                return start + close;
+            }
+        } else if lower[..at].ends_with('<') {
+            depth += 1;
+        }
+    }
+    text.len()
+}
+
+/// Texts in the first line of a code sample that say what to highlight in it, and how often
+/// they're there.
+fn marked(meta: &str, code: &str) -> String {
+    static TEXTS: LazyLock<Regex> =
+        LazyLock::new(|| Regex::new(r#""([^"]+)"|'([^']+)'|/([^/]+)/"#).expect("a pattern"));
+    let texts = TEXTS.captures_iter(meta);
+    let texts = texts.filter_map(|text| (1..=3).find_map(|at| text.get(at)));
+    let counts = texts.map(|text| code.matches(text.as_str()).count().to_string());
+    counts.collect::<Vec<_>>().join(",")
+}
+
 /// Whether a sample of code has something that is for some of its lines, by their numbers
 /// or by what's above them.
 fn is_by_line(meta: &str, code: &str) -> bool {
@@ -162,9 +291,12 @@ fn meaning_of_code(language: &str, meta: &str, code: &str) -> String {
         "hbs",
         "handlebars",
     ];
+    /// As in twoslash, which points at what's above it.
+    static POINTERS: LazyLock<Regex> =
+        LazyLock::new(|| Regex::new(r"(?m)^\s*(?://|#|/\*|<!--).*\^").expect("a pattern"));
     let language = language.to_ascii_lowercase();
     let is_by_line = is_by_line(meta, code);
-    if FORMATTED.contains(&language.as_str()) {
+    if FORMATTED.contains(&language.as_str()) && !POINTERS.is_match(code) {
         let meaning = match is_by_line {
             true => code
                 .split('\n')
@@ -183,7 +315,7 @@ fn meaning_of_code(language: &str, meta: &str, code: &str) -> String {
         let mut options = options(language == "mdx", false);
         let read = |options: &ParseOptions| {
             let tree = to_mdast(&page.body, options).ok()?;
-            let outline = outline(&tree, &page.body, false);
+            let outline = outline(&tree, &page.body, Dialect::default());
             Some(format!(
                 "{} {} {outline:?}",
                 steps(code),
@@ -215,8 +347,8 @@ fn spaced(text: &str) -> String {
 
 /// A page as one text that says what everything in it is, and its definitions, which
 /// can be anywhere.
-fn outline(node: &Node, source: &str, is_kramdown: bool) -> (String, Vec<String>) {
-    let mut outline = Outline::new(source, is_kramdown);
+fn outline(node: &Node, source: &str, dialect: Dialect) -> (String, Vec<String>) {
+    let mut outline = Outline::new(source, dialect);
     outline.add(node);
     outline.definitions.sort_unstable();
     outline.definitions.push(outline.code);
@@ -225,7 +357,11 @@ fn outline(node: &Node, source: &str, is_kramdown: bool) -> (String, Vec<String>
 
 struct Outline<'a> {
     source: &'a str,
+    is_mdc: bool,
     is_kramdown: bool,
+    /// Whether each item of a list can have paragraphs or not, by itself. So it is in
+    /// Jekyll, and in Hugo next to a list of definitions.
+    is_by_item: bool,
     text: String,
     definitions: Vec<String>,
     /// Imports and exports, which can have blank lines between them or not.
@@ -274,10 +410,15 @@ fn is_loose(items: &[Node]) -> bool {
 }
 
 impl<'a> Outline<'a> {
-    fn new(source: &'a str, is_kramdown: bool) -> Self {
+    fn new(source: &'a str, dialect: Dialect) -> Self {
+        static DEFINITIONS: LazyLock<Regex> =
+            LazyLock::new(|| Regex::new(r"(?m)^[ \t]*[:~][ \t]+\S").expect("a pattern"));
+        let is_kramdown = dialect.is_kramdown;
         Self {
             source,
+            is_mdc: dialect.is_mdc,
             is_kramdown,
+            is_by_item: is_kramdown || DEFINITIONS.is_match(source),
             text: String::new(),
             definitions: Vec::new(),
             code: String::new(),
@@ -297,11 +438,10 @@ impl<'a> Outline<'a> {
         marker.starts_with(')')
     }
 
-    /// Jekyll has paragraphs in the items that have a blank line below them, not in all,
-    /// and a list with `1)` is none.
-    fn kramdown_list(&self, list: &Node, items: &[Node]) -> String {
-        let gaps: String = gaps(items).map(|gap| if gap { '+' } else { '-' }).collect();
-        format!("{}{gaps}", self.has_bracket(list))
+    /// Which of the nodes have a blank line below them, if that's by item.
+    fn own_gaps(&self, nodes: &[Node]) -> String {
+        let gaps = gaps(nodes).filter(|_| self.is_by_item);
+        gaps.map(|gap| if gap { '+' } else { '-' }).collect()
     }
 
     /// A block. The space around it means nothing.
@@ -375,6 +515,12 @@ impl<'a> Outline<'a> {
         match node {
             Node::Root(root) => self.all(&root.children),
             Node::Paragraph(paragraph) => {
+                if self.is_kramdown && self.written(node).contains('|') {
+                    // It can be a table.
+                    let lines = self.written(node).lines().map(str::trim);
+                    let lines = exactly(&lines.collect::<Vec<_>>().join("\n"));
+                    self.leaf("lines", &lines);
+                }
                 // MDX has no paragraph around components by themselves.
                 let nodes = &paragraph.children;
                 let only = nodes
@@ -393,7 +539,16 @@ impl<'a> Outline<'a> {
                 }
             }
             Node::Heading(heading) => {
-                self.block(&format!("h{}", heading.depth), &heading.children);
+                // Its space counts for its address.
+                let is_long = heading.children.iter().any(|node| {
+                    matches!(node, Node::Text(text)
+                        if text.value.contains('\n') || text.value.contains("  "))
+                });
+                if self.is_kramdown && node.position().is_some_and(|at| at.start.column > 1) {
+                    // Its line of dashes only counts at the right place.
+                    self.leaf("lines", &exactly(self.written(node)));
+                }
+                self.block(&format!("h{}{is_long}", heading.depth), &heading.children);
             }
             Node::Blockquote(quote) => self.block("quote", &quote.children),
             Node::List(list) => {
@@ -401,28 +556,52 @@ impl<'a> Outline<'a> {
                 let start = list.start.filter(|_| list.ordered);
                 let mut name = format!("list{start:?}{is_loose}");
                 // Some take one that starts like this for text.
-                if start.is_some_and(|start| start != 1) && self.has_bracket(node) {
+                let is_first = start.is_none_or(|start| start == 1);
+                if (self.is_kramdown || !is_first) && self.has_bracket(node) {
                     name.push(')');
                 }
-                if self.is_kramdown {
-                    name += &self.kramdown_list(node, &list.children);
-                }
+                name += &self.own_gaps(&list.children);
                 self.block(&name, &list.children);
             }
-            Node::ListItem(item) => self.block(&format!("item{:?}", item.checked), &item.children),
+            Node::ListItem(item) => {
+                let gaps = self.own_gaps(&item.children);
+                self.block(&format!("item{:?}{gaps}", item.checked), &item.children);
+            }
             Node::Table(table) => self.block(&format!("table{:?}", table.align), &table.children),
             Node::TableRow(row) => self.block("row", &row.children),
             Node::TableCell(cell) => self.block("cell", &cell.children),
-            Node::ThematicBreak(_) => self.leaf("rule", ""),
+            Node::ThematicBreak(_) => {
+                // In a list, which item it's in depends on where it starts.
+                let column = node.position().filter(|_| self.is_kramdown);
+                let column = column.map_or(1, |at| at.start.column);
+                self.leaf("rule", &column.to_string());
+            }
             Node::Code(code) => {
                 let language = code.lang.as_deref().unwrap_or_default();
                 let meta = code.meta.as_deref().unwrap_or_default();
-                let value = meaning_of_code(language, meta, &code.value);
+                let mut value = meaning_of_code(language, meta, &code.value);
+                value += &marked(meta, &code.value);
+                // The parser doesn't count tabs in lists as others do.
+                let written = self.written(node);
+                let is_inside = code.position.as_ref().is_some_and(|at| at.start.column > 1);
+                let has_tabs = |line: &str| {
+                    let margin = &line[..line.len() - line.trim_start().len()];
+                    margin.contains('\t')
+                };
+                let (from, to) = lines(node);
+                let own = self.source.lines().skip(from.saturating_sub(1));
+                let own: Vec<_> = own.take((to + 1).saturating_sub(from)).collect();
+                if is_inside && (written.starts_with('\t') || own.iter().any(|line| has_tabs(line)))
+                {
+                    value += &exactly(&own.join("\n"));
+                }
                 self.leaf(&format!("code|{language}|{}", exactly(meta)), &value);
             }
             Node::Math(math) => self.leaf("math", &exactly(&math.value)),
             Node::Html(html) => {
-                self.text += &format!("\u{1}html\u{2}{}\u{3}", spaced(&html.value));
+                let lines = html.value.trim().lines().map(str::trim_end);
+                let lines = exactly(&lines.collect::<Vec<_>>().join("\n"));
+                self.text += &format!("\u{1}html\u{2}{lines}\u{3}");
             }
             Node::MdxjsEsm(code) => {
                 // Between two of them, a line always ends.
@@ -453,6 +632,11 @@ impl<'a> Outline<'a> {
                 // A line that ends in it is a space.
                 let code = exactly(&code.value.replace('\n', " "));
                 self.text += &format!("\u{1}code\u{2}{code}\u{3}");
+                // Jekyll doesn't take `` ` a ` `` for code.
+                let written = self.written(node);
+                if self.is_kramdown && written.starts_with("` ") {
+                    self.text += &exactly(written);
+                }
             }
             Node::InlineMath(math) => {
                 self.text += &format!("\u{1}math\u{2}{}\u{3}", exactly(&math.value));
@@ -472,22 +656,43 @@ impl<'a> Outline<'a> {
                 self.mark(&name, &link.children);
             }
             Node::LinkReference(link) => {
-                self.mark(&format!("link {}", link.identifier), &link.children);
+                // `[a][]` and `[a][a]` are the same to all.
+                let is_short = self.is_mdc && link.reference_kind == ReferenceKind::Shortcut;
+                self.mark(
+                    &format!("link {} {is_short}", link.identifier),
+                    &link.children,
+                );
             }
             Node::Image(image) => {
                 let name = format!("image {} {:?} {}", image.url, image.title, image.alt);
                 self.mark(&name, &[]);
+                if self.is_kramdown {
+                    // Marks in it are part of the text there.
+                    let written = self.written(node).split("](").next();
+                    self.text += &spaced(written.unwrap_or_default());
+                }
             }
             Node::ImageReference(image) => {
                 self.mark(&format!("image {} {}", image.identifier, image.alt), &[]);
             }
             Node::FootnoteReference(note) => self.mark(&format!("note {}", note.identifier), &[]),
-            Node::Definition(definition) => self.definitions.push(format!(
-                "{} {} {:?}",
-                definition.identifier, definition.url, definition.title
-            )),
+            Node::Definition(definition) => {
+                // Jekyll only sees those in one line.
+                let is_long = self.is_kramdown && self.written(node).trim().contains('\n');
+                self.definitions.push(format!(
+                    "{} {} {:?} {is_long}",
+                    definition.identifier, definition.url, definition.title
+                ));
+            }
             Node::FootnoteDefinition(note) => {
-                let mut inside = Outline::new(self.source, self.is_kramdown);
+                let mut inside = Outline::new(
+                    self.source,
+                    Dialect {
+                        is_mdx: false,
+                        is_mdc: self.is_mdc,
+                        is_kramdown: self.is_kramdown,
+                    },
+                );
                 inside.all(&note.children);
                 let text = format!("{} {}", note.identifier, spaced(&inside.text));
                 self.definitions.push(text);
@@ -506,6 +711,7 @@ mod tests {
 
     const MARKDOWN: Dialect = Dialect {
         is_mdx: false,
+        is_mdc: false,
         is_kramdown: false,
     };
 
@@ -536,7 +742,7 @@ mod tests {
                 "::a\n---\nb: 1\n---\n  :::c\n  d\n  :::\n::\n",
                 "::a\n---\n\nb: 1\n---\n\n:::c\nd\n:::\n\n::\n",
             ),
-            (":::a\n* b\n:::\n", ":::a\n\n- b\n  :::\n"),
+            (":::a\n* b\n:::\n", ":::a\n\n- b\n\n:::\n"),
         ] {
             assert!(is_same(before, after, false), "{after}");
         }
@@ -597,6 +803,16 @@ mod tests {
                 "```js\n// [!code highlight]\na(\n  b, c)\n```\n",
             ),
             ("~a~\n", "~~a~~\n"),
+            ("a\nb\n===\n", "# a b\n"),
+            ("## a  b\n", "## a b\n"),
+            (
+                "```ts\nconst {a} = b\n//     ^?\n```\n",
+                "```ts\nconst { a } = b;\n//     ^?\n```\n",
+            ),
+            (
+                "```js \"a('b')\"\na('b')\n```\n",
+                "```js \"a('b')\"\na(\"b\");\n```\n",
+            ),
             ("3) a\n4) b\n", "3. a\n4. b\n"),
             // A tag can be any text.
             ("{% a %}\n- - -\n", "{% a %}\n---\n"),
@@ -660,6 +876,18 @@ mod tests {
     }
 
     #[test]
+    fn nuxt_takes_no_short_references() {
+        let (before, after) = ("[a][]\n\n[a]: /b\n", "[a]\n\n[a]: /b\n");
+        let mdc = Dialect {
+            is_mdc: true,
+            ..MARKDOWN
+        };
+        assert!(super::is_same(before, after, MARKDOWN));
+        assert!(!super::is_same(before, after, mdc));
+        assert!(super::is_same(before, "[a][a]\n\n[a]: /b\n", mdc));
+    }
+
+    #[test]
     fn jekyll_reads_some_of_it_in_another_way() {
         let kramdown = Dialect {
             is_kramdown: true,
@@ -668,11 +896,45 @@ mod tests {
         for (before, after) in [
             ("- a\n- b\n\n- c\n", "- a\n\n- b\n\n- c\n"),
             ("1) a\n", "1. a\n"),
+            ("[a]: /b\n\n[a]\n", "[a]:\n  /b\n\n[a]\n"),
+            ("a\nb | c\n", "a b | c\n"),
+            ("- a\n\n^\n\n* b\n", "- a\n\n^\n\n- b\n"),
+            ("- a\n  - b\n\n- c\n", "- a\n\n  - b\n\n- c\n"),
+            ("- a\n-\n- b\n", "* a\n*\n* b\n"),
+            ("1. a\n- b\n", "1. a\n\n- b\n"),
+            ("**「b」**c\n", "\\*\\*「b」\\*\\*c\n"),
+            ("` a ` b\n", "`a` b\n"),
+            ("- a\n  - b\n\n    ***\n", "- a\n    - b\n\n      ***\n"),
+            ("a\n***\nb\n", "a\n\n---\n\nb\n"),
+            ("> a\n1. b\n", "> a\n\n1. b\n"),
+            (
+                "{::comment}\na *b*\n{:/comment}\n",
+                "{::comment}\na _b_\n{:/comment}\n",
+            ),
             ("a  \nb\n", "a\\\nb\n"),
         ] {
             assert!(super::is_same(before, after, MARKDOWN), "{after}");
             assert!(!super::is_same(before, after, kramdown), "{after}");
         }
+        for (before, after) in [
+            (
+                "| a |\n|---|\n| `b || c` |\n",
+                "| a |\n| --- |\n| `b |  | c` |\n",
+            ),
+            (
+                "<div>\n\n    <p>a</p>\n\n</div>\n",
+                "<div>\n\n```\n<p>a</p>\n```\n\n</div>\n",
+            ),
+            ("<div>\n\n*a*\n\n</div>\n", "<div>\n\n_a_\n\n</div>\n"),
+        ] {
+            assert!(!super::is_same(before, after, kramdown), "{after}");
+        }
+        let markdown = "<div markdown=\"1\">\n\n*a*\n\n</div>\n";
+        assert!(super::is_same(
+            markdown,
+            &markdown.replace('*', "_"),
+            kramdown
+        ));
         let (before, after) = ("* a\n* b\n\n* c  \nd\n", "- a\n- b\n\n- c  \n  d\n");
         assert!(super::is_same(before, after, kramdown));
     }

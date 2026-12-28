@@ -176,6 +176,11 @@ pub fn steps(code: &str) -> usize {
 
 /// Whether `source` is all of a module, as MDX has it at the start of a paragraph.
 pub fn is_module(source: &str) -> bool {
+    // Reading all of it again for each blank line in it takes long.
+    let count = |signs: &str| source.chars().filter(|ch| signs.contains(*ch)).count();
+    if count("{[(") != count("}])") {
+        return false;
+    }
     let arena = Allocator::default();
     let parsed = Parser::new(&arena, source, SourceType::jsx()).parse();
     !parsed.fatal_error && parsed.diagnostics.is_empty()
