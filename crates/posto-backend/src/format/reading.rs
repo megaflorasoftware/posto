@@ -9,7 +9,6 @@
 use markdown::mdast::{AttributeContent, AttributeValue, Node, ReferenceKind};
 use markdown::{to_mdast, Constructs, MdxSignal, ParseOptions};
 use posto_core::code::{is_module, meaning, steps};
-use posto_core::frontmatter::parse_file;
 use posto_core::protect::without_tags;
 use posto_core::yaml::parse_value;
 use regex::Regex;
@@ -170,7 +169,8 @@ fn kramdown(text: &str) -> Option<Vec<String>> {
     let lines: Vec<_> = text.lines().collect();
     let is_mixed = lines.windows(2).any(|pair| {
         let margin = |line: &str| line.len() - line.trim_start().len();
-        NUMBERED.is_match(pair[0]) && DOTTED.is_match(pair[1]) && margin(pair[0]) >= margin(pair[1])
+        let text = NUMBERED.find(pair[0]).map_or(0, |marker| marker.end());
+        NUMBERED.is_match(pair[0]) && DOTTED.is_match(pair[1]) && margin(pair[1]) < text
             || DOTTED.is_match(pair[0]) && NUMBERED.is_match(pair[1])
             // What's right below HTML, and a table right below a text.
             || pair[0].trim_start().starts_with("</") && (DOTTED.is_match(pair[1]) || NUMBERED.is_match(pair[1]))
@@ -200,6 +200,27 @@ fn kramdown(text: &str) -> Option<Vec<String>> {
                 || is_block(line) && (is_item(above) || above.starts_with(' ')))
     });
     found.push(joined.count().to_string());
+    // HTML at the start of a line isn't in the text above it.
+    let html = lines
+        .iter()
+        .filter(|line| line.trim_start().starts_with('<'));
+    found.push(html.count().to_string());
+    // Notes, headings with a line of dashes, and tables have to be apart from what's there.
+    let is_text = |line: &str| !line.trim().is_empty();
+    let is_ruler = |line: &str| {
+        let line = line.trim();
+        !line.is_empty() && (line.trim_matches('=').is_empty() || line.trim_matches('-').is_empty())
+    };
+    let near = (1..lines.len()).filter(|at| {
+        let first = at.checked_sub(2).map_or("", |first| lines[first]);
+        let (above, line) = (lines[at - 1], lines[*at]);
+        let has_cells = |line: &str| line.contains('|');
+        is_text(first) && is_text(above) && is_ruler(line)
+            || is_text(above) && line.starts_with("[^")
+            || is_text(above) && is_text(line) && has_cells(above) != has_cells(line)
+            || above.trim_start().starts_with("```") && is_item(line)
+    });
+    found.push(near.count().to_string());
     // Formatters write one before what's no mark to them.
     found.push(text.matches("\\*").count().to_string());
     // Code can have `|` in it there.
@@ -310,24 +331,6 @@ fn meaning_of_code(language: &str, meta: &str, code: &str) -> String {
     if let ("yaml" | "yml", false, Ok(value)) = (language.as_str(), is_by_line, parse_value(code)) {
         return exactly(&format!("{value} {}", meaning(code)));
     }
-    if let ("md" | "markdown" | "mdx", false) = (language.as_str(), is_by_line) {
-        let page = parse_file(code);
-        let mut options = options(language == "mdx", false);
-        let read = |options: &ParseOptions| {
-            let tree = to_mdast(&page.body, options).ok()?;
-            let outline = outline(&tree, &page.body, Dialect::default());
-            Some(format!(
-                "{} {} {outline:?}",
-                steps(code),
-                page.doc.to_value()
-            ))
-        };
-        let outline = read(&options);
-        options.constructs = Constructs::gfm();
-        if let Some(outline) = outline.or_else(|| read(&options)) {
-            return outline;
-        }
-    }
     let lines: Vec<_> = code.lines().map(str::trim_end).collect();
     exactly(&lines.join("\n"))
 }
@@ -351,6 +354,7 @@ fn outline(node: &Node, source: &str, dialect: Dialect) -> (String, Vec<String>)
     let mut outline = Outline::new(source, dialect);
     outline.add(node);
     outline.definitions.sort_unstable();
+    outline.definitions.append(&mut outline.notes);
     outline.definitions.push(outline.code);
     (spaced(&outline.text), outline.definitions)
 }
@@ -364,6 +368,10 @@ struct Outline<'a> {
     is_by_item: bool,
     text: String,
     definitions: Vec<String>,
+    /// Footnotes, which are shown in the order they're in on some sites.
+    notes: Vec<String>,
+    /// Where the text of the item starts that it's in.
+    column: usize,
     /// Imports and exports, which can have blank lines between them or not.
     code: String,
 }
@@ -390,6 +398,12 @@ fn lines(node: &Node) -> (usize, usize) {
         }
         _ => own,
     }
+}
+
+/// What a note or address is called. Not everyone has the same rules for which of them are
+/// the same.
+fn label(label: &Option<String>) -> String {
+    spaced(label.as_deref().unwrap_or_default())
 }
 
 /// Whether each of the nodes has a blank line after it, but for the last.
@@ -421,6 +435,8 @@ impl<'a> Outline<'a> {
             is_by_item: is_kramdown || DEFINITIONS.is_match(source),
             text: String::new(),
             definitions: Vec::new(),
+            notes: Vec::new(),
+            column: 1,
             code: String::new(),
         }
     }
@@ -431,9 +447,34 @@ impl<'a> Outline<'a> {
         place.and_then(|place| self.source.get(place)).unwrap_or("")
     }
 
+    /// The sign of a marked text where that counts: Jekyll doesn't take `_` for one inside a
+    /// word, and turns quotes by what's next to them.
+    fn own_sign(&self, node: &Node) -> &'a str {
+        let written = self.written(node);
+        let Some(place) = node.position().filter(|_| self.is_kramdown) else {
+            return "";
+        };
+        let before = self.source.get(..place.start.offset).unwrap_or_default();
+        let after = self.source.get(place.end.offset..).unwrap_or_default();
+        let inside = written.trim_matches(['*', '_']);
+        let is_near =
+            |ch: Option<char>| ch.is_some_and(|ch| ch.is_alphanumeric() || "-\"'_*".contains(ch));
+        let has_quote = inside.starts_with(['"', '\'']) || inside.ends_with(['"', '\'']);
+        let counts = is_near(before.chars().last()) || is_near(after.chars().next()) || has_quote;
+        written.get(..1).filter(|_| counts).unwrap_or_default()
+    }
+
+    /// How many backslashes the address of a link has, which Hugo keeps in it.
+    fn slashes(&self, node: &Node) -> usize {
+        let written = self.written(node);
+        let address = written.rsplit("](").next().unwrap_or_default();
+        let address = address.split_whitespace().next().unwrap_or_default();
+        address.matches('\\').count()
+    }
+
     /// Whether a list has `1)` and not `1.`.
     fn has_bracket(&self, list: &Node) -> bool {
-        let marker = self.written(list);
+        let marker = self.written(list).trim_start();
         let marker = marker.trim_start_matches(|ch: char| ch.is_ascii_digit());
         marker.starts_with(')')
     }
@@ -544,8 +585,11 @@ impl<'a> Outline<'a> {
                     matches!(node, Node::Text(text)
                         if text.value.contains('\n') || text.value.contains("  "))
                 });
-                if self.is_kramdown && node.position().is_some_and(|at| at.start.column > 1) {
-                    // Its line of dashes only counts at the right place.
+                let start = node.position().map_or(0, |at| at.start.offset);
+                let line = self.source.get(..start).unwrap_or_default();
+                let is_inside = !line.is_empty() && !line.ends_with('\n');
+                if self.is_kramdown && (is_inside || self.written(node).starts_with(' ')) {
+                    // It only counts at the start of the line.
                     self.leaf("lines", &exactly(self.written(node)));
                 }
                 self.block(&format!("h{}{is_long}", heading.depth), &heading.children);
@@ -565,7 +609,11 @@ impl<'a> Outline<'a> {
             }
             Node::ListItem(item) => {
                 let gaps = self.own_gaps(&item.children);
+                let first = item.children.first().and_then(Node::position);
+                let column = first.map_or(self.column, |at| at.start.column);
+                let outer = std::mem::replace(&mut self.column, column);
                 self.block(&format!("item{:?}{gaps}", item.checked), &item.children);
+                self.column = outer;
             }
             Node::Table(table) => self.block(&format!("table{:?}", table.align), &table.children),
             Node::TableRow(row) => self.block("row", &row.children),
@@ -583,7 +631,12 @@ impl<'a> Outline<'a> {
                 value += &marked(meta, &code.value);
                 // The parser doesn't count tabs in lists as others do.
                 let written = self.written(node);
-                let is_inside = code.position.as_ref().is_some_and(|at| at.start.column > 1);
+                let column = code.position.as_ref().map_or(1, |at| at.start.column);
+                let is_inside = column > 1;
+                if self.is_kramdown && is_inside {
+                    // How far it's in from the text of its item is part of it there.
+                    value += &column.saturating_sub(self.column).to_string();
+                }
                 let has_tabs = |line: &str| {
                     let margin = &line[..line.len() - line.trim_start().len()];
                     margin.contains('\t')
@@ -641,8 +694,12 @@ impl<'a> Outline<'a> {
             Node::InlineMath(math) => {
                 self.text += &format!("\u{1}math\u{2}{}\u{3}", exactly(&math.value));
             }
-            Node::Emphasis(marked) => self.mark("em", &marked.children),
-            Node::Strong(marked) => self.mark("strong", &marked.children),
+            Node::Emphasis(marked) => {
+                self.mark(&format!("em{}", self.own_sign(node)), &marked.children);
+            }
+            Node::Strong(marked) => {
+                self.mark(&format!("strong{}", self.own_sign(node)), &marked.children);
+            }
             Node::Delete(marked) => {
                 // With one `~`, only some take it for that.
                 let is_double = self.written(node).starts_with("~~");
@@ -652,19 +709,20 @@ impl<'a> Outline<'a> {
                 // Only some have links of addresses in the text.
                 let kind = self.written(node).chars().next();
                 let kind = kind.filter(|ch| matches!(ch, '[' | '<'));
-                let name = format!("link{kind:?} {} {:?}", link.url, link.title);
+                let slashes = self.slashes(node);
+                let name = format!("link{kind:?} {} {:?} {slashes}", link.url, link.title);
                 self.mark(&name, &link.children);
             }
             Node::LinkReference(link) => {
                 // `[a][]` and `[a][a]` are the same to all.
                 let is_short = self.is_mdc && link.reference_kind == ReferenceKind::Shortcut;
-                self.mark(
-                    &format!("link {} {is_short}", link.identifier),
-                    &link.children,
-                );
+                let label = label(&link.label).to_lowercase();
+                self.mark(&format!("link {label} {is_short}"), &link.children);
             }
             Node::Image(image) => {
-                let name = format!("image {} {:?} {}", image.url, image.title, image.alt);
+                let alt = exactly(&image.alt.replace('\n', " "));
+                let slashes = self.slashes(node);
+                let name = format!("image {} {:?} {alt} {slashes}", image.url, image.title);
                 self.mark(&name, &[]);
                 if self.is_kramdown {
                     // Marks in it are part of the text there.
@@ -673,15 +731,20 @@ impl<'a> Outline<'a> {
                 }
             }
             Node::ImageReference(image) => {
-                self.mark(&format!("image {} {}", image.identifier, image.alt), &[]);
+                let label = label(&image.label).to_lowercase();
+                self.mark(&format!("image {label} {}", image.alt), &[]);
             }
-            Node::FootnoteReference(note) => self.mark(&format!("note {}", note.identifier), &[]),
+            Node::FootnoteReference(note) => {
+                self.mark(&format!("note {}", label(&note.label)), &[]);
+            }
             Node::Definition(definition) => {
                 // Jekyll only sees those in one line.
                 let is_long = self.is_kramdown && self.written(node).trim().contains('\n');
                 self.definitions.push(format!(
                     "{} {} {:?} {is_long}",
-                    definition.identifier, definition.url, definition.title
+                    label(&definition.label).to_lowercase(),
+                    definition.url,
+                    definition.title
                 ));
             }
             Node::FootnoteDefinition(note) => {
@@ -694,8 +757,9 @@ impl<'a> Outline<'a> {
                     },
                 );
                 inside.all(&note.children);
-                let text = format!("{} {}", note.identifier, spaced(&inside.text));
-                self.definitions.push(text);
+                let text = format!("{} {}", label(&note.label), spaced(&inside.text));
+                self.notes.push(text);
+                self.notes.append(&mut inside.notes);
                 self.definitions.append(&mut inside.definitions);
             }
             // Fields aren't part of a body.
@@ -737,7 +801,6 @@ mod tests {
             ),
             ("```js\na( 'b' )\n```\n", "```js\na(\"b\");\n```\n"),
             ("```yaml\na:   [1,2]\n```\n", "```yaml\na: [1, 2]\n```\n"),
-            ("```md\n* a *b*\n```\n", "```md\n- a _b_\n```\n"),
             (
                 "::a\n---\nb: 1\n---\n  :::c\n  d\n  :::\n::\n",
                 "::a\n---\n\nb: 1\n---\n\n:::c\nd\n:::\n\n::\n",
@@ -805,6 +868,15 @@ mod tests {
             ("~a~\n", "~~a~~\n"),
             ("a\nb\n===\n", "# a b\n"),
             ("## a  b\n", "## a b\n"),
+            ("```md\n* a *b*\n```\n", "```md\n- a _b_\n```\n"),
+            ("  6. a\n", "  6) a\n"),
+            ("[a](https://b.c/d+e)\n", "[a](https://b.c/d\\+e)\n"),
+            ("[a][b-c]\n\n[b-c]: /d\n", "[a][b- c]\n\n[b- c]: /d\n"),
+            (
+                "a[^b] c[^d]\n\n[^b]: e\n\n[^d]: f\n",
+                "a[^b] c[^d]\n\n[^d]: f\n\n[^b]: e\n",
+            ),
+            ("a[^b]\n\n[^b]: c\n", "a[^B]\n\n[^B]: c\n"),
             (
                 "```ts\nconst {a} = b\n//     ^?\n```\n",
                 "```ts\nconst { a } = b;\n//     ^?\n```\n",
@@ -902,6 +974,13 @@ mod tests {
             ("- a\n  - b\n\n- c\n", "- a\n\n  - b\n\n- c\n"),
             ("- a\n-\n- b\n", "* a\n*\n* b\n"),
             ("1. a\n- b\n", "1. a\n\n- b\n"),
+            ("non-*b* c\n", "non-_b_ c\n"),
+            ("*\"b\"* c\n", "_\"b\"_ c\n"),
+            (" ## a\n", "## a\n"),
+            ("a\nb[^1]\n[^1]: c\n", "a\nb[^1]\n\n[^1]: c\n"),
+            ("a\n===\nb\n---\n", "a\n===\n\nb\n---\n"),
+            ("a | b\n# c\n", "a | b\n\n# c\n"),
+            ("- a\n  ```\n  b\n  ```\n", "- a\n    ```\n    b\n    ```\n"),
             ("**「b」**c\n", "\\*\\*「b」\\*\\*c\n"),
             ("` a ` b\n", "`a` b\n"),
             ("- a\n  - b\n\n    ***\n", "- a\n    - b\n\n      ***\n"),

@@ -16,9 +16,10 @@ fn pattern(pattern: &str) -> Regex {
     Regex::new(pattern).expect("a pattern")
 }
 
-/// Tags of Hugo, Zola, Jekyll, Eleventy and other templates.
+/// Tags of Hugo, Zola, Jekyll, Eleventy and other templates, and comments of MDX, which some
+/// sites also have in other pages.
 static TAGS: LazyLock<Regex> =
-    LazyLock::new(|| pattern(r"\{\{[\s\S]*?\}\}|\{%[\s\S]*?%\}|\{#[^\n]*?#\}"));
+    LazyLock::new(|| pattern(r"\{\{[\s\S]*?\}\}|\{%[\s\S]*?%\}|\{#[^\n]*?#\}|\{/\*[\s\S]*?\*/\}"));
 
 /// Formulas, which some sites have. A `$` with a space next to it is money.
 static MATH: LazyLock<Regex> = LazyLock::new(|| {
@@ -47,7 +48,8 @@ static ATTRIBUTES: LazyLock<Regex> =
     LazyLock::new(|| pattern(r"(?m)^([ \t]*)(\{(?:[:.#]|[\w-]+=)[^{}\n]*\})[ \t]*\r?$"));
 
 /// Those in a line: `[a](b){:target="_blank"}`.
-static INLINE_ATTRIBUTES: LazyLock<Regex> = LazyLock::new(|| pattern(r"\{[:#.][^{}\n]*\}"));
+static INLINE_ATTRIBUTES: LazyLock<Regex> =
+    LazyLock::new(|| pattern(r"\{(?:[:.#]|[\w-]+=)[^{}\n]*\}"));
 
 static ROWS: LazyLock<Regex> = LazyLock::new(|| pattern(r"(?m)^[ \t>]*\|"));
 
@@ -65,8 +67,12 @@ static QUOTES: LazyLock<Regex> = LazyLock::new(|| pattern(r"(?m)^[ \t]*(?:>[ \t]
 /// All of the quotes that a line is in.
 static QUOTE: LazyLock<Regex> = LazyLock::new(|| pattern(r"^[ \t]*(?:>[ \t]?)*>"));
 
+/// The start or end of a piece of code.
+static FENCES: LazyLock<Regex> =
+    LazyLock::new(|| pattern(r"(?m)^(?:[ \t>]|[-*+][ \t]|\d+[.)][ \t])*(?:`{3,}[^`\n]*|~{3,}.*)$"));
+
 /// Signs that some make another of, unless there's a backslash before them.
-static ESCAPES: LazyLock<Regex> = LazyLock::new(|| pattern(r#"\\["'{}:.$|^~=<-]"#));
+static ESCAPES: LazyLock<Regex> = LazyLock::new(|| pattern(r#"\\(?:["'{}:$|^~=<&-]|\.\w?)"#));
 
 /// What says which language code is in. Without knowing it, nothing formats that.
 static LANGUAGES: LazyLock<Regex> = LazyLock::new(|| {
@@ -104,6 +110,9 @@ static OTHERS: LazyLock<Regex> =
 /// Lines that mean something by how they start, to Hugo and Jekyll.
 static STARTS: LazyLock<Regex> =
     LazyLock::new(|| pattern(r"^[ \t]*(?:[:~][ \t]+\S|\*\[[^\]\n]+\]:)"));
+
+/// What Zola also takes for a definition.
+static NEAR_STARTS: LazyLock<Regex> = LazyLock::new(|| pattern(r"(?m)^[ \t]*[:~][^:~\s]"));
 
 /// The most that Markdown has before a line without it meaning anything.
 const MARGIN: usize = 3;
@@ -197,15 +206,38 @@ impl Line {
         &text[self.range.start + self.indent..self.range.end]
     }
 
-    /// Whether it's in something else at another place. Containers can be anywhere
-    /// that isn't code, but what's below a list isn't part of it, and MDC doesn't take a
-    /// line for the end of one if it's indented.
+    /// What has to stay of it. Fields of a component have a meaning by how far in they are.
+    fn meaning(&self, text: &str) -> String {
+        let (first, fields) = match self.text(text).split_once('\n') {
+            Some((first, fields)) if self.kind == Kind::Container => (first, fields),
+            _ => return plain(self.text(text)),
+        };
+        let is_blank = |line: &&str| line.trim().is_empty();
+        let own = |line: &str| {
+            let margin = line.len() - line.trim_start().len();
+            line[margin.min(self.indent)..].trim_end().to_string()
+        };
+        let lines: Vec<_> = fields.lines().collect();
+        // The dashes around them can have blank lines next to them.
+        let [open, inside @ .., close] = &lines[..] else {
+            return plain(self.text(text));
+        };
+        let start = inside.iter().take_while(|line| is_blank(line)).count();
+        let end = inside
+            .iter()
+            .rev()
+            .take_while(|line| is_blank(line))
+            .count();
+        let inside = inside.get(start..inside.len() - end).unwrap_or_default();
+        let lines = [open].into_iter().chain(inside).chain([close]);
+        let lines: Vec<_> = lines.map(|line| own(line)).collect();
+        format!("{}\n{}", plain(first), lines.join("\n"))
+    }
+
+    /// Whether it's in something else at another place. In MDC, a container ends where it's
+    /// as far in as it started.
     fn is_moved_to(&self, indent: usize) -> bool {
-        match self.kind {
-            Kind::Container if self.indent == 0 => indent > 0,
-            Kind::Container => self.indent <= MARGIN && indent > MARGIN,
-            _ => self.indent != indent,
-        }
+        self.indent != indent
     }
 }
 
@@ -291,6 +323,10 @@ fn plain(tag: &str) -> String {
         }
         plain.push(if ch == '`' { ch } else { '"' });
     }
+    if quote.is_some() {
+        // It's an apostrophe, or a mistake.
+        return tag.trim().to_string();
+    }
     // Only right inside of it, as `> }}` ends nothing.
     for (open, close) in [
         ("{{<", ">}}"),
@@ -355,15 +391,13 @@ fn definitions(text: &str) -> Vec<String> {
         let above = lines[..at].iter().rev().find(|line| !is_blank(line));
         let mut own: String = letters(above.map_or("", |above| above)).collect();
         own.push(':');
-        // In a list, one that's this far in is text.
+        // How far in it is says whether it's one, and what it's in.
         let margin = &line[..line.len() - line.trim_start().len()];
         let width: usize = margin
             .chars()
             .map(|ch| if ch == '\t' { 4 } else { 1 })
             .sum();
-        if width > MARGIN {
-            own += &width.to_string();
-        }
+        own += &width.to_string();
         // With two blank lines between them, some take it for text.
         let blank = lines[..at].iter().rev().take_while(|line| is_blank(line));
         own.push_str(&".".repeat(blank.count().min(2)));
@@ -393,6 +427,20 @@ fn borders(text: &str) -> (usize, usize) {
         above = line;
     }
     (rows, no_items)
+}
+
+/// How many headings, containers and pieces of HTML have a blank line above them. Without
+/// it, some take them for a part of what's there.
+fn apart(text: &str) -> usize {
+    static BLOCKS: LazyLock<Regex> =
+        LazyLock::new(|| pattern(r"^[ \t>]*(?:#{1,6}[ \t]|:{2,}\w|<[!/\w])"));
+    let mut is_apart = true;
+    let mut count = 0;
+    for line in text.lines() {
+        count += usize::from(is_apart && BLOCKS.is_match(line));
+        is_apart = line.trim_matches([' ', '\t', '>', '\r']).is_empty();
+    }
+    count
 }
 
 /// The lines of a text that look like items of a list.
@@ -452,27 +500,32 @@ impl Items {
     }
 }
 
-/// How many lines of text start further to the left than the one right above them, which
+/// How many lines of text start further to the left than the heading or so above them, which
 /// can be out of the list that's in, or not. Parsers have that wrong now and then.
 fn dedents(text: &str) -> usize {
+    // A text goes on in the next line, wherever that starts.
+    static CLOSED: LazyLock<Regex> = LazyLock::new(|| {
+        pattern(r"^\s*(?:-+|=+|\*{3,}|_{3,}|#{1,6}(?:\s.*)?|\|.*|(?:```|~~~).*)\s*$")
+    });
     let mut above = None;
     let mut dedents = 0;
     for line in text.lines() {
         let margin = line.len() - line.trim_start().len();
         let is_text = !line.trim().is_empty() && !ITEMS.is_match(line);
         dedents += usize::from(is_text && above.is_some_and(|above| above > margin));
-        // What's in a container can be anywhere.
-        let is_tag = line.trim_start().starts_with([':', '{']);
-        above = (!line.trim().is_empty() && !is_tag).then_some(margin);
+        above = CLOSED.is_match(line).then_some(margin);
     }
     dedents
 }
 
 /// Where the attributes of blocks are: in how many quotes, and how much further in than
-/// what's above them, as in a list they can be for that or for its last item.
+/// what's above them, as in a list they can be for that or for its last item. Shortcodes
+/// that are Markdown go by the same.
 fn places(text: &str) -> Vec<(usize, isize)> {
     let mut above = 0;
     let mut places = Vec::new();
+    // Tags in a list, for what's below them.
+    let mut is_tag = false;
     for line in text.lines() {
         let quote = QUOTE.find(line).map_or("", |quote| quote.as_str());
         let rest = &line[quote.len()..];
@@ -484,6 +537,15 @@ fn places(text: &str) -> Vec<(usize, isize)> {
         let width = isize::try_from(width).unwrap_or(isize::MAX);
         if ATTRIBUTES.is_match(rest) {
             places.push((quote.matches('>').count(), width - above));
+        }
+        if line.trim().is_empty() {
+            continue;
+        }
+        if std::mem::replace(
+            &mut is_tag,
+            width > 0 && rest.trim_start().starts_with("{{%"),
+        ) {
+            places.push((0, width - above));
         }
         above = width;
     }
@@ -540,8 +602,8 @@ fn harm_outside(before: &str, after: &str) -> Option<&'static str> {
         let mut left = lines(after, &are).into_iter();
         // Wrapping can leave a tag of a text on a line by itself, so there can be more.
         lines(before, &were).iter().all(|line| {
-            let was = plain(line.text(before));
-            let same = left.find(|other| plain(other.text(after)) == was);
+            let was = line.meaning(before);
+            let same = left.find(|other| other.meaning(after) == was);
             same.is_some_and(|other| {
                 let is_attributes = line.kind == Kind::Attributes;
                 !line.is_moved_to(other.indent)
@@ -578,12 +640,30 @@ fn harm_outside(before: &str, after: &str) -> Option<&'static str> {
     let keeps_escapes = || {
         let (was, is) = (escapes(before), escapes(after));
         let kept = |(sign, count): (&&str, &usize)| is.get(*sign).is_some_and(|now| now >= count);
-        // Before a dash, a new one changes what that's made into.
-        was.iter().all(kept) && (was.contains_key(r"\-") || !is.contains_key(r"\-"))
+        // Where they're made into other signs, or are part of an address, a new one also
+        // changes that.
+        let is_new = |sign: &&str| {
+            let counts = matches!(sign.as_bytes()[1], b'-' | b':' | b'"' | b'\'') || sign.len() > 2;
+            counts && is[*sign] > was.get(*sign).copied().unwrap_or_default()
+        };
+        was.iter().all(kept) && !is.keys().any(is_new)
     };
-    let checks: [(&str, &dyn Fn() -> bool); 12] = [
+    let count = |pattern: &Regex, text: &str| pattern.find_iter(text).count();
+    let checks: [(&str, &dyn Fn() -> bool); 16] = [
         ("backslashes", &keeps_escapes),
         ("spaces", &|| spaces(before) == spaces(after)),
+        // One that's still open is closed at the end of the page, where it wasn't meant to be.
+        ("lines that start like definitions", &|| {
+            count(&NEAR_STARTS, before) == count(&NEAR_STARTS, after)
+        }),
+        ("fences", &|| {
+            count(&FENCES, before) == count(&FENCES, after)
+        }),
+        // Wrapping can put one on a line of its own.
+        ("components", &|| {
+            count(&ALONE, before) >= count(&ALONE, after)
+        }),
+        ("blank lines", &|| apart(before) <= apart(after)),
         ("the end of lists", &|| dedents(before) >= dedents(after)),
         ("definitions", &|| definitions(before) == definitions(after)),
         ("attributes", &|| attributes(before) == attributes(after)),
@@ -842,7 +922,7 @@ mod tests {
         );
         same(
             "::card\n  :::a\n  B\n  :::\n::\n",
-            "::card\n\n:::a\nB\n:::\n\n::\n",
+            "::card\n\n  :::a\n  B\n  :::\n\n::\n",
         );
         // One in a text can end up on a line of its own.
         same("Some text {{ here }} is.\n", "Some text\n{{ here }}\nis.\n");
@@ -973,6 +1053,16 @@ mod tests {
         same("1. a\n1. b\n", "1. a\n2. b\n");
         other("1. a\n   ---\n   b\n", "1. a\n   ---\n b\n");
         same("  :::a\n  b\n  :::\n", "  :::a\nb\n  :::\n");
+        other("a\n\n<!-- b -->\n", "a\n<!-- b -->\n");
+        other("a\n\n```\nb\n", "a\n\n```\nb\n```\n");
+        same("~~~\nb\n~~~\n", "```\nb\n```\n");
+        other("a :b{c=\"d e\"}\n", "a\n:b{c=\"d e\"}\n");
+        other("a [b]{c=\"d e\"}\n", "a [b]{c=\"d\ne\"}\n");
+        other("a :b\n", "a\n:b c\n");
+        same("# A\n:b:`c`\n", "# A\n\n:b:`c`\n");
+        other("a wouldn't\n", "a wouldn\\'t\n");
+        other("https://a.b\n", "https://a\\.b\n");
+        same("In 1986.\n", "In 1986\\.\n");
         other("a\n\n\n: b\n", "a\n\n: b\n");
         other("a|b\n-|-\n", "a|b\n\n-|-\n");
         other("|\u{a0}|\n", "| |\n");
@@ -982,6 +1072,21 @@ mod tests {
         other("a\n\n*\n", "a\n\n-\n");
         other("+ a\n::b\n\n::\n\n* c\n", "- a\n::b\n\n::\n\n- c\n");
         same("a | b\n-|-\n", "| a | b |\n| --- | --- |\n");
+    }
+
+    #[test]
+    fn components_of_mdc_stay_as_they_are() {
+        let fields = "::a\n---\nb:\n  c: 'd'\n  e: |\n    f\n     g\n---\n::\n";
+        same(fields, fields);
+        same(fields, &fields.replace("---\nb", "---\n\nb"));
+        other(fields, &fields.replace("  c", "c"));
+        other(fields, &fields.replace("     g", "    g"));
+        let nested = "::a\n\n  ::b\n  x\n\n    ::c\n    y\n    ::\n  ::\n::\n";
+        other(nested, &nested.replace("  ::b\n  x", "::b\nx"));
+        other("::a{b='c\"}\n::\n", "::a{b=\"c\"}\n::\n");
+        let protected = Protected::new(fields, false).unwrap();
+        assert_eq!(protected.restore(&protected.text).as_deref(), Some(fields));
+        other("## A {/*b*/}\n", "## A {/_b_/}\n");
     }
 
     #[test]
