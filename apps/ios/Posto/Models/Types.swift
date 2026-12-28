@@ -404,7 +404,6 @@ struct FilenameState: Codable, Hashable, Sendable {
 struct BodyState: Codable, Hashable, Sendable {
     let kind: String
     let text: String
-    let componentBlocks: Bool
     var isMarkdown: Bool { kind != "plain" }
 }
 
@@ -677,30 +676,6 @@ struct LibraryAsset: Codable, Hashable, Identifiable, Sendable {
         case metadataPath = "id"
         case entryId, name, imagePath, imageUrl
     }
-}
-
-struct ComponentRef: Codable, Hashable, Identifiable, Sendable {
-    let name: String
-    let path: String
-    let relativePath: String
-    var id: String { path }
-}
-
-struct ComponentList: Codable, Sendable {
-    let components: [ComponentRef]
-}
-
-struct ComponentFormView: Codable, Sendable {
-    let name: String
-    let fields: [FieldView]
-    let values: JSONValue
-    let errors: [String: String]
-    let dates: [String: DateControl]
-    let slots: [String]
-    let hasDefaultSlot: Bool
-    let slotTexts: [SlotText]?
-    /// The component declares its props, so the form covers every option.
-    var typed: Bool? = nil
 }
 
 struct CollectionSettings: Codable, Sendable {

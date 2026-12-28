@@ -236,3 +236,35 @@ fn a_component_among_text_has_a_form_too() {
         "{saved}"
     );
 }
+
+#[test]
+fn an_app_that_follows_the_updates_has_the_page_as_it_is() {
+    let text = format!("{IMPORTS}One\n\n<Card title=\"A\" />\n\nTwo\n");
+    let mut session = Site::new().open(&text);
+    let mut shown: Vec<Block> = Vec::new();
+    let mut follow = |update: Update| {
+        if let Some(Patch { from, to, with }) = update.blocks {
+            shown.splice(from..to, with);
+        }
+        shown.clone()
+    };
+    assert_eq!(follow(ask(&mut session, json!({"op": "draw"}))).len(), 3);
+    // What's around it is read again, which changes how everything looks.
+    let read = session.reading(true).read();
+    session.set_surroundings(read);
+    assert_eq!(follow(ask(&mut session, json!({"op": "refresh"}))).len(), 3);
+    let read = session
+        .set_context(BodyContext::clone(&session.context))
+        .read();
+    session.set_surroundings(read);
+    assert_eq!(follow(ask(&mut session, json!({"op": "refresh"}))).len(), 3);
+    follow(ask(
+        &mut session,
+        json!({"op": "select", "anchor": 4, "head": 4}),
+    ));
+    let shown = follow(ask(&mut session, json!({"op": "key", "key": "Enter"})));
+    assert_eq!(shown.len(), 4);
+    assert!(ask(&mut session, json!({"op": "refresh"})).blocks.is_none());
+    let all = ask(&mut session, json!({"op": "draw"})).blocks.unwrap();
+    assert_eq!(shown, all.with);
+}

@@ -182,6 +182,8 @@ pub struct BodySession {
     composition: u64,
     /// The blocks the app has, with what their nodes are called.
     drawn: Vec<Drawn>,
+    /// They all look different now, as what they show was read again.
+    stale: bool,
     events: Vec<Event>,
 }
 
@@ -475,6 +477,7 @@ impl BodySession {
             composing: None,
             composition: 0,
             drawn: Vec::new(),
+            stale: false,
             events: Vec::new(),
         };
         session.ids.update(&session.state.doc);
@@ -498,7 +501,7 @@ impl BodySession {
         self.context = Arc::new(context);
         self.shortcodes = Arc::new(shortcodes);
         self.facts.clear();
-        self.drawn.clear();
+        self.stale = true;
         if syntax != self.syntax {
             let body = self.body();
             let loaded = LoadedBody::load(&body, &syntax);
@@ -535,7 +538,7 @@ impl BodySession {
         self.around = read;
         self.read_once = true;
         self.facts.clear();
-        self.drawn.clear();
+        self.stale = true;
         let mut transaction = self.state.tr();
         let slots = components::slots(&self.around.components);
         transaction.meta.mdx_schemas = Some(Arc::new(slots));
@@ -1428,8 +1431,8 @@ impl BodySession {
             now.push((node.clone(), names.finish()));
             position = end;
         }
-        let same =
-            |(a, b): &(&(Arc<Node>, u64), &(Arc<Node>, u64))| Arc::ptr_eq(&a.0, &b.0) && a.1 == b.1;
+        let stale = std::mem::take(&mut self.stale);
+        let same = |(a, b): &(&Drawn, &Drawn)| !stale && Arc::ptr_eq(&a.0, &b.0) && a.1 == b.1;
         let head = self.drawn.iter().zip(&now).take_while(same).count();
         let rest = self.drawn.len().min(now.len()) - head;
         let tail = (self.drawn.iter().rev().zip(now.iter().rev()))

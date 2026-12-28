@@ -393,22 +393,21 @@ final class DocumentModel {
     @ObservationIgnored private weak var owner: RepoModel?
     let engine: Engine
     private(set) var view: DocumentView
-    /// Body and raw text as the editor shows them. The engine bumps
-    /// `revision` when content changes underneath (pull, branch switch, raw
-    /// edits); only then is local text replaced, so typing is never undone.
-    var bodyText: String
+    /// Raw text as the editor shows it. The engine bumps `revision` when
+    /// content changes underneath (pull, branch switch, raw edits); only then
+    /// is local text replaced, so typing is never undone. The body's text is
+    /// with its page (`PageModel`), which goes by the same number.
     var rawText: String
     var renameError: String?
-    private var pendingBody: String?
+    /// Has the page hand over what was typed in it.
+    @ObservationIgnored var takesBody: (() async -> Void)?
     private var pendingRaw: String?
-    private var bodyTask: Task<Void, Never>?
     private var rawTask: Task<Void, Never>?
 
     init(repo: RepoModel, view: DocumentView) {
         owner = repo
         engine = repo.engine
         self.view = view
-        bodyText = view.body?.text ?? ""
         rawText = view.raw ?? ""
     }
 
@@ -427,7 +426,6 @@ final class DocumentModel {
         let replaced = next.revision != view.revision || next.session != view.session || next.tab != view.tab
         view = next
         if replaced {
-            bodyText = next.body?.text ?? ""
             rawText = next.raw ?? ""
         }
     }
@@ -438,9 +436,8 @@ final class DocumentModel {
 
     /// Sends any debounced text and waits for the write.
     func flush() async {
-        bodyTask?.cancel()
         rawTask?.cancel()
-        await sendBody()
+        await takesBody?()
         await sendRaw()
         try? await engine.run("doc.flush")
     }
@@ -450,22 +447,10 @@ final class DocumentModel {
         if let next: DocumentView = try? await engine.call("doc.setTab", ["tab": .string(tab)]) { apply(next) }
     }
 
-    func bodyChanged(_ text: String) {
-        guard text != bodyText || pendingBody != nil else { return }
-        bodyText = text
-        pendingBody = text
-        view.saveState = "saving"
-        bodyTask?.cancel()
-        bodyTask = Task {
-            try? await Task.sleep(for: .milliseconds(250))
-            guard !Task.isCancelled else { return }
-            await sendBody()
-        }
-    }
+    func bodyIsChanging() { view.saveState = "saving" }
 
-    private func sendBody() async {
-        guard let text = pendingBody else { return }
-        pendingBody = nil
+    /// The body of the page, imports and all.
+    func saveBody(_ text: String) async {
         if let result: JSONValue = try? await engine.call("doc.setBody", ["session": .number(Double(view.session)), "text": .string(text)]),
            let state = result["saveState"]?.stringValue {
             view.saveState = state
@@ -615,6 +600,8 @@ final class MetadataFormModel: FormSink {
     var errors: [String: String]
     var dates: [String: DateControl]
     var inherited: [String: String]?
+    /// After every edit, once its values are here.
+    @ObservationIgnored var onEdit: (() async -> Void)?
 
     init(engine: Engine, target: String, fields: [FieldView], values: JSONValue, errors: [String: String], dates: [String: DateControl], inherited: [String: String]? = nil) {
         self.engine = engine
@@ -638,5 +625,6 @@ final class MetadataFormModel: FormSink {
         errors = next.errors
         dates = next.dates
         inherited = next.inherited
+        if let onEdit { Task { await onEdit() } }
     }
 }

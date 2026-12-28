@@ -11,20 +11,15 @@ import type { EditorTab } from "../../../../packages/editor/src/editorTabs";
 import {
   collectionOrder,
   collectionSettings,
-  componentFormStore,
-  componentFormView,
+  propsFormStore,
   deploymentRing,
   deploymentStatus,
-  finishComponent,
   listCdnImages,
-  listComponents,
-  openComponentAt,
-  openComponentForm,
+  openPropsForm,
   saveCollectionOrder,
   saveCdnCredential,
   saveCollectionSettings,
   saveFieldTemplate,
-  type SlotText,
 } from "./extras";
 import type { FieldTemplateSchema } from "@posto/core/site/config";
 import type { CdnSource } from "@posto/core/media/sources";
@@ -98,7 +93,7 @@ function formFor(target: string): { store: FormStore | null; document: boolean }
     if (!editor) throw new Error("No image is being edited");
     return { store: editor.form, document: false };
   }
-  if (target === "component") return { store: componentFormStore(), document: false };
+  if (target === "component") return { store: propsFormStore(), document: false };
   if (target === "reference") return { store: referenceDraftForm(), document: false };
   if (target.startsWith("import:")) {
     return { store: requireMedia().importDraft(Number(target.slice(7))).form, document: false };
@@ -322,16 +317,16 @@ const methods: Record<string, Method> = {
     requireRepo()
       .requireDocument()
       .bodyMediaValue(args.absolutePath as string),
-  // The markdown for media picked into the body; a library image brings
-  // its alt text, as on desktop.
-  "doc.bodyMediaSnippet": async (args) => {
+  // Media picked into the body; a library image brings its alt text, as on
+  // desktop.
+  "doc.bodyMediaPick": async (args) => {
     const document = requireRepo().requireDocument();
     const absolutePath = (args.absolutePath as string | null) ?? null;
     const url = (args.url as string | null) ?? null;
     const alt =
       (args.alt as string | null) ??
       (await requireMedia().libraryImageAlt({ path: absolutePath, url }));
-    return document.bodyMediaSnippet({
+    return document.bodyMediaPick({
       absolutePath,
       url,
       kind: (args.kind as string | null) ?? null,
@@ -339,6 +334,7 @@ const methods: Record<string, Method> = {
       label: (args.label as string | null) ?? null,
     });
   },
+  "doc.bodyContext": () => requireRepo().requireDocument().bodyContext(),
 
   // Field edits on any form.
   "form.edit": (args) =>
@@ -616,32 +612,13 @@ const methods: Record<string, Method> = {
   "preview.route": () => previewRoute(requireRepo()),
   "preview.fileForRoute": (args) => requireRepo().fileForRoute(args.route as string),
 
-  // Cards and pills in the body editor.
-  "body.embeds": (args) =>
-    requireRepo()
-      .requireDocument()
-      .bodyEmbeds(args.text as string),
   // The image-library entry a body image shows, for its library editor.
   "body.imageAsset": (args) => requireMedia().bodyImageAsset(args.src as string),
 
-  // MDX components.
-  "components.list": () => listComponents(requireRepo()),
-  "components.openAt": (args) =>
-    openComponentAt(
-      requireRepo(),
-      args.text as string,
-      args.offset as number,
-      typeof args.start === "number" ? args.start : undefined,
-    ),
-  "components.open": (args) =>
-    openComponentForm(requireRepo(), args.name as string, args.path as string),
-  "components.view": () => componentFormView(),
-  "components.finish": (args) =>
-    finishComponent(
-      requireRepo(),
-      (args.slots as SlotText[] | undefined) ?? undefined,
-      args.inline === true,
-    ),
+  // The props of a component in the body, as Rust describes them.
+  "components.form": (args) =>
+    openPropsForm(requireRepo(), args.form as Parameters<typeof openPropsForm>[1]),
+  "components.values": () => propsFormStore().values(),
 };
 
 function scopeLabel(current: RepoSession): string | null {

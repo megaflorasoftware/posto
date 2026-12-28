@@ -2,14 +2,19 @@
 // methods Swift calls, with the same JSON envelopes.
 import { beforeAll, describe, expect, it, vi } from "vitest";
 import type { Collection, Field, MediaEntry } from "@posto/core/site/config";
-import { changeDemoProject, defineDemoComponent } from "../../../../packages/ipc/src/mockProject";
-import { scanBodyEmbeds } from "../src/bodyEmbeds";
+import { changeDemoProject } from "../../../../packages/ipc/src/mockProject";
 
 const scope = globalThis as unknown as Record<string, unknown>;
 scope.window = globalThis;
 
 type Envelope = { ok?: unknown; error?: string };
 let run: (method: string, args: Record<string, unknown>) => Promise<Envelope>;
+
+async function openBlogPost() {
+  const view = await call<{ tree: TreeNode[] }>("repo.view");
+  const blog = view.tree.find((node) => node.label === "Writing")!;
+  await call("doc.open", { key: blog.files[0].key });
+}
 
 /** Waits out the save queue, including a template rename queued after it,
  * and returns the open document's current path. */
@@ -164,122 +169,98 @@ describe("repository session", () => {
     if (/^\d{4}-\d{2}-\d{2}$/.test(original)) expect(stored).toBe("2024-03-09");
   });
 
-  it("keeps MDX imports out of the body and drops unused ones", async () => {
+  it("hands the whole body to Rust, and takes it back as it is", async () => {
     const view = await call<{ tree: TreeNode[] }>("repo.view");
     const file = allFiles(view.tree).find((candidate) => candidate.name === "mdx-demo.mdx")!;
-    const document = await call<{ body: { text: string } }>("doc.open", { key: file.key });
-    expect(document.body.text).not.toMatch(/^import /m);
-    await call("doc.setBody", { text: "Just prose now." });
-    const raw = await call<string>("backend.invoke", {
-      command: "read_text_file",
-      args: { path: await settledPath() },
-    });
-    expect(raw).toContain("Just prose now.");
-    expect(raw).not.toMatch(/^import Callout/m);
+    await call("doc.open", { key: file.key });
+    type Opening = { context: Record<string, unknown>; body: string };
+    const { context, body } = await call<Opening>("doc.bodyContext");
+    expect(body).toMatch(/^import Callout/m);
+    expect(context).toMatchObject({ root: "/mock/site", project: { type: "astro" } });
+    expect(context.path).toBe(await settledPath());
+    expect(context.values).toHaveProperty("title");
+    await call("doc.setBody", { text: `${body}\nMore.\n` });
+    const args = { path: await settledPath() };
+    const saved = await call<string>("backend.invoke", { command: "read_text_file", args });
+    expect(saved.endsWith(`${body}\nMore.\n`)).toBe(true);
   });
 
-  it("edits an existing component's props in place", async () => {
-    const view = await call<{ tree: TreeNode[] }>("repo.view");
-    const file = allFiles(view.tree).find((candidate) => candidate.name === "with-slug.mdx");
-    const key = file?.key ?? allFiles(view.tree).find((c) => c.name.endsWith(".mdx"))!.key;
-    await call("doc.open", { key });
-    const text = 'Intro\n\n<Callout tone="info" extra={x}>\nBody\n</Callout>\n';
-    const form = await call<{ name: string; values: Record<string, unknown> }>(
-      "components.openAt",
-      {
-        text,
-        offset: text.indexOf("tone"),
-      },
+  it("edits the props that Rust describes, with the document's media", async () => {
+    await openBlogPost();
+    const form = {
+      fields: [
+        { name: "src", type: "string", required: true },
+        { name: "roles", type: "string", label: "roles" },
+        {
+          name: "media",
+          type: "reference",
+          options: { collection: "media", idScheme: "framework" },
+        },
+        { name: "spread-0", type: "string", label: "(spread)" },
+      ],
+      values: { src: "/images/photo.jpg", "spread-0": "{...rest}" },
+      placeholders: { roles: "Role[]" },
+      readOnly: ["spread-0"],
+      required: ["src"],
+    };
+    type Shown = { name: string } & Record<string, unknown>;
+    const { fields } = await call<{ fields: Shown[] }>("components.form", { form });
+    const [src, roles, media, spread] = fields;
+    expect(src).toMatchObject({ chooseImage: true, required: true, locked: false });
+    expect(roles).toMatchObject({ placeholder: "Role[]", required: false });
+    expect(media).toMatchObject({ type: "reference", imageLibrary: "media" });
+    expect(spread.locked).toBe(true);
+    const target = { form: "component", path: ["src"] };
+    const preview = await call<{ path: string }>("form.imagePreview", {
+      ...target,
+      value: "/images/photo.jpg",
+    });
+    expect(preview.path).toMatch(/public\/images\/photo\.jpg$/);
+    const choices = await call<{ media: unknown }>("form.imageChoices", target);
+    expect(choices.media).not.toBeNull();
+    const absolutePath = "/mock/site/public/images/photo.jpg";
+    expect(await call("form.imageValue", { ...target, absolutePath })).toBe("/images/photo.jpg");
+    await call("form.edit", { ...target, value: "/images/other.jpg" });
+    expect(await call("components.values")).toEqual({ ...form.values, src: "/images/other.jpg" });
+  });
+
+  it("picks body media with the paths the desktop body editor writes", async () => {
+    await openBlogPost();
+    const pick = (args: Record<string, unknown>) =>
+      call<{ outputPath: string; label: string; kind: string; alt: string | null }>(
+        "doc.bodyMediaPick",
+        args,
+      );
+    // `public/` files are site paths, encoded as the desktop encodes them.
+    const photo = "/mock/site/public/images/my photo (1).jpg";
+    expect(await pick({ absolutePath: photo, alt: "x" })).toEqual({
+      outputPath: "/images/my%20photo%20%281%29.jpg",
+      label: "my photo (1).jpg",
+      kind: "image",
+      alt: "x",
+    });
+    // Everything else is relative to the document. A library image brings its
+    // alt text, and any other its name.
+    const person = "/mock/site/media/portraits/person.jpg";
+    expect(await pick({ absolutePath: person })).toMatchObject({
+      outputPath: "../../media/portraits/person.jpg",
+      alt: "Portrait",
+    });
+    expect(await call("doc.bodyMediaValue", { absolutePath: person })).toBe(
+      "../../media/portraits/person.jpg",
     );
-    expect(form.name).toBe("Callout");
-    const done = await call<{ snippet: string; range: [number, number] }>("components.finish");
-    expect(done.range[0]).toBe(text.indexOf("<Callout"));
-    expect(done.snippet).toContain("extra={x}");
-    expect(done.snippet).toContain("Body");
-  });
-
-  it("edits an inline component and a block component's children", async () => {
-    const view = await call<{ tree: TreeNode[] }>("repo.view");
-    // An earlier test renames it from its title.
-    const file = allFiles(view.tree).find((candidate) =>
-      /^mdx[ -]demo\.mdx$/i.test(candidate.name),
-    )!;
-    await call("doc.open", { key: file.key });
-    type Form = { slotTexts: Array<{ name: string | null; text: string }> };
-    type Done = { snippet: string; range: [number, number] };
-    const text =
-      'A <Callout kind="tip" /> chip.\n\n<Callout kind="warning">\n  Old text\n</Callout>\n';
-
-    const inlineStart = text.indexOf("<Callout");
-    const inline = await call<Form>("components.openAt", {
-      text,
-      offset: inlineStart,
-      start: inlineStart,
+    expect(await pick({ absolutePath: "/mock/site/public/images/photo.jpg" })).toMatchObject({
+      alt: "photo",
     });
-    expect(inline.slotTexts).toEqual([{ name: null, text: "" }]);
-    const inlineDone = await call<Done>("components.finish", {
-      slots: [{ name: null, text: "Hi" }],
+    expect(await pick({ absolutePath: "/mock/site/public/media/theme.mp3" })).toMatchObject({
+      outputPath: "/media/theme.mp3",
+      kind: "audio",
+      alt: null,
     });
-    expect(inlineDone.snippet).toBe('<Callout kind="tip">Hi</Callout>');
-    expect(inlineDone.range).toEqual([inlineStart, inlineStart + '<Callout kind="tip" />'.length]);
-
-    const blockStart = text.lastIndexOf("<Callout");
-    const block = await call<Form>("components.openAt", {
-      text,
-      offset: blockStart,
-      start: blockStart,
-    });
-    expect(block.slotTexts).toEqual([{ name: null, text: "Old text" }]);
-    const unchanged = await call<Done>("components.finish", { slots: block.slotTexts });
-    expect(unchanged.snippet).toBe('<Callout kind="warning">\n  Old text\n</Callout>');
-    await call("components.openAt", { text, offset: blockStart, start: blockStart });
-    const edited = await call<Done>("components.finish", {
-      slots: [{ name: null, text: "New text" }],
-    });
-    expect(edited.snippet).toBe('<Callout kind="warning">\nNew text\n</Callout>');
-  });
-
-  it("lists the body's cards and pills with image previews", async () => {
-    const view = await call<{ tree: TreeNode[] }>("repo.view");
-    const file = allFiles(view.tree).find((candidate) =>
-      /^mdx[ -]demo\.mdx$/i.test(candidate.name),
-    )!;
-    await call("doc.open", { key: file.key });
-    const embeds = await call<
-      Array<{ kind: string; label: string; image?: { path: string | null; url: string | null } }>
-    >("body.embeds", {
-      text: 'A <Callout kind="tip" /> pill.\n\n![A photo](/images/photo.jpg)\n\n![Remote](https://example.com/a.png)\n',
-    });
-    expect(embeds.map((embed) => [embed.kind, embed.label])).toEqual([
-      ["component", "Callout"],
-      ["image", "A photo"],
-      ["image", "Remote"],
-    ]);
-    expect(embeds[1].image?.path).toMatch(/\/images\/photo\.jpg$/);
-    expect(embeds[2].image).toEqual({ path: null, url: "https://example.com/a.png" });
-
-    // Previews never resolve outside the site.
-    const outside = await call<Array<{ image?: { path: string | null } }>>("body.embeds", {
-      text: "![a](../../../../../../etc/x.png)\n\n![b](/../../../etc/y.png)\n\n![c](/%2e%2e/%2e%2e/z.png)\n",
-    });
-    expect(outside.map((embed) => embed.image?.path)).toEqual([null, null, null]);
-  });
-
-  it("keeps a component's source as written when saved unchanged", async () => {
-    const view = await call<{ tree: TreeNode[] }>("repo.view");
-    const file = allFiles(view.tree).find((candidate) =>
-      /^mdx[ -]demo\.mdx$/i.test(candidate.name),
-    )!;
-    await call("doc.open", { key: file.key });
-    const text = "Intro\n\n<Callout   kind='tip' extra={x}/>\n";
-    const start = text.indexOf("<Callout");
-    const form = await call<{ slotTexts: unknown }>("components.openAt", {
-      text,
-      offset: start,
-      start,
-    });
-    const done = await call<{ snippet: string }>("components.finish", { slots: form.slotTexts });
-    expect(done.snippet).toBe("<Callout   kind='tip' extra={x}/>");
+    const guide = "/mock/site/public/downloads/guide.pdf";
+    expect(await pick({ absolutePath: guide })).toMatchObject({ label: "guide.pdf", kind: "link" });
+    const url = "https://cdn.example.com/a.png";
+    expect(await pick({ url, kind: "image", alt: "A" })).toMatchObject({ outputPath: url });
   });
 
   it("opens files one at a time and drops edits meant for a closed file", async () => {
@@ -337,33 +318,6 @@ describe("repository session", () => {
     await settledPath();
   });
 
-  it("picks images for a component's props from the document's media", async () => {
-    const view = await call<{ tree: TreeNode[] }>("repo.view");
-    const file = allFiles(view.tree).find((candidate) =>
-      /^mdx[ -]demo\.mdx$/i.test(candidate.name),
-    )!;
-    await call("doc.open", { key: file.key });
-    // Inserting one (an earlier test dropped the document's unused imports).
-    const form = await call<{ fields: Array<{ name: string; chooseImage: boolean }> }>(
-      "components.open",
-      { name: "CaptionedImage", path: "/mock/site/src/components/CaptionedImage.astro" },
-    );
-    expect(form.fields.find((field) => field.name === "src")?.chooseImage).toBe(true);
-    const choices = await call<{
-      media: { input: string } | null;
-      files: Array<{ value: string }>;
-    }>("form.imageChoices", { form: "component", path: ["src"] });
-    // The entry's media, as the desktop editor resolves a component's fields.
-    expect(choices.media).not.toBeNull();
-    expect(Array.isArray(choices.files)).toBe(true);
-    const preview = await call<{ path: string | null }>("form.imagePreview", {
-      form: "component",
-      path: ["src"],
-      value: "/images/photo.jpg",
-    });
-    expect(preview.path).toMatch(/public\/images\/photo\.jpg$/);
-  });
-
   it("previews an image that is named as it is beside the page", async () => {
     const view = await call<{ tree: TreeNode[] }>("repo.view");
     const file = allFiles(view.tree).find((candidate) => candidate.name.endsWith(".md"))!;
@@ -388,98 +342,6 @@ describe("repository session", () => {
     expect(outside.path ?? "/mock/site/").toMatch(/^\/mock\/site\//);
   });
 
-  it("gives a component's image-library props the library picker", async () => {
-    const view = await call<{ tree: TreeNode[] }>("repo.view");
-    const file = allFiles(view.tree).find((candidate) =>
-      /^mdx[ -]demo\.mdx$/i.test(candidate.name),
-    )!;
-    await call("doc.open", { key: file.key });
-    await call("backend.invoke", {
-      command: "write_text_file",
-      args: {
-        path: "/mock/site/src/components/Pictured.astro",
-        content: "<slot />",
-      },
-    });
-    defineDemoComponent("/mock/site/src/components/Pictured.astro", [
-      {
-        name: "media",
-        type: "reference",
-        required: true,
-        options: { collection: "media", idScheme: "framework" },
-      },
-      { name: "caption", type: "string" },
-    ]);
-    const form = await call<{
-      fields: Array<{ name: string; type: string; imageLibrary: string | null }>;
-    }>("components.open", { name: "Pictured", path: "/mock/site/src/components/Pictured.astro" });
-    expect(form.fields.find((field) => field.name === "media")).toMatchObject({
-      type: "reference",
-      imageLibrary: "media",
-    });
-    // An image field's value for a file picked in the media picker.
-    const value = await call<string | null>("form.imageValue", {
-      form: "component",
-      path: ["media"],
-      absolutePath: "/mock/site/public/images/photo.jpg",
-    });
-    expect(value).toBe("/images/photo.jpg");
-  });
-
-  it("edits props the form can't represent as source text, as desktop raw rows", async () => {
-    const view = await call<{ tree: TreeNode[] }>("repo.view");
-    const file = allFiles(view.tree).find((candidate) =>
-      /^mdx[ -]demo\.mdx$/i.test(candidate.name),
-    )!;
-    await call("doc.open", { key: file.key });
-    await call("backend.invoke", {
-      command: "write_text_file",
-      args: {
-        path: "/mock/site/src/components/Timeline.astro",
-        content: "<slot />",
-      },
-    });
-    defineDemoComponent("/mock/site/src/components/Timeline.astro", [
-      { name: "name", type: "string", required: true },
-      {
-        name: "roles",
-        type: "object",
-        list: true,
-        required: true,
-        fields: [{ name: "title", type: "string", required: true }],
-      },
-      // A src whose type has no control (the site's ResponsiveVideo src).
-      {
-        name: "src",
-        type: "text",
-        options: { mdxRawType: "VideoPath", mdxDeclaredType: "VideoPath" },
-      },
-    ]);
-    // Inserting it once adds the import the props schema is found through.
-    await call("components.open", {
-      name: "Timeline",
-      path: "/mock/site/src/components/Timeline.astro",
-    });
-    await call("form.edit", { form: "component", path: ["name"], value: "Job" });
-    await call("form.edit", { form: "component", path: ["roles"], value: [{ title: "Lead" }] });
-    await call("components.finish");
-    const text = '<Timeline name="Job" roles={roles} extra="x" />\n';
-    type Field = { name: string; chooseImage: boolean; description: string | null };
-    const form = await call<{ fields: Field[]; values: Record<string, unknown> }>(
-      "components.openAt",
-      { text, offset: 1, start: 0 },
-    );
-    // `roles={roles}` and the undeclared `extra` are raw rows with their source.
-    expect(form.values.roles).toBe("roles");
-    expect(form.values.extra).toBe("x");
-    expect(form.fields.map((field) => field.name)).toEqual(["name", "roles", "src", "extra"]);
-    // A raw-typed prop named src gets no image picker (desktop: a raw row).
-    expect(form.fields.find((field) => field.name === "src")?.chooseImage).toBe(false);
-    await call("form.edit", { form: "component", path: ["roles"], value: '[{ title: "Lead" }]' });
-    const done = await call<{ snippet: string }>("components.finish");
-    expect(done.snippet).toBe('<Timeline name="Job" roles={[{ title: "Lead" }]} extra="x" />');
-  });
-
   it("writes image field values the site can serve", async () => {
     const view = await call<{ tree: TreeNode[] }>("repo.view");
     const file = allFiles(view.tree).find((candidate) => candidate.key.includes("/src/blog/"))!;
@@ -491,83 +353,6 @@ describe("repository session", () => {
         absolutePath: "/mock/site/public/images/my photo.jpg",
       }),
     ).toBe("/images/my photo.jpg");
-  });
-
-  it("inserts body media with the paths and markup the desktop body editor writes", async () => {
-    const view = await call<{ tree: TreeNode[] }>("repo.view");
-    const file = allFiles(view.tree).find((candidate) => candidate.key.includes("/src/blog/"))!;
-    await call("doc.open", { key: file.key });
-    type Snippet = { snippet: string; kind: string };
-    const snippet = (args: Record<string, unknown>) => call<Snippet>("doc.bodyMediaSnippet", args);
-
-    // `public/` files are site paths, encoded as the desktop encodes them.
-    expect(
-      await snippet({ absolutePath: "/mock/site/public/images/photo.jpg", alt: "A photo" }),
-    ).toEqual({ snippet: "![A photo](/images/photo.jpg)", kind: "image" });
-    expect(
-      (await snippet({ absolutePath: "/mock/site/public/images/my photo (1).jpg", alt: "x" }))
-        .snippet,
-    ).toBe("![x](/images/my%20photo%20%281%29.jpg)");
-    // Everything else, image libraries included, is relative to the document
-    // (it used to fail unless inside the entry's media folder).
-    expect(
-      await snippet({ absolutePath: "/mock/site/media/portraits/person.jpg", alt: "Portrait" }),
-    ).toEqual({ snippet: "![Portrait](../../media/portraits/person.jpg)", kind: "image" });
-    expect(
-      await call("doc.bodyMediaValue", { absolutePath: "/mock/site/media/portraits/person.jpg" }),
-    ).toBe("../../media/portraits/person.jpg");
-    // Alt text stays one label; a path with spaces stays one destination.
-    const spaced = await snippet({
-      absolutePath: "/mock/site/src/assets/my photo.jpg",
-      alt: "A [bracketed]\nalt \\ text",
-    });
-    expect(spaced.snippet).toBe("![A \\[bracketed\\] alt \\\\ text](<../assets/my photo.jpg>)");
-    const [embed] = await call<Array<{ kind: string; src: string; alt: string }>>("body.embeds", {
-      text: spaced.snippet,
-    });
-    expect(embed).toMatchObject({
-      kind: "image",
-      src: "../assets/my photo.jpg",
-      alt: "A [bracketed] alt \\ text",
-    });
-    // Without alt text: a library image's own (as desktop), else the file's
-    // name without its extension.
-    expect(
-      (
-        await snippet({
-          absolutePath: "/mock/site/media/portraits/person.jpg",
-          label: "person.jpg",
-        })
-      ).snippet,
-    ).toBe("![Portrait](../../media/portraits/person.jpg)");
-    expect(
-      (await snippet({ absolutePath: "/mock/site/public/images/photo.jpg", label: "photo.jpg" }))
-        .snippet,
-    ).toBe("![photo](/images/photo.jpg)");
-
-    // Audio and video as escaped HTML, other files as links.
-    expect(await snippet({ absolutePath: "/mock/site/public/media/theme.mp3" })).toEqual({
-      snippet: '<audio controls src="/media/theme.mp3"></audio>',
-      kind: "audio",
-    });
-    expect(
-      await snippet({ url: 'https://cdn.example.com/clip.mp4?a=1&b="2"', kind: "video" }),
-    ).toEqual({
-      snippet:
-        '<video controls src="https://cdn.example.com/clip.mp4?a=1&amp;b=&quot;2&quot;"></video>',
-      kind: "video",
-    });
-    expect(
-      await snippet({
-        absolutePath: "/mock/site/public/downloads/guide.pdf",
-        label: "guide.pdf",
-        alt: "ignored for links",
-      }),
-    ).toEqual({ snippet: "[guide.pdf](/downloads/guide.pdf)", kind: "link" });
-    // CDN images keep their URL.
-    expect(
-      (await snippet({ url: "https://cdn.example.com/a.png", kind: "image", alt: "A" })).snippet,
-    ).toBe("![A](https://cdn.example.com/a.png)");
   });
 
   it("finds the image-library entry a body image shows", async () => {
@@ -600,46 +385,6 @@ describe("repository session", () => {
     });
     expect(asset.entryId).toBe("portraits/person");
     await call("media.closeAsset");
-  });
-
-  it("inserts a component inline when the cursor is inside text", async () => {
-    const view = await call<{ tree: TreeNode[] }>("repo.view");
-    const file = allFiles(view.tree).find((candidate) =>
-      /^mdx[ -]demo\.mdx$/i.test(candidate.name),
-    )!;
-    await call("doc.open", { key: file.key });
-    const path = "/mock/site/src/components/Badge.astro";
-    await call("backend.invoke", {
-      command: "write_text_file",
-      args: {
-        path,
-        content: "<slot />",
-      },
-    });
-    defineDemoComponent(path, [{ name: "tone", type: "string" }]);
-    type Done = { snippet: string; range: null };
-    await call("components.open", { name: "Badge", path });
-    expect(await call<Done>("components.finish", { inline: true })).toEqual({
-      snippet: "<Badge />",
-      range: null,
-    });
-    await call("components.open", { name: "Badge", path });
-    await call("form.edit", { form: "component", path: ["tone"], value: "new" });
-    const withChildren = await call<Done>("components.finish", {
-      inline: true,
-      slots: [{ name: null, text: "Hot" }],
-    });
-    expect(withChildren.snippet).toBe('<Badge tone="new">Hot</Badge>');
-    // A block insert leaves room for its children, as before.
-    await call("components.open", { name: "Badge", path });
-    expect((await call<Done>("components.finish")).snippet).toBe("<Badge>\n</Badge>");
-  });
-
-  it("edits only components outside code from the cursor", async () => {
-    const text = 'Sample:\n\n```mdx\n<Callout kind="tip" />\n```\n';
-    await expect(call("components.openAt", { text, offset: text.indexOf("kind") })).rejects.toThrow(
-      /cursor inside a component/,
-    );
   });
 
   it("applies a controlled field template saved in developer mode", async () => {
@@ -1026,112 +771,6 @@ describe("repository home", () => {
     expect(result.error).toMatch(/Could not switch branch/);
     expect(result.view.status).toMatchObject({ message: result.error, severity: "error" });
     await call("repo.dismissStatus", { id: result.view.status!.id });
-  });
-});
-
-describe("body embeds", () => {
-  const text = [
-    "# Title",
-    "",
-    'Inline <Callout kind="tip" /> and <kbd>K</kbd> here.',
-    "",
-    '<CaptionedImage src="/a.jpg" width={640}>',
-    "  A caption with *emphasis*.",
-    "</CaptionedImage>",
-    "",
-    "export const updated = '2026';",
-    "",
-    "![A photo](/images/photo.jpg)",
-    "",
-    "Text with ![inline](x.png) image and `<Code />` in a span.",
-    "",
-    "```",
-    "<NotAComponent />",
-    "```",
-    "",
-    "<div>",
-    "block html",
-    "</div>",
-    "",
-    "{1 + 1}",
-  ].join("\n");
-
-  it("finds the elements the desktop editor renders as nodes", () => {
-    const embeds = scanBodyEmbeds(text, true);
-    expect(embeds.map((embed) => [embed.kind, embed.block, embed.label])).toEqual([
-      ["component", false, "Callout"],
-      ["html", false, "kbd"],
-      ["component", true, "CaptionedImage"],
-      ["raw", true, "Export"],
-      ["image", true, "A photo"],
-      ["image", false, "inline"],
-      ["html", true, "div"],
-      ["raw", true, "Expression"],
-    ]);
-    const card = embeds[2];
-    expect(text.slice(card.start, card.end)).toMatch(/^<CaptionedImage[\s\S]*<\/CaptionedImage>$/);
-    expect(card.detail).toBe("src: /a.jpg · width: {640}");
-    expect(card.preview).toBe("A caption with emphasis.");
-    expect(text.slice(embeds[4].start, embeds[4].end)).toBe("![A photo](/images/photo.jpg)");
-    expect(embeds[4].src).toBe("/images/photo.jpg");
-  });
-
-  it("treats capitalized tags as HTML outside MDX", () => {
-    expect(scanBodyEmbeds("{{<note>}}a{{</note>}}", false)).toEqual([]);
-    const embeds = scanBodyEmbeds("A <Kbd>x</Kbd> chip and an\nimport line.", false);
-    expect(embeds.map((embed) => [embed.kind, embed.label])).toEqual([["html", "Kbd"]]);
-  });
-
-  it("skips code in quotes, list items, comments and multi-line code spans", () => {
-    const body = [
-      "> ```html",
-      "> <div>hi</div>",
-      "> ```",
-      "",
-      "- ```jsx",
-      '  <Callout kind="tip" />',
-      "  ```",
-      "",
-      "<!-- <div>old</div> -->",
-      "",
-      "Use `<Callout",
-      'kind="tip" />` like so, then <kbd>K</kbd>.',
-    ].join("\n");
-    const embeds = scanBodyEmbeds(body, true);
-    expect(embeds.map((embed) => [embed.kind, embed.label])).toEqual([["html", "kbd"]]);
-  });
-
-  it("reads images as the desktop does", () => {
-    const body = "Some text\n![alt](a.png)\nMore\n\n![a\\]b](foo(1).png)";
-    const embeds = scanBodyEmbeds(body, false);
-    expect(embeds.map((embed) => [embed.block, embed.alt, embed.src])).toEqual([
-      [true, "alt", "a.png"],
-      [true, "a]b", "foo(1).png"],
-    ]);
-    expect(body.slice(embeds[1].start, embeds[1].end)).toBe("![a\\]b](foo(1).png)");
-  });
-
-  it("never splits a surrogate pair in a clipped preview", () => {
-    const body = `<Callout kind="tip">\n${"a".repeat(198)}😀 more\n</Callout>`;
-    const [embed] = scanBodyEmbeds(body, true);
-    expect(embed.preview).toMatch(/…$/);
-    expect(embed.preview).not.toMatch(/[\uD800-\uDBFF](?![\uDC00-\uDFFF])/);
-  });
-
-  it("scans unclosed elements in linear time", () => {
-    const body = Array.from({ length: 3000 }, (_, n) => `<p>Paragraph ${n} with words`).join(
-      "\n\n",
-    );
-    const started = performance.now();
-    expect(scanBodyEmbeds(body, false)).toEqual([]);
-    expect(performance.now() - started).toBeLessThan(300);
-  });
-
-  it("counts offsets in UTF-16 units", () => {
-    const body = "Emoji 🎉 then <Callout />";
-    const [embed] = scanBodyEmbeds(body, true);
-    expect(body.slice(embed.start, embed.end)).toBe("<Callout />");
-    expect(embed.start).toBe(14);
   });
 });
 
@@ -1530,12 +1169,6 @@ describe("form fields", () => {
     expect(JSON.stringify(edited)).not.toContain("icon-2998");
   });
 
-  async function openBlogPost() {
-    const view = await call<{ tree: TreeNode[] }>("repo.view");
-    const blog = view.tree.find((node) => node.label === "Writing")!;
-    await call("doc.open", { key: blog.files[0].key });
-  }
-
   it("adds a list item without values nobody gave it", async () => {
     await openBlogPost();
     type Values = { form: { values: { images?: Array<Record<string, unknown>> } } };
@@ -1662,21 +1295,6 @@ describe("form fields", () => {
     await call("doc.setTab", { tab: "raw" });
     await call("doc.setRaw", { text: original });
     await call("doc.flush");
-  });
-
-  it("tells whether a component's props are typed", async () => {
-    await openBlogPost();
-    const typed = await call<{ typed: boolean }>("components.open", {
-      name: "CaptionedImage",
-      path: "/mock/site/src/components/CaptionedImage.astro",
-    });
-    expect(typed.typed).toBe(true);
-    await write("/mock/site/src/components/Plain.astro", "<div><slot /></div>");
-    const untyped = await call<{ typed: boolean }>("components.open", {
-      name: "Plain",
-      path: "/mock/site/src/components/Plain.astro",
-    });
-    expect(untyped.typed).toBe(false);
   });
 });
 
