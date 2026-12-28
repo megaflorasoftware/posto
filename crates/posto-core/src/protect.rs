@@ -112,7 +112,8 @@ static STARTS: LazyLock<Regex> =
     LazyLock::new(|| pattern(r"^[ \t]*(?:[:~][ \t]+\S|\*\[[^\]\n]+\]:)"));
 
 /// What Zola also takes for a definition.
-static NEAR_STARTS: LazyLock<Regex> = LazyLock::new(|| pattern(r"(?m)^[ \t]*[:~][^:~\s]"));
+static NEAR_STARTS: LazyLock<Regex> =
+    LazyLock::new(|| pattern(r"(?m)^[ \t]*[:~](?:[^:~\s]|[ \t]*$)"));
 
 /// The most that Markdown has before a line without it meaning anything.
 const MARGIN: usize = 3;
@@ -405,8 +406,8 @@ fn definitions(text: &str) -> Vec<String> {
         let below = lines[at + 1..].iter();
         let below = below
             .take_while(|line| is_blank(line) || line.starts_with("  ") || line.starts_with('\t'));
-        below.for_each(|line| own.extend(letters(line)));
-        found.push(own);
+        below.for_each(|line| own.extend(line.chars().filter(|ch| ch.is_alphanumeric())));
+        found.push(own.to_lowercase());
     }
     found
 }
@@ -416,12 +417,19 @@ fn definitions(text: &str) -> Vec<String> {
 fn borders(text: &str) -> (usize, usize) {
     let is_text = |line: &str| !line.trim().is_empty() && !line.starts_with([' ', '\t']);
     let (mut rows, mut no_items) = (0, 0);
-    let mut is_table = false;
+    // How far in the table starts that this is in.
+    let mut table = None;
     let mut above = "";
     for line in text.lines() {
-        let is_row = ROWS.is_match(line);
-        is_table = is_row || RULERS.is_match(line) || is_table && !line.trim().is_empty();
-        rows += usize::from(is_table && !line.contains('|'));
+        let margin = line.len() - line.trim_start().len();
+        let starts = ROWS.is_match(line) || RULERS.is_match(line);
+        table = table
+            .or(starts.then_some(margin))
+            .filter(|_| !line.trim().is_empty());
+        // One that's far in is code to some.
+        let is_far = |table: usize| margin > table + MARGIN || line[..margin].contains('\t');
+        let is_other = table.is_some_and(|table| !line.contains('|') || is_far(table));
+        rows += usize::from(is_other);
         let follows = is_text(above) && !ITEMS.is_match(above);
         no_items += usize::from(follows && NO_ITEMS.is_match(line));
         above = line;
@@ -643,7 +651,8 @@ fn harm_outside(before: &str, after: &str) -> Option<&'static str> {
         // Where they're made into other signs, or are part of an address, a new one also
         // changes that.
         let is_new = |sign: &&str| {
-            let counts = matches!(sign.as_bytes()[1], b'-' | b':' | b'"' | b'\'') || sign.len() > 2;
+            let counts =
+                matches!(sign.as_bytes()[1], b'-' | b':' | b'<' | b'"' | b'\'') || sign.len() > 2;
             counts && is[*sign] > was.get(*sign).copied().unwrap_or_default()
         };
         was.iter().all(kept) && !is.keys().any(is_new)
@@ -1071,6 +1080,11 @@ mod tests {
         other("</A>\n3) a\n4) b\n", "</A>\n3) a 4) b\n");
         other("a\n\n*\n", "a\n\n-\n");
         other("+ a\n::b\n\n::\n\n* c\n", "- a\n::b\n\n::\n\n- c\n");
+        other(
+            "| a |\n|---|\n| b |\n    | c |\n",
+            "| a |\n| --- |\n| b |\n\n    | c |\n",
+        );
+        other("a :\n", "a\n:\n");
         same("a | b\n-|-\n", "| a | b |\n| --- | --- |\n");
     }
 

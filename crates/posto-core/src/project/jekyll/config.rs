@@ -12,7 +12,7 @@ use jiff::{tz::TimeZone, Timestamp};
 use serde_json::{Map, Value};
 
 /// What the config can be called, in the order Jekyll looks for them.
-pub(crate) const CONFIGS: [&str; 3] = ["_config.yml", "_config.yaml", "_config.toml"];
+pub const CONFIGS: [&str; 3] = ["_config.yml", "_config.yaml", "_config.toml"];
 
 pub(crate) type Fields = Map<String, Value>;
 

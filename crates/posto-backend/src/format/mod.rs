@@ -7,6 +7,7 @@
 //! A formatter never keeps a file from being saved. If it fails, takes too long or
 //! does harm to the fields or to template tags, the file is written as it was given.
 
+mod kramdown;
 mod prettier;
 mod reading;
 mod tools;
@@ -21,6 +22,7 @@ use crate::{settings, Backend};
 use posto_core::document::DocumentFormat;
 use posto_core::frontmatter::parse_entry;
 use posto_core::project::data_document::data_document_format;
+use posto_core::project::jekyll;
 use posto_core::protect::{is_kept, Protected};
 use reading::Dialect;
 use std::cell::RefCell;
@@ -449,7 +451,7 @@ fn is_the_same_page(path: &str, before: &str, after: &str) -> bool {
     let dialect = Dialect {
         is_mdx: is_mdx(path),
         is_mdc: nuxt.into_iter().any(has),
-        is_kramdown: has("_config.yml"),
+        is_kramdown: jekyll::CONFIGS.into_iter().any(has),
     };
     is_kept(&was, &is) && reading::is_same(&was, &is, dialect)
 }
