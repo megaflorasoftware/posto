@@ -69,10 +69,7 @@ impl Site {
         for (path, text) in files {
             site.write(path, text);
         }
-        use_in(
-            &site.backend,
-            &site.path("").trim_end_matches('/').to_string(),
-        );
+        use_in(&site.backend, site.path("").trim_end_matches('/'));
         site
     }
 

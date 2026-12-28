@@ -167,10 +167,23 @@ export interface KnownEntry {
   edited: boolean;
 }
 
-/** A data file after an edit was saved. */
-export interface SavedDataFile {
-  /** What it has now, with changes from elsewhere if there were any. */
+/** A text that's edited, and what its file has for it, which can be formatted. */
+export interface EditedFile {
+  text: string;
+  disk: string;
+}
+
+/** A file after an edit was saved. */
+export interface SavedFile {
+  /** What was saved, with changes from elsewhere if there were any. */
   content: string;
+  /** What the file has for the content that was given: the same, unless the site
+   * formats it. */
+  disk: string;
+}
+
+/** A data file after an edit was saved. */
+export interface SavedDataFile extends SavedFile {
   dataEntry: DataEntryRef | null;
   /** The entry in the content that was given. */
   givenEntry: DataEntryRef | null;

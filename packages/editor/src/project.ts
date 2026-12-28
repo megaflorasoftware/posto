@@ -26,12 +26,14 @@ import {
   type InsertableComponent,
   type InvalidationScope,
   type KnownEntry,
+  type EditedFile,
   type LoadedProject,
   type Page,
   type ProjectType,
   type RenamedEntry,
   type RepositoryProjects,
   type SavedDataFile,
+  type SavedFile,
 } from "@posto/core/project/project";
 
 export function repositoryProjects(root: string): Promise<RepositoryProjects> {
@@ -105,12 +107,23 @@ export function saveFile(path: string, base: string, content: string): Promise<s
   return invoke("save_file", { path, base, content });
 }
 
+/** The same, with the file formatted as the site has them. */
+export function saveFormattedFile(
+  path: string,
+  base: EditedFile,
+  content: string,
+): Promise<SavedFile> {
+  return invoke("save_formatted_file", { path, base: base.text, disk: base.disk, content });
+}
+
 /** Saves a data file with an edit of an entry. What changed elsewhere stays, but
  * the user's edit wins in the values that both changed. */
 export function saveDataEntry(input: {
   path: string;
   /** The text that the content was made from, which has the entry. */
   base: string;
+  /** What the file had for that, if it was formatted. */
+  disk?: string;
   content: string;
   entry: DataEntryRef;
 }): Promise<SavedDataFile> {

@@ -12,6 +12,7 @@
     "@posto/core": "workspace:*",
     "@posto/editor": "workspace:*",
     "@posto/ipc": "workspace:*",
+    "prettier": "3.10.3",
     "yaml": "^2.9.0"
   },
   "devDependencies": {

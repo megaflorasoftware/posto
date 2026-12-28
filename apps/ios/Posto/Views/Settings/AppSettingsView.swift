@@ -21,6 +21,12 @@ struct AppSettingsView: View {
                     }
                 }
                 Section {
+                    Toggle("Format on save", isOn: Binding(
+                        get: { app.formatOnSave },
+                        set: { app.setFormatOnSave($0) }
+                    ))
+                }
+                Section {
                     Toggle("Developer mode", isOn: Binding(
                         get: { app.developerMode },
                         set: { app.setDeveloperMode($0) }

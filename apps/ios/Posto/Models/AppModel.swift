@@ -35,6 +35,7 @@ final class AppModel {
     private(set) var cloneState: CloneState = .idle
     private(set) var cloneProgress = CloneProgress()
     private(set) var developerMode = false
+    private(set) var formatOnSave = true
     private(set) var signingOut = false
     var settingsOpen = false
     /// The verification page to show in an in-app browser.
@@ -116,6 +117,7 @@ final class AppModel {
         #endif
         do {
             developerMode = try await backend.call("get_developer_mode", as: Bool.self)
+            formatOnSave = try await backend.call("get_format_on_save", as: Bool.self)
         } catch {
             self.error = error.localizedDescription
         }
@@ -191,6 +193,7 @@ final class AppModel {
             return
         }
         developerMode = (try? await backend.call("get_developer_mode", as: Bool.self)) ?? false
+        formatOnSave = (try? await backend.call("get_format_on_save", as: Bool.self)) ?? true
         stage = .repositories
         // The session is in the login Keychain, shared with the Tauri app;
         // reading it can wait on an access prompt, so it doesn't hold up
@@ -316,6 +319,18 @@ final class AppModel {
                 await repo?.setDeveloperMode(enabled)
             } catch {
                 developerMode = !enabled
+                self.error = "Could not save settings: \(error.localizedDescription)"
+            }
+        }
+    }
+
+    func setFormatOnSave(_ enabled: Bool) {
+        formatOnSave = enabled
+        Task {
+            do {
+                try await backend.run("set_format_on_save", ["enabled": .bool(enabled)])
+            } catch {
+                formatOnSave = !enabled
                 self.error = "Could not save settings: \(error.localizedDescription)"
             }
         }

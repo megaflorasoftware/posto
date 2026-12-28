@@ -25,6 +25,7 @@ import type { ValuePath } from "@posto/core/site/frontmatter";
 import { importInfo, splitLeadingImports } from "@posto/core/mdx/mdx";
 import type {
   DataEntryRef,
+  EditedFile,
   FormFields,
   ImportedComponent,
   RenamedEntry,
@@ -56,7 +57,7 @@ import {
   importedComponents,
   placeOf,
   referenceChoices,
-  saveFile,
+  saveFormattedFile,
   type LoadedProject,
 } from "../../../../packages/editor/src/project";
 import {
@@ -161,8 +162,8 @@ export class DocumentSession {
   /** The entry of a data file that this is. */
   private openEntry: OpenEntry | null = null;
   content: string;
-  /** The text of the file that `content` was made from. */
-  private saved: string;
+  /** The text that `content` was made from, and what the file has for it. */
+  private saved: EditedFile;
   /** The collection it belongs to, by name. */
   collection: string | null;
   /** The folder that is all of the entry. */
@@ -192,7 +193,8 @@ export class DocumentSession {
     this.key = file.key ?? file.path;
     this.collection = file.dataEntry?.collection ?? file.collection ?? null;
     this.folder = file.folder ?? null;
-    this.content = this.saved = content;
+    this.content = content;
+    this.saved = { text: content, disk: content };
     this.tab = defaultEditorTabForFile(this.path, file.dataEntry);
   }
 
@@ -534,16 +536,19 @@ export class DocumentSession {
   }
 
   /** The file can have more than the edit afterwards, such as links that
-   * followed a rename. */
+   * followed a rename. How it's formatted stays out of the editor, where the
+   * cursor is somewhere in the text. */
   private async saveText(path: string, content: string): Promise<string> {
-    const saved = await saveFile(path, this.saved, content);
+    const saved = await saveFormattedFile(path, this.saved, content);
     // Later edits don't have the rest yet, so their save adds it again.
-    this.saved = content;
-    if (saved !== content && this.content === content && !this.incomplete && !this.closed) {
-      this.content = this.saved = saved;
+    this.saved = { text: content, disk: saved.disk };
+    if (saved.content === content) return saved.disk;
+    if (this.content === content && !this.incomplete && !this.closed) {
+      this.content = saved.content;
+      this.saved = { text: saved.content, disk: saved.content };
       await this.rebuild();
     }
-    return saved;
+    return saved.content;
   }
 
   /** The file can have more than the edit afterwards. */
@@ -638,7 +643,7 @@ export class DocumentSession {
    * couldn't be saved. */
   async reloadFromDisk(discardUnsaved = false): Promise<boolean> {
     if (this.saveTimer !== undefined) return false;
-    const isUnsaved = !this.openEntry && this.content !== this.saved;
+    const isUnsaved = !this.openEntry && this.content !== this.saved.text;
     if (isUnsaved && !discardUnsaved) return false;
     const path = this.path;
     let content: string;
@@ -648,8 +653,10 @@ export class DocumentSession {
       return false;
     }
     const before = this.content;
-    if (content === before) return false;
     const { openEntry } = this;
+    // The file has this for what's shown, if that was formatted.
+    const disk = openEntry ? openEntry.disk : this.saved.disk;
+    if (content === before || (content === disk && !discardUnsaved)) return false;
     const found = await openEntry?.found(path, content);
     const isSame = () =>
       this.path === path && this.saveTimer === undefined && this.content === before;
@@ -658,7 +665,8 @@ export class DocumentSession {
     if (!isSame()) return false;
     if (found) openEntry?.reloaded(content, found);
     this.followEntry();
-    this.content = this.saved = content;
+    this.content = content;
+    this.saved = { text: content, disk: content };
     this.state = "saved";
     if (fields && !openEntry?.missing) this.build(fields);
     else this.lose(openEntry?.missing ?? "");

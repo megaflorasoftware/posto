@@ -41,8 +41,10 @@ export class OpenEntry {
   private constructor(
     /** Where it is in `base`. */
     public ref: DataEntryRef,
-    /** What's on disk, as far as is known: the text that edits are made to. */
+    /** The text that edits are made to. */
     public base: string,
+    /** What the file had for it, which can be formatted. */
+    public disk = base,
   ) {
     this.known.add(JSON.stringify(ref));
   }
@@ -86,10 +88,11 @@ export class OpenEntry {
   /** Writes an edit. The file can have more than that afterwards: see
    * {@link OpenEntry.accept}. */
   async save(path: string, content: string): Promise<SavedDataFile> {
-    const { base, ref: entry } = this;
-    const saved = await saveDataEntry({ path, base, content, entry });
+    const { base, disk, ref: entry } = this;
+    const saved = await saveDataEntry({ path, base, disk, content, entry });
     if (saved.content === content) this.accept(saved);
-    else {
+    this.disk = saved.disk;
+    if (saved.content !== content) {
       this.base = content;
       if (saved.givenEntry) this.ref = saved.givenEntry;
     }
@@ -99,7 +102,7 @@ export class OpenEntry {
   /** Takes what a save left in the file as what's edited from here on. Not when
    * there are later edits, whose save puts them in there. */
   accept(saved: SavedDataFile): void {
-    this.base = saved.content;
+    this.base = this.disk = saved.content;
     this.move(saved.dataEntry, saved.problem);
   }
 
@@ -110,7 +113,7 @@ export class OpenEntry {
 
   /** Takes that, if nothing else happened meanwhile. */
   reloaded(content: string, found: FormFields): void {
-    this.base = content;
+    this.base = this.disk = content;
     this.move(found.dataEntry ?? null, found.missing ?? null);
   }
 }
