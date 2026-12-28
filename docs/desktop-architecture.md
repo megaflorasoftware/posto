@@ -150,13 +150,16 @@ configures Prettier without installing it gets Posto's, which is downloaded once
   has the text that the editor had and the one that the file got for it. Merging a
   formatted text with one that isn't takes every line of it for an edit, so all versions
   are formatted before they're merged. Without a formatter that works, `merge::carry`
-  makes the edits in what the file had, and only if the result says exactly what the
-  editor does. Otherwise the user is asked.
+  makes the edits in what the file had, and only if the page then reads the same as the
+  editor's. Otherwise the user is asked. When they keep their version, or the app quits,
+  `merge::combine` takes theirs of each paragraph, item or heading that both changed, and
+  finds those by their words.
 - Nothing of a site runs before its packages are installed, and Python packages are
   only downloaded once someone agrees. Until then `format/trust.rs` only lets a
   formatter have a configuration whose every option is known to be data. Packages that
-  come with the repository don't count as installed. Only known options of hooks are
-  used, as any other argument can be a file to format.
+  come with the repository don't count as installed, and neither mise nor another
+  version manager may choose a program by what's in the site's folder. Only known options
+  of hooks are used, as any other argument can be a file to format.
 - Quitting writes the text first and formats afterwards, for two seconds at most. Each
   window has its own `format::Patience`, so closing one doesn't stop the others' saves.
   Library entries are formatted in the background, as they're saved on the UI thread.

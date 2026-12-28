@@ -24,13 +24,14 @@ use posto_core::project::data_document::data_document_format;
 use posto_core::protect::{is_kept, Protected};
 use reading::Dialect;
 use std::cell::RefCell;
+use std::ffi::OsString;
 use std::fmt;
 use std::io::{Read, Write as _};
 use std::path::Path;
 use std::process::{Child, Command, Stdio};
 use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
+use std::sync::mpsc::RecvTimeoutError;
 use std::sync::{mpsc, Arc, Mutex, OnceLock, PoisonError, RwLock};
-use std::thread::ScopedJoinHandle;
 use std::time::{Duration, Instant};
 use tools::{Program, Setup};
 
@@ -140,8 +141,14 @@ fn try_formatters(path: &str, content: &str, deadline: Instant) -> Result<Option
         if !setup.takes(path) {
             continue;
         }
-        let format = |text: &str| run(&backend, &setup, path, text, deadline);
-        match checked(|| format_with(&format, path, content)) {
+        let work = {
+            let (backend, path, content) = (backend.clone(), path.to_string(), content.to_string());
+            move || {
+                let format = |text: &str| run(&backend, &setup, &path, text, deadline);
+                format_with(&format, &path, &content)
+            }
+        };
+        match checked(deadline, work) {
             Ok(formatted) => return Ok(Some(formatted)),
             Err(failure) => {
                 let label = formatter.label();
@@ -333,19 +340,49 @@ fn check_one(backend: &Backend, setup: &Setup) -> Result<(), Trouble> {
 const LONGEST: usize = 100_000;
 
 /// Runs what compares pages, which must never keep one from being saved. The parser stops
-/// the app for a few pages it can't read, and very deep ones need room.
-fn checked(work: impl FnOnce() -> Result<String, Failure> + Send) -> Result<String, Failure> {
+/// the app for a few pages it can't read, very deep ones need room, and some take longer
+/// than anyone waits. Those are left to end by themselves.
+fn checked<T: Send + 'static>(
+    deadline: Instant,
+    work: impl FnOnce() -> Result<T, Failure> + Send + 'static,
+) -> Result<T, Failure> {
     const STACK: usize = 64 << 20;
+    const STEP: Duration = Duration::from_millis(20);
+    let unknown = Failure::Harm("what it would change can't be told");
+    let (sender, receiver) = mpsc::channel();
     let patience = patience();
-    let result = std::thread::scope(|scope| {
-        let thread = std::thread::Builder::new().stack_size(STACK);
-        let thread = thread.spawn_scoped(scope, || with_patience(patience, work));
-        thread.ok().map(ScopedJoinHandle::join)
-    });
-    match result {
-        Some(Ok(formatted)) => formatted,
-        _ => Err(Failure::Harm("what it would change can't be told")),
+    let thread = std::thread::Builder::new().stack_size(STACK);
+    let started = thread.spawn(move || drop(sender.send(with_patience(patience, work))));
+    if started.is_err() {
+        return Err(unknown);
     }
+    loop {
+        match receiver.recv_timeout(STEP) {
+            Ok(result) => return result,
+            Err(RecvTimeoutError::Disconnected) => return Err(unknown),
+            // The formatter itself gets a moment to be stopped.
+            Err(RecvTimeoutError::Timeout) if time_left(deadline).is_zero() => {
+                let last = receiver.recv_timeout(STEP * 5);
+                return last.unwrap_or(Err(Failure::TooLong));
+            }
+            Err(RecvTimeoutError::Timeout) => {}
+        }
+    }
+}
+
+/// Whether the file at `path` says the same in both. Blocks.
+pub fn reads_the_same(path: &str, before: &str, after: &str) -> bool {
+    let is_page = data_document_format(path).is_none();
+    if is_page && before.len().max(after.len()) > LONGEST {
+        return false;
+    }
+    let texts = [path, before, after].map(str::to_string);
+    let is_same = checked(deadline(), move || {
+        let [path, before, after] = &texts;
+        let is_same = says_the_same(path, before, after);
+        Ok(is_same && (!is_page || is_the_same_page(path, before, after)))
+    });
+    is_same.unwrap_or(false)
 }
 
 /// `content` formatted, without harm to its fields and to what isn't Markdown in it.
@@ -469,7 +506,7 @@ fn run_program(
         .args(first)
         .args(arguments)
         .current_dir(folder)
-        .env("PATH", setup_path(backend))
+        .env("PATH", path_for(backend, setup))
         .env("NO_COLOR", "1")
         .stdin(Stdio::piped())
         .stdout(Stdio::piped())
@@ -515,6 +552,18 @@ fn run_program(
         return Err("it returned nothing".to_string().into());
     }
     Ok(formatted)
+}
+
+/// Where a formatter finds programs. Many are scripts for Node.js.
+fn path_for(backend: &Backend, setup: &Setup) -> OsString {
+    let path = setup_path(backend);
+    let node = setup.node(backend).filter(|_| !setup.has_packages);
+    let folder = node
+        .as_deref()
+        .and_then(Path::parent)
+        .map(Path::to_path_buf);
+    let folders = folder.into_iter().chain(std::env::split_paths(&path));
+    std::env::join_paths(folders).unwrap_or_else(|_| path.into())
 }
 
 /// Until `deadline`, or until nobody waits any more.

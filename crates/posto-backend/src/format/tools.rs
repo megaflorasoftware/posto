@@ -13,8 +13,11 @@ use posto_core::project::package_json::PackageJson;
 use posto_core::yaml::parse_value;
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
+use std::collections::BTreeMap;
 use std::ffi::OsString;
 use std::path::{Path, PathBuf};
+use std::process::{Command, Stdio};
+use std::sync::{Mutex, PoisonError};
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "kebab-case")]
@@ -403,7 +406,7 @@ struct Folder {
 
 impl Folder {
     fn read(path: &Path) -> Self {
-        let read = |name: &str| std::fs::read_to_string(path.join(name)).unwrap_or_default();
+        let read = |name: &str| trust::read(&path.join(name)).unwrap_or_default();
         let source = read("package.json");
         let options = serde_json::from_str::<Value>(&source).unwrap_or_default();
         let deno = ["deno.json", "deno.jsonc"].map(read).concat();
@@ -558,7 +561,7 @@ impl Setup {
         let file = configs
             .map(|name| folder.path.join(name))
             .find(|file| file.is_file());
-        let read = |file: &PathBuf| std::fs::read_to_string(file).unwrap_or_default();
+        let read = |file: &PathBuf| trust::read(file).unwrap_or_default();
         let config = file.as_ref().map(read).unwrap_or_default();
         match self.formatter {
             Formatter::Dprint => self.config = config,
@@ -660,8 +663,10 @@ impl Setup {
     /// for pre-commit's Python hooks.
     pub fn program(&self, backend: &Backend) -> Option<Program> {
         let path = setup_path(backend);
-        let everywhere =
-            |name: &str| std::env::split_paths(&path).find_map(|folder| program_in(&folder, name));
+        let everywhere = |name: &str| {
+            let found = std::env::split_paths(&path).find_map(|folder| program_in(&folder, name));
+            found.filter(|program| self.has_packages || trust::is_program_itself(program, name))
+        };
         let name = self.formatter.program_name();
         let mut installs = self.installs.iter();
         if let Some(program) = installs.find_map(|folder| program_in(folder, name)) {
@@ -676,10 +681,21 @@ impl Setup {
         }
         if self.formatter == Formatter::Prettier {
             let script = prettier::installed(backend)?;
-            return Some((everywhere("node")?, vec![script.into()]));
+            return Some((self.node(backend)?, vec![script.into()]));
         }
         // Only what's there already. Getting it takes someone's permission.
         self.with_uv(backend, &["--offline"])
+    }
+
+    /// Node.js, which can be a program that chooses a version by the site's folder. Before
+    /// its packages are installed, it's the one for everything.
+    pub fn node(&self, backend: &Backend) -> Option<PathBuf> {
+        let path = setup_path(backend);
+        let found = std::env::split_paths(&path).find_map(|folder| program_in(&folder, "node"))?;
+        match self.has_packages {
+            true => Some(found),
+            false => itself(backend, &found, &path),
+        }
     }
 
     /// The Python packages it's made of, if that's how to get it.
@@ -693,7 +709,8 @@ impl Setup {
     pub fn with_uv(&self, backend: &Backend, options: &[&str]) -> Option<Program> {
         let mut requirements = self.requirements()?.into_iter();
         let path = setup_path(backend);
-        let uv = std::env::split_paths(&path).find_map(|folder| program_in(&folder, "uv"))?;
+        let uv = std::env::split_paths(&path).find_map(|folder| program_in(&folder, "uv"));
+        let uv = uv.filter(|uv| self.has_packages || trust::is_program_itself(uv, "uv"))?;
         let mut arguments: Vec<OsString> = ["tool", "run"].map(OsString::from).to_vec();
         arguments.extend(options.iter().map(OsString::from));
         arguments.extend(["--from".into(), requirements.next()?.into()]);
@@ -703,6 +720,33 @@ impl Setup {
         arguments.push(self.formatter.program_name().into());
         Some((uv, arguments))
     }
+}
+
+/// The Node.js that `node` runs in Posto's own folder.
+fn itself(backend: &Backend, node: &Path, path: &str) -> Option<PathBuf> {
+    static KNOWN: Mutex<BTreeMap<PathBuf, PathBuf>> = Mutex::new(BTreeMap::new());
+    let known = |known: &BTreeMap<PathBuf, PathBuf>| known.get(node).cloned();
+    if let Some(node) = known(&KNOWN.lock().unwrap_or_else(PoisonError::into_inner)) {
+        return Some(node);
+    }
+    let folder = backend.dirs().data_dir().ok()?;
+    std::fs::create_dir_all(&folder).ok()?;
+    let mut command = Command::new(node);
+    command
+        .args(["-p", "process.execPath"])
+        .current_dir(folder)
+        .env("PATH", path)
+        .stdin(Stdio::null())
+        .stderr(Stdio::null());
+    let output = command
+        .output()
+        .ok()
+        .filter(|output| output.status.success())?;
+    let real = PathBuf::from(String::from_utf8(output.stdout).ok()?.trim());
+    let real = Some(real).filter(|node| node.is_file())?;
+    let mut known = KNOWN.lock().unwrap_or_else(PoisonError::into_inner);
+    known.insert(node.to_path_buf(), real.clone());
+    Some(real)
 }
 
 fn program_in(folder: &Path, name: &str) -> Option<PathBuf> {

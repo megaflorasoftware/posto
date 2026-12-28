@@ -38,20 +38,53 @@ pub(super) fn is_installed(folder: &Path, name: &str) -> bool {
     let (Ok(root), Ok(index)) = (root.canonical(), index) else {
         return false;
     };
-    let is_tracked = |path: &Path| {
-        let Ok(path) = path.strip_prefix(&root) else {
-            return false;
-        };
-        // It can be a link or a submodule itself.
-        let within = format!("{}/", path.to_text());
-        index.get_path(path, 0).is_some() || index.find_prefix(&within).is_ok()
-    };
-    // What a link leads to can be in the repository, and so can a name that only this
-    // disk takes for the same, like `Node_Modules`.
-    let (Ok(folder), Ok(real)) = (folder.canonical(), path.canonical()) else {
+    // Whatever a disk takes for the same name, and wherever it is: a link can lead there.
+    let has_name = |path: &str| path.split('/').any(|part| is_same_name(part, name));
+    let mut paths = index
+        .iter()
+        .map(|entry| String::from_utf8_lossy(&entry.path).into_owned());
+    let Some(real) = path.canonical().ok() else {
         return false;
     };
-    !is_tracked(&folder.join(name)) && !is_tracked(&real)
+    let real = real
+        .strip_prefix(&root)
+        .map(|path| plain_name(&path.to_text()) + "/");
+    !paths.any(|path| {
+        let is_real = |real: &String| plain_name(&path).starts_with(real.as_str());
+        has_name(&path) || real.as_ref().is_ok_and(is_real)
+    })
+}
+
+/// A name as disks compare them, which goes without case, and without some characters
+/// that can't be seen.
+fn plain_name(name: &str) -> String {
+    let is_shown = |ch: &char| !matches!(ch, '\u{200b}'..='\u{200f}' | '\u{202a}'..='\u{202e}' | '\u{2060}'..='\u{206f}' | '\u{feff}');
+    let shown = name.chars().filter(is_shown).flat_map(char::to_lowercase);
+    shown.map(|ch| if ch == 'ſ' { 's' } else { ch }).collect()
+}
+
+fn is_same_name(name: &str, other: &str) -> bool {
+    plain_name(name).trim_end_matches(['.', ' ']) == other
+}
+
+/// A program that's for any site, and not one that picks its version, or another program
+/// altogether, by what's in the site's folder. Tools like mise and asdf have those.
+pub(super) fn is_program_itself(program: &Path, name: &str) -> bool {
+    let is_shim = |path: &Path| path.components().any(|part| part.as_os_str() == "shims");
+    program.canonical().is_ok_and(|real| {
+        let is_named = real.file_stem().is_some_and(|stem| stem == name);
+        is_named && !is_shim(program) && !is_shim(&real)
+    })
+}
+
+/// A file's text. `None` for what isn't one: a repository can have a link to a device that
+/// never ends.
+pub(super) fn read(file: &Path) -> Option<String> {
+    const LONGEST: u64 = 1 << 20;
+    let is_readable = file
+        .metadata()
+        .is_ok_and(|file| file.is_file() && file.len() <= LONGEST);
+    is_readable.then(|| std::fs::read_to_string(file).ok())?
 }
 
 pub(super) const PYPROJECT: &str = "pyproject.toml";
@@ -172,7 +205,7 @@ pub(super) fn prettier_arguments(path: &str, top: &Path, configs: &[&str]) -> Op
             if file.symlink_metadata().is_err() {
                 continue;
             }
-            let source = std::fs::read_to_string(&file).ok()?;
+            let source = read(&file)?;
             let config = match *name {
                 "package.json" => {
                     let package = serde_json::from_str::<Value>(&source).ok()?;
@@ -237,7 +270,9 @@ pub(super) fn are_data(
                 if file.symlink_metadata().is_err() {
                     return true;
                 }
-                let source = std::fs::read_to_string(&file).unwrap_or_default();
+                let Some(source) = read(&file) else {
+                    return false;
+                };
                 let config = match name.rsplit('.').next() {
                     Some("json" | "jsonc") => json(&source),
                     Some("toml") => {
@@ -349,6 +384,7 @@ pub(super) fn is_plain_option(option: &str) -> bool {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use git2::{IndexEntry, IndexTime};
 
     const CONFIGS: &[&str] = &[".prettierrc", ".prettierrc.json", "prettier.config.mjs"];
 
@@ -554,5 +590,62 @@ mod tests {
         index.add_path(Path::new("Node_Modules/a")).unwrap();
         index.write().unwrap();
         assert!(!is_installed(dir.path(), "node_modules"));
+    }
+
+    /// The folder that's there has the name of the first file that Git wrote.
+    #[test]
+    fn a_folder_in_another_spelling_has_it_too() {
+        let dir = tempfile::tempdir().unwrap();
+        let repository = Repository::init(dir.path()).unwrap();
+        let program = dir.path().join("Docs/.venv/bin/a");
+        std::fs::create_dir_all(program.parent().unwrap()).unwrap();
+        std::fs::write(&program, "").unwrap();
+        let mut index = repository.index().unwrap();
+        let id = repository.blob(b"").unwrap();
+        index
+            .add(&IndexEntry {
+                ctime: IndexTime::new(0, 0),
+                mtime: IndexTime::new(0, 0),
+                dev: 0,
+                ino: 0,
+                mode: 0o100_755,
+                uid: 0,
+                gid: 0,
+                file_size: 0,
+                id,
+                flags: 0,
+                flags_extended: 0,
+                path: b"docs/.venv/bin/a".to_vec(),
+            })
+            .unwrap();
+        index.write().unwrap();
+        assert!(!is_installed(&dir.path().join("Docs"), ".venv"));
+        assert!(is_same_name("Node_Module\u{17f}", "node_modules"));
+        assert!(is_same_name("node\u{200c}_modules", "node_modules"));
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn only_programs_and_files_that_are_that() {
+        use std::os::unix::fs::symlink;
+        let dir = tempfile::tempdir().unwrap();
+        let at = |path: &str| dir.path().join(path);
+        std::fs::create_dir_all(at("shims")).unwrap();
+        for path in ["mise", "deno", "shims/dprint"] {
+            std::fs::write(at(path), "").unwrap();
+        }
+        symlink(at("mise"), at("node")).unwrap();
+        symlink(at("deno"), at("shims/deno")).unwrap();
+        symlink("/dev/zero", at("package.json")).unwrap();
+        assert!(is_program_itself(&at("deno"), "deno"));
+        for (path, name) in [
+            ("node", "node"),
+            ("shims/dprint", "dprint"),
+            ("shims/deno", "deno"),
+        ] {
+            assert!(!is_program_itself(&at(path), name), "{path}");
+        }
+        assert_eq!(read(&at("package.json")), None);
+        assert_eq!(read(&at("deno")).as_deref(), Some(""));
     }
 }
