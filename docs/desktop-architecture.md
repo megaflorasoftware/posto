@@ -140,17 +140,23 @@ configures Prettier without installing it gets Posto's, which is downloaded once
   Prettier has an MDX parser of its own that changes text. So `format/reading.rs`
   reads the page before and after with the parser that Astro and others use, and
   compares every block, item, link and character. `posto_core::protect` does that for
-  what isn't Markdown. If something changed, the formatter gets the text again with
-  placeholders for the tags, and if that doesn't help either, the file is written as
-  it was. `tests/real_formatters.rs` runs the real ones on pages of each framework.
+  what isn't Markdown, and `posto_core::code` compares code word by word. If something
+  changed, the formatter gets the text again with placeholders for tags, for exports
+  and for the languages of code. If that doesn't help either, the file is written as it
+  was, and so are pages that can't be read and those over 100 kB. When in doubt, a page
+  isn't formatted. `tests/real_formatters.rs` runs the real ones on pages of each
+  framework.
 - What was edited and what the formatter changed are told apart by `save::Base`, which
   has the text that the editor had and the one that the file got for it. Merging a
-  formatted text with one that isn't takes every line of it for an edit. So edits are
-  first carried over, line by line, to what the file had.
+  formatted text with one that isn't takes every line of it for an edit, so all versions
+  are formatted before they're merged. Without a formatter that works, `merge::carry`
+  makes the edits in what the file had, and only if the result says exactly what the
+  editor does. Otherwise the user is asked.
 - Nothing of a site runs before its packages are installed, and Python packages are
   only downloaded once someone agrees. Until then `format/trust.rs` only lets a
   formatter have a configuration whose every option is known to be data. Packages that
-  come with the repository don't count as installed.
+  come with the repository don't count as installed. Only known options of hooks are
+  used, as any other argument can be a file to format.
 - Quitting writes the text first and formats afterwards, for two seconds at most. Each
   window has its own `format::Patience`, so closing one doesn't stop the others' saves.
   Library entries are formatted in the background, as they're saved on the UI thread.

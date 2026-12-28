@@ -147,7 +147,7 @@ In **Settings** (`Cmd/Ctrl + ,`) you can turn this off, or choose another format
 
 - If a site configures Prettier but doesn't install it, Posto downloads a copy of its own.
 - The editor keeps the text as you typed it. Open the file again to see what the formatter made of it.
-- Some formatters change more than the layout: they break shortcodes, template tags, or lists. Posto compares the page before and after. It keeps what isn't Markdown as it was, and saves the file without formatting it if anything else on the page would change.
+- Some formatters change more than the layout: they break shortcodes, template tags, or lists. Posto compares the page before and after. It keeps what isn't Markdown as it was, and saves the file without formatting it if anything else on the page would change. It also does that for pages over 100 kB.
 
 The mobile app can't run formatters.
 
