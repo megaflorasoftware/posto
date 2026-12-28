@@ -461,7 +461,7 @@ pub fn save_data_document(
     };
     let outcome = save_with(path, base, content, saving, &merge)?;
     if saving.on_conflict == OnConflict::KeepOurs {
-        if let SaveOutcome::Conflict { .. } = outcome {
+        if let SaveOutcome::Conflict(_) = outcome {
             return Err(format!("{path} can't take these edits."));
         }
     }

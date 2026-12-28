@@ -495,7 +495,7 @@ pub fn save_library_edit(edit: LibraryEdit) -> Result<MediaOutcome, String> {
     };
     let write =
         |before: &str, after: &str| match save_text_file(&asset.metadata_path, before, after)? {
-            SaveOutcome::Conflict { .. } => Err(format!(
+            SaveOutcome::Conflict(_) => Err(format!(
                 "{} changed while it was saved.",
                 asset.metadata_path
             )),

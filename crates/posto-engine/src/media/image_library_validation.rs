@@ -168,9 +168,7 @@ struct Update {
 impl Update {
     fn write(&self, content: &str) -> Result<(), String> {
         match save_text_file(&self.path, &self.source, content)? {
-            SaveOutcome::Conflict { .. } => {
-                Err("It changed in the meantime. Try again.".to_string())
-            }
+            SaveOutcome::Conflict(_) => Err("It changed in the meantime. Try again.".to_string()),
             _ => Ok(()),
         }
     }

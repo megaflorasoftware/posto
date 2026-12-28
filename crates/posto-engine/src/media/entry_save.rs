@@ -129,7 +129,7 @@ pub fn save_entry(
         return Ok(EntrySaved::Saved);
     }
     Ok(match save_text_file(path, &disk, &text)? {
-        SaveOutcome::Conflict { .. } => EntrySaved::Conflict,
+        SaveOutcome::Conflict(_) => EntrySaved::Conflict,
         _ => EntrySaved::Saved,
     })
 }

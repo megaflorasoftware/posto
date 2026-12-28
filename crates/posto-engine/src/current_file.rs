@@ -49,7 +49,7 @@ use crate::entry_files::{moves_with, rename_entry};
 use crate::file_paths::{is_at_or_below, move_entry, moved_key, moved_path};
 use crate::form::FormChange;
 use entry::{OpenEntry, Trail};
-use posto_backend::save::{merge_over, Base, OnConflict, SaveOutcome, Saving, Versions};
+use posto_backend::save::{Base, OnConflict, SaveOutcome, Saving};
 use posto_core::project::entry_identity::EntryProblem;
 use posto_core::project::entry_merge::Both;
 use posto_core::{DataEntryRef, FileEntry};
@@ -180,13 +180,9 @@ pub enum StepOutput {
         text: String,
         ours: String,
     },
-    /// The file had changed elsewhere in the same lines, to `disk`. Nothing was
+    /// The file had changed elsewhere in the same lines, to this. Nothing was
     /// written.
-    Conflict {
-        disk: String,
-        /// All versions as the site formats them, if it does.
-        formatted: Option<Box<Versions>>,
-    },
+    Conflict(String),
     /// What exclusive work moved and removed.
     Changed(FileChanges),
 }
@@ -208,9 +204,7 @@ impl Step {
                 SaveOutcome::Saved => StepOutput::Done,
                 SaveOutcome::Formatted(text) => StepOutput::Formatted(text),
                 SaveOutcome::Merged { text, ours } => StepOutput::Merged { text, ours },
-                SaveOutcome::Conflict { disk, formatted } => {
-                    StepOutput::Conflict { disk, formatted }
-                }
+                SaveOutcome::Conflict(disk) => StepOutput::Conflict(disk),
             }),
             StepKind::Write { path, content, .. } => {
                 fs::write_text_file(path.clone(), content.clone()).map(|()| StepOutput::Done)
@@ -386,7 +380,6 @@ enum Op {
 struct Conflict {
     ours: String,
     disk: String,
-    formatted: Option<Box<Versions>>,
     entry: Option<DataEntryRef>,
 }
 
@@ -621,6 +614,18 @@ impl CurrentFile {
                 entry,
             })
             .collect();
+        // Questions about files that aren't open, which nobody can answer any more.
+        for (path, conflict) in &self.conflicts {
+            let is_open = self.file_path.as_ref() == Some(path);
+            if !is_open && !writes.iter().any(|write| write.path == *path) {
+                writes.push(Unwritten {
+                    base: bases.remove(path),
+                    path: path.clone(),
+                    content: conflict.ours.clone(),
+                    entry: conflict.entry.clone(),
+                });
+            }
+        }
         // A save that failed earlier gets one more try.
         if let Some(path) = self.file_path.clone() {
             let written = writes.iter().any(|write| write.path == path);
@@ -712,23 +717,39 @@ impl CurrentFile {
             .any(|(_, op)| matches!(op, Op::Save { path: saved, .. } if saved == path))
     }
 
+    /// Takes the saves of a file that haven't started, and returns the last.
+    fn take_queued_save(&mut self, path: &str) -> Option<(String, Option<DataEntryRef>)> {
+        let mut last = None;
+        self.queue.retain(|(_, op)| match op {
+            Op::Save {
+                path: saved,
+                content,
+                entry,
+            } if saved == path => {
+                last = Some((content.clone(), entry.clone()));
+                false
+            }
+            _ => true,
+        });
+        last
+    }
+
     /// Settles a [`FileEvent::SaveConflict`]: writes the user's version of the
     /// lines that both changed, or gives up all their edits for what's on disk.
     pub fn resolve_conflict(&mut self, path: &str, keep_ours: bool) {
-        let Some(conflict) = self.conflicts.remove(path) else {
+        let Some(Conflict { ours, disk, entry }) = self.conflicts.remove(path) else {
             return;
         };
-        let Conflict {
-            ours,
-            disk,
-            formatted,
-            entry,
-        } = conflict;
         let current = self.file_path.as_deref() == Some(path);
+        let (ours, entry) = match keep_ours {
+            // What's still to be saved has all of it and more, and is saved with this. By
+            // itself, it would undo what others changed.
+            true => self.take_queued_save(path).unwrap_or((ours, entry)),
+            false => (ours, entry),
+        };
         match (keep_ours, current) {
             (true, _) => {
                 // Edits may have gone on while the question was open.
-                let formatted = formatted.filter(|_| !current || self.content == ours);
                 let ours = match current {
                     true => self.content.clone(),
                     false => ours,
@@ -747,10 +768,7 @@ impl CurrentFile {
                         merge_data_documents(base, &ours, &disk, entry, both)
                     }
                     None => Some(MergedDocument {
-                        text: match &formatted {
-                            Some(formatted) => formatted.merge_over(),
-                            None => merge_over(base, &ours, &disk),
-                        },
+                        text: was.keep_ours(&ours, &disk),
                         gone: false,
                     }),
                 };
@@ -1074,7 +1092,7 @@ impl CurrentFile {
         let current = self.file_path.as_deref() == Some(path.as_str());
         if let (Some(entry), Some(base), Ok(output)) = (&entry, self.bases.get(&path), &result) {
             match output {
-                StepOutput::Conflict { .. } => {}
+                StepOutput::Conflict(_) => {}
                 StepOutput::Merged { text, .. } => {
                     let trail = &mut self.trail;
                     trail.saved(&path, &base.text, &content, Some(text), entry)
@@ -1086,14 +1104,13 @@ impl CurrentFile {
             }
         }
         match result {
-            Ok(StepOutput::Conflict { disk, formatted }) => {
+            Ok(StepOutput::Conflict(disk)) => {
                 if current {
                     self.save_failed = true;
                 }
                 let conflict = Conflict {
                     ours: content,
                     disk,
-                    formatted,
                     entry,
                 };
                 // Asked once, however often the save is tried meanwhile.

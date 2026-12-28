@@ -66,6 +66,108 @@ fn asks(events: &[FileEvent]) -> bool {
     events.iter().any(asks)
 }
 
+/// What the app does when it quits, before it formats anything.
+fn write_all(file: &mut CurrentFile) -> BTreeMap<String, Base> {
+    let mut written: BTreeMap<String, Base> = BTreeMap::new();
+    for write in file.unwritten() {
+        let Unwritten {
+            path,
+            content,
+            base,
+            entry,
+        } = write;
+        let base = written.remove(&path).or(base).unwrap();
+        let next = save_over(&path, &base, &content, entry.as_ref()).unwrap();
+        written.insert(path, next);
+    }
+    written
+}
+
+fn quit(file: &mut CurrentFile) {
+    write_all(file).keys().for_each(|path| tidy(path));
+}
+
+const LIST: &str = "- a *a*\n- b *b*\n- c *c*\n- d *d*\n- e *e*\n";
+
+/// Where every line is next to one that the formatter changed.
+#[test]
+fn quitting_keeps_what_was_pulled_into_a_formatted_list() {
+    for (script, text) in [
+        (EMPHASIS, LIST.to_string()),
+        (EMPHASIS, LIST.replace('\n', "\n\n")),
+        ("tr -d '\\r'", LIST.replace('\n', "\r\n")),
+    ] {
+        let site = Site::new(script);
+        site.put("a.md", &text);
+        let mut file = site.open("a.md");
+        edit(&mut file, &text.replace("- a", "- a1"));
+        file.run_until_idle();
+        let formatted = site.get("a.md");
+        assert_ne!(formatted, text.replace("- a", "- a1"));
+        site.put("a.md", &formatted.replace("- e", "- e pulled"));
+        file.on_edit(text.replace("- a", "- a12"));
+        quit(&mut file);
+        let expected = formatted
+            .replace("- a1", "- a12")
+            .replace("- e", "- e pulled");
+        assert_eq!(site.get("a.md"), expected);
+    }
+}
+
+#[test]
+fn keeping_ours_after_typing_on_keeps_what_was_pulled() {
+    let site = Site::new(EMPHASIS);
+    site.put("a.md", LIST);
+    let mut file = site.open("a.md");
+    edit(&mut file, &LIST.replace("- a", "- a1"));
+    file.run_until_idle();
+    let theirs = site.get("a.md").replace("- a1", "- a theirs");
+    site.put("a.md", &theirs.replace("- e", "- e pulled"));
+    edit(&mut file, &LIST.replace("- a", "- a12"));
+    let step = file.next_step().unwrap();
+    file.on_edit(LIST.replace("- a", "- a123"));
+    let result = step.run();
+    file.finish(step.id, result);
+    assert!(asks(&file.take_events()));
+    file.resolve_conflict(&site.path("a.md"), true);
+    file.run_until_idle();
+    let expected = "- a123 _a_\n- b _b_\n- c _c_\n- d _d_\n- e pulled _e_\n";
+    assert_eq!(site.get("a.md"), expected);
+}
+
+#[test]
+fn options_that_change_in_a_pull_make_no_conflict() {
+    let script = "if [ -f \"$F/new\" ]; then sed 's/_/*/g'; else sed 's/\\*/_/g'; fi";
+    let site = Site::new(script);
+    site.put("a.md", LIST);
+    let mut file = site.open("a.md");
+    edit(&mut file, &LIST.replace("- a", "- a1"));
+    file.run_until_idle();
+    site.put("new", "");
+    let pulled = site
+        .get("a.md")
+        .replace('_', "*")
+        .replace("- e", "- e pulled");
+    site.put("a.md", &pulled);
+    edit(&mut file, &LIST.replace("- a", "- a12"));
+    assert!(!asks(&file.run_until_idle()));
+    assert_eq!(site.get("a.md"), pulled.replace("- a1", "- a12"));
+}
+
+#[test]
+fn quitting_keeps_what_a_question_about_another_file_is_for() {
+    let site = Site::new("cat");
+    site.put("a.md", "One.\n");
+    site.put("b.md", "B.\n");
+    let mut file = site.open("a.md");
+    site.put("a.md", "Theirs.\n");
+    file.on_edit("Ours.\n".into());
+    file.open_file(site.path("b.md"));
+    assert!(asks(&file.run_until_idle()));
+    quit(&mut file);
+    assert_eq!(site.get("a.md"), "Ours.\n");
+}
+
 #[test]
 fn typing_on_while_a_save_merges_is_no_conflict() {
     let site = Site::new(EMPHASIS);
@@ -154,19 +256,7 @@ fn quitting_with_two_writes_left_keeps_what_was_pulled() {
         edit(&mut file, "One *a* 1.\n\nTwo.\n\nThree.\n");
         site.put("a.md", "One *a*.\n\nTwo.\n\nThree, pulled.\n");
         file.on_edit("One *a* 2.\n\nTwo.\n\nThree.\n".into());
-        // As the app does it.
-        let mut written: BTreeMap<String, Base> = BTreeMap::new();
-        for write in file.unwritten() {
-            let Unwritten {
-                path,
-                content,
-                base,
-                entry,
-            } = write;
-            let base = written.remove(&path).or(base).unwrap();
-            let next = save_over(&path, &base, &content, entry.as_ref()).unwrap();
-            written.insert(path, next);
-        }
+        write_all(&mut file);
         assert_eq!(
             site.get("a.md"),
             "One *a* 2.\n\nTwo.\n\nThree, pulled.\n",

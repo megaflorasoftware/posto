@@ -1070,7 +1070,7 @@ fn replace(path: &str, before: &str, after: &str) -> Result<(), String> {
         return replace_document(path, before, after);
     }
     match save_text_file(path, before, after)? {
-        SaveOutcome::Conflict { .. } => Err(format!("{path} changed in the meantime. Try again.")),
+        SaveOutcome::Conflict(_) => Err(format!("{path} changed in the meantime. Try again.")),
         _ => Ok(()),
     }
 }

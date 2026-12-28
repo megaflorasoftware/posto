@@ -201,7 +201,7 @@ pub(crate) fn update_settings_file(
         return posto_backend::fs::create_text_file(full_path, content);
     };
     match save_formatted(&full_path, &source.into(), &content)? {
-        SaveOutcome::Conflict { .. } => Err(format!("{path} changed in the meantime. Try again.")),
+        SaveOutcome::Conflict(_) => Err(format!("{path} changed in the meantime. Try again.")),
         _ => Ok(()),
     }
 }

@@ -53,10 +53,7 @@ impl Disk {
                                     ours: content.clone(),
                                 }
                             }
-                            None => StepOutput::Conflict {
-                                disk: disk.clone(),
-                                formatted: None,
-                            },
+                            None => StepOutput::Conflict(disk.clone()),
                         });
                     }
                     _ => {}

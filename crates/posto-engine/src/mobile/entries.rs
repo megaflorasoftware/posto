@@ -133,7 +133,7 @@ const SAVING: Saving = Saving {
 fn text_of(outcome: SaveOutcome, content: String) -> String {
     match outcome {
         SaveOutcome::Formatted(text) | SaveOutcome::Merged { text, .. } => text,
-        SaveOutcome::Saved | SaveOutcome::Conflict { .. } => content,
+        SaveOutcome::Saved | SaveOutcome::Conflict(_) => content,
     }
 }
 

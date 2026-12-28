@@ -3,8 +3,8 @@
 //!
 //! What's written can be another text than the one that was edited, as the site's
 //! formatter makes it. Compared to a formatted file, every line that the formatter
-//! changes looks edited. So a [`Base`] has both texts, and what changed is told from
-//! two that are formatted, or from two that aren't.
+//! changes looks edited. So a [`Base`] has both texts, and edits are carried over to
+//! what the file had before they're compared to anything.
 
 use crate::fs::{read_text_file_optional, write_text_file};
 use git2::{merge_file, FileFavor, MergeFileInput, MergeFileOptions};
@@ -20,8 +20,19 @@ pub struct Base {
 }
 
 impl Base {
-    fn is_formatted(&self) -> bool {
-        self.text != self.disk
+    /// `content`, which was made from [`Base::text`], with its edits made in what the
+    /// file had instead.
+    fn carry(&self, content: &str) -> String {
+        match self.text == self.disk {
+            true => content.to_string(),
+            false => combine(&self.text, content, &self.disk),
+        }
+    }
+
+    /// The edits that made `content` put in what the file has now, `disk`. Where both
+    /// changed a line, it's that of `content`.
+    pub fn keep_ours(&self, content: &str, disk: &str) -> String {
+        combine(&self.disk, &self.carry(content), disk)
     }
 }
 
@@ -47,10 +58,6 @@ impl Versions {
     fn merge(&self) -> Option<String> {
         merge(&self.base, &self.ours, &self.theirs)
     }
-
-    pub fn merge_over(&self) -> String {
-        merge_over(&self.base, &self.ours, &self.theirs)
-    }
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -66,13 +73,9 @@ pub enum SaveOutcome {
         /// What it would hold without the other change.
         ours: String,
     },
-    /// The same lines changed elsewhere. Nothing was written.
-    Conflict {
-        /// What the file holds.
-        disk: String,
-        /// All versions as the site formats them, if it does.
-        formatted: Option<Box<Versions>>,
-    },
+    /// The same lines changed elsewhere. Nothing was written; the file holds this
+    /// text.
+    Conflict(String),
 }
 
 impl SaveOutcome {
@@ -81,7 +84,7 @@ impl SaveOutcome {
     pub fn next_base(self, content: &str) -> Base {
         let disk = match self {
             Self::Formatted(disk) | Self::Merged { ours: disk, .. } => disk,
-            Self::Saved | Self::Conflict { .. } => return content.into(),
+            Self::Saved | Self::Conflict(_) => return content.into(),
         };
         Base {
             text: content.to_string(),
@@ -149,14 +152,14 @@ pub fn save_formatted(path: &str, base: &Base, content: &str) -> Result<SaveOutc
 pub fn save(path: &str, base: &Base, content: &str, saving: Saving) -> Result<SaveOutcome, String> {
     save_with(path, base, content, saving, &|disk, formatted| {
         let versions = Versions {
-            base: base.text.clone(),
-            ours: content.to_string(),
+            base: base.disk.clone(),
+            ours: base.carry(content),
             theirs: disk.to_string(),
         };
         let clean = formatted.and_then(Versions::merge);
         clean.or_else(|| versions.merge()).or_else(|| {
             let keeps = saving.on_conflict == OnConflict::KeepOurs;
-            keeps.then(|| formatted.unwrap_or(&versions).merge_over())
+            keeps.then(|| base.keep_ours(content, disk))
         })
     })
 }
@@ -198,19 +201,13 @@ pub fn save_with(
         };
         let versions = formatted.as_ref().and_then(|ours| {
             Some(Versions {
-                base: match base.is_formatted() {
-                    true => base.disk.clone(),
-                    false => format(&base.disk)?,
-                },
+                base: format(&base.disk)?,
                 ours: ours.clone(),
                 theirs: format(disk)?,
             })
         });
         let Some(merged) = merge(disk, versions.as_ref()) else {
-            return Ok(SaveOutcome::Conflict {
-                disk: disk.to_string(),
-                formatted: versions.map(Box::new),
-            });
+            return Ok(SaveOutcome::Conflict(disk.to_string()));
         };
         let text = format(&merged).unwrap_or(merged);
         if write_over(path, Some(disk), &text)? {
@@ -285,6 +282,105 @@ pub fn format_all(files: Vec<(String, String)>) -> Vec<String> {
     return crate::format::format_all(files);
     #[cfg(not(feature = "desktop"))]
     files.into_iter().map(|(_, content)| content).collect()
+}
+
+/// `base` with the changes of both, line by line. A line that both changed is as in
+/// `ours`, and what both added in one place is all there.
+fn combine(base: &str, ours: &str, theirs: &str) -> String {
+    let lines = |text| -> Vec<&str> { str::split_inclusive(text, '\n').collect() };
+    let (base, ours, theirs) = (lines(base), lines(ours), lines(theirs));
+    let (ours, theirs) = (Side::new(&base, ours), Side::new(&base, theirs));
+    let mut out = String::new();
+    let mut add = |lines: &[&str]| {
+        for line in lines {
+            if !out.is_empty() && !out.ends_with('\n') {
+                out.push('\n');
+            }
+            out += line;
+        }
+    };
+    let mut from = 0;
+    for to in 0..=base.len() {
+        if !ours.is_edge[to] || !theirs.is_edge[to] {
+            continue;
+        }
+        if to > from {
+            let (own, other) = (ours.between(from, to), theirs.between(from, to));
+            let base = &base[from..to];
+            // Other line endings are only kept over what's no change at all.
+            let is_theirs = own == base || is_same(own, base) && !is_same(other, base);
+            add(if is_theirs { other } else { own });
+        }
+        let (own, other) = (ours.added(to), theirs.added(to));
+        add(own);
+        if own != other {
+            add(other);
+        }
+        from = to;
+    }
+    out
+}
+
+fn without_endings<'a>(lines: &[&'a str]) -> Vec<&'a str> {
+    let lines = lines.iter();
+    lines
+        .map(|line| line.trim_end_matches(['\r', '\n']))
+        .collect()
+}
+
+/// Whether nothing but line endings differs.
+fn is_same(a: &[&str], b: &[&str]) -> bool {
+    without_endings(a) == without_endings(b)
+}
+
+/// One side of a merge: which of its lines are in the place of which of the base.
+struct Side<'a> {
+    lines: Vec<&'a str>,
+    /// Whether what's before and after a line of the base can be told apart.
+    is_edge: Vec<bool>,
+    /// Where the lines end that are in the place of those before it, and where those
+    /// start that are in the place of the ones after it. What's between was added.
+    before: Vec<usize>,
+    after: Vec<usize>,
+}
+
+impl<'a> Side<'a> {
+    fn new(base: &[&str], lines: Vec<&'a str>) -> Self {
+        let count = base.len() + 1;
+        let mut side = Self {
+            is_edge: vec![true; count],
+            before: vec![0; count],
+            after: vec![lines.len(); count],
+            lines,
+        };
+        let (old, new) = (without_endings(base), without_endings(&side.lines));
+        for op in similar::capture_diff_slices(similar::Algorithm::Myers, &old, &new) {
+            let (old, new) = (op.old_range(), op.new_range());
+            if old.is_empty() {
+                continue;
+            }
+            side.after[old.start] = new.start;
+            side.before[old.end] = new.end;
+            for at in old.start + 1..old.end {
+                // Lines that were changed one by one, or all gone.
+                let own = match new.is_empty() {
+                    true => new.start,
+                    false => new.start + at - old.start,
+                };
+                side.is_edge[at] = new.is_empty() || new.len() == old.len();
+                (side.before[at], side.after[at]) = (own, own);
+            }
+        }
+        side
+    }
+
+    fn between(&self, from: usize, to: usize) -> &[&'a str] {
+        &self.lines[self.after[from]..self.before[to]]
+    }
+
+    fn added(&self, at: usize) -> &[&'a str] {
+        &self.lines[self.before[at]..self.after[at]]
+    }
 }
 
 /// Both sides' changes to `base`, unless they touch the same lines.
@@ -376,13 +472,7 @@ mod tests {
         let theirs = BASE.replace("First.", "Theirs.");
         let (_dir, path) = file(&theirs);
         let saved = save_text_file(&path, BASE, &BASE.replace("First.", "Ours.")).unwrap();
-        assert_eq!(
-            saved,
-            SaveOutcome::Conflict {
-                disk: theirs.clone(),
-                formatted: None
-            }
-        );
+        assert_eq!(saved, SaveOutcome::Conflict(theirs.clone()));
         assert_eq!(std::fs::read_to_string(&path).unwrap(), theirs);
     }
 
@@ -401,6 +491,31 @@ mod tests {
         assert_eq!(
             std::fs::read_to_string(&path).unwrap(),
             theirs.replace("Theirs.", "Ours.")
+        );
+    }
+
+    #[test]
+    fn changes_are_combined_line_by_line() {
+        let all = |base: &str, ours: &str, theirs: &str| combine(base, ours, theirs);
+        assert_eq!(all("a\nb\nc\n", "A\nb\nc\n", "a\nB\nc\n"), "A\nB\nc\n");
+        assert_eq!(all("a\nb\n", "A\nb\n", "x\ny\n"), "A\ny\n");
+        assert_eq!(all("a\nb\n", "a\nx\nb\n", "a\ny\nb\n"), "a\nx\ny\nb\n");
+        assert_eq!(all("a\nb\n", "a\n", "a\nb\nc\n"), "a\nc\n");
+        assert_eq!(all("a\nb", "a\nb\nc", "a\nb\nd"), "a\nb\nc\nd");
+        assert_eq!(all("", "a\n", ""), "a\n");
+        assert_eq!(all("a\nb\nc\n", "a\nX\nc\n", "a\nb1\nb2\nc\n"), "a\nX\nc\n");
+    }
+
+    #[test]
+    fn edits_are_carried_to_what_the_file_had() {
+        let base = Base {
+            text: "* a\r\n* b\r\n".into(),
+            disk: "- a\n- b\n".into(),
+        };
+        assert_eq!(base.carry("* a\r\n* bc\r\n"), "- a\n* bc\r\n");
+        assert_eq!(
+            base.keep_ours("* ax\r\n* b\r\n", "- a\n- by\n"),
+            "* ax\r\n- by\n"
         );
     }
 

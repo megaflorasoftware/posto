@@ -33,6 +33,7 @@ image = { version = "0.25", default-features = false, features = ["gif", "ico", 
 fs2 = "0.4"
 rusty-s3 = { version = "0.12", default-features = false, features = ["aws-lc-rs", "full"] }
 sha2 = "0.10"
+similar = "2"
 base64 = "0.22"
 imagesize = { version = "0.15", default-features = false, features = ["jpeg", "png", "gif", "webp", "tiff", "bmp", "ico", "heif"] }
 futures-util = { version = "0.3", default-features = false, features = ["std"] }
