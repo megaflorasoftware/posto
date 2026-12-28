@@ -515,7 +515,33 @@ impl BodySession {
             version: 0,
         };
         session.ids.update(&session.state.doc);
+        session.start_in_text();
         session
+    }
+
+    /// Puts the caret in the first text. A page that starts with a component or only has
+    /// those opens with that or all of it selected, and typing would replace it.
+    fn start_in_text(&mut self) {
+        if self.state.selection.is_text() {
+            return;
+        }
+        // Any transaction adds the paragraph that a page ends with.
+        let mut transaction = self.state.tr();
+        transaction.meta.add_to_history = Some(false);
+        self.dispatch(transaction);
+        let mut first = None;
+        self.state.doc.descendants(|node, position, _, _| {
+            if first.is_none() && node.is_textblock() {
+                first = Some(position + 1);
+            }
+            first.is_none()
+        });
+        if let Some(position) = first {
+            let mut transaction = self.state.tr();
+            transaction.set_selection(Selection::cursor(position));
+            transaction.meta.add_to_history = Some(false);
+            self.dispatch(transaction);
+        }
     }
 
     /// The line that would change if the body were edited here, if one would.
@@ -578,10 +604,16 @@ impl BodySession {
         let mut transaction = self.state.tr();
         let slots = components::slots(&self.around.components);
         transaction.meta.mdx_schemas = Some(Arc::new(slots));
+        // Nor is it one to undo.
+        transaction.meta.add_to_history = Some(false);
         let state = self.state.apply(transaction);
         self.set_state(state);
         self.usage.read_own(&self.state.doc);
         self.slash = None;
+        // Text can be there only now.
+        if self.state.selection.is_all() {
+            self.start_in_text();
+        }
     }
 
     fn set_state(&mut self, state: EditorState) {
@@ -649,6 +681,7 @@ impl BodySession {
             // took its place.
             self.ids.forget();
             self.set_state(state);
+            self.start_in_text();
         } else {
             self.imports.keep_dropped(before);
         }
@@ -1543,10 +1576,7 @@ impl BodySession {
             Request::Insert { range, text, typed } => self.insert(range, &text, typed),
             Request::Compose { text, selected } => self.compose(&text, selected),
             Request::EndComposing => self.composing = None,
-            Request::Key { key } => {
-                self.composing = None;
-                self.key(&key);
-            }
+            Request::Key { key } => self.key(&key),
             Request::Select { anchor, head } => {
                 self.select(Selection::text(&before, anchor, head));
             }

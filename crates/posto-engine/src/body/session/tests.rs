@@ -143,6 +143,37 @@ fn text_takes_the_place_of_what_was_composed() {
 }
 
 #[test]
+fn formatting_goes_on_while_text_is_composed() {
+    let mut session = Site::new().open("x\n");
+    caret(&mut session, 2);
+    compose(&mut session, "\u{306b}");
+    let bold = ask(&mut session, json!({"op": "key", "key": "Mod-b"}));
+    assert!(bold.composing.is_some());
+    compose(&mut session, "\u{306b}\u{307b}");
+    let written = body(&mut session);
+    assert_eq!(written.matches('\u{306b}').count(), 1, "{written}");
+}
+
+#[test]
+fn typing_never_replaces_a_page_of_components() {
+    for page in [
+        "<Card title=\"a\" />\n\n<Card title=\"b\" />\n",
+        "![a](a.png)\n",
+    ] {
+        let mut session = Site::new().open(page);
+        let drawn = ask(&mut session, json!({"op": "draw"}));
+        assert!(!drawn.can_undo);
+        let typed = json!({"op": "insert", "text": "x", "typed": true});
+        ask(&mut session, typed);
+        let written = body(&mut session);
+        assert!(
+            written.contains('x') && written.contains(page.trim()),
+            "{written}"
+        );
+    }
+}
+
+#[test]
 fn another_edit_ends_composing() {
     let mut session = Site::new().open("one two\n\nlast\n");
     caret(&mut session, 8);
