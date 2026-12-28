@@ -30,6 +30,9 @@ private final class PagePosition: UITextPosition {
         self.offset = offset
         self.endsLine = endsLine
     }
+
+    override func isEqual(_ object: Any?) -> Bool { (object as? PagePosition)?.offset == offset }
+    override var hash: Int { offset }
 }
 
 private final class PageRange: UITextRange {
@@ -46,6 +49,14 @@ private final class PageRange: UITextRange {
     override var start: UITextPosition { PagePosition(from, endsLine: endsLine && isEmpty) }
     override var end: UITextPosition { PagePosition(to, endsLine: endsLine) }
     override var isEmpty: Bool { from == to }
+
+    // The system goes from line to line until it's at the one it's looking for.
+    override func isEqual(_ object: Any?) -> Bool {
+        guard let other = object as? PageRange else { return false }
+        return other.from == from && other.to == to
+    }
+
+    override var hash: Int { from ^ to << 1 }
 }
 
 /// Knows where lines end, which the system's own can't, and that a word is in one
