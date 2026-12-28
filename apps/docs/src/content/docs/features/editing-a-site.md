@@ -149,7 +149,7 @@ In **Settings** (`Cmd/Ctrl + ,`) you can turn this off, or choose another format
 - The editor keeps the text as you typed it. Open the file again to see what the formatter made of it.
 - Some formatters change more than the layout: they break shortcodes, template tags, or lists. Posto compares the page before and after. It keeps what isn't Markdown as it was, and saves the file without formatting it if anything else on the page would change. It also does that for pages over 100 kB.
 
-The mobile app can't run formatters.
+The iOS app formats files for sites that use Prettier 3, with its own copy. It can't use Prettier plugins, configuration that's a script, or other formatters, so it saves the files of those sites without formatting them. You can turn it off in the app's settings. The Android app doesn't format files.
 
 ## Developer mode and raw source
 
