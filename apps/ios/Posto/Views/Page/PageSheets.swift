@@ -38,7 +38,7 @@ private struct InsertSheet: View {
     var body: some View {
         NavigationStack {
             let items = model.insertables(query)
-            List(items) { item in
+            ThemedList { ForEach(items) { item in
                 Button {
                     dismiss()
                     // Another sheet may follow, once this one is gone.
@@ -46,7 +46,7 @@ private struct InsertSheet: View {
                 } label: { InsertableRow(item: item) }
                     .buttonStyle(.plain)
                     .listRowInsets(.init(top: 0, leading: 16, bottom: 0, trailing: 16))
-            }
+            } }
             .overlay { if items.isEmpty { ContentUnavailableView.search(text: query) } }
             .searchable(text: $query, placement: .navigationBarDrawer(displayMode: .always))
             .navigationTitle("Insert")
@@ -67,7 +67,7 @@ private struct ComponentSheet: View {
     var body: some View {
         NavigationStack {
             let shown = choices.filter { query.isEmpty || $0.component.name.localizedCaseInsensitiveContains(query) }
-            List(shown) { choice in
+            ThemedList { ForEach(shown) { choice in
                 Button {
                     dismiss()
                     Task { try? await Task.sleep(for: .milliseconds(350)); model.add(choice.component, at: place) }
@@ -80,7 +80,7 @@ private struct ComponentSheet: View {
                     .contentShape(.rect)
                 }
                 .buttonStyle(.plain)
-            }
+            } }
             .overlay {
                 if choices.isEmpty {
                     ContentUnavailableView("No components found", systemImage: "square.stack.3d.up.slash")
@@ -112,7 +112,7 @@ private struct LinkSheet: View {
 
     var body: some View {
         NavigationStack {
-            Form {
+            ThemedForm {
                 TextField("https://example.com/", text: $href)
                     .keyboardType(.URL)
                     .textContentType(.URL)
@@ -156,7 +156,7 @@ private struct NodeSheet: View {
 
     var body: some View {
         NavigationStack {
-            Form {
+            ThemedForm {
                 if let shown {
                     if shown.source != nil {
                         Section {
@@ -305,7 +305,7 @@ private struct ImageSheet: View {
 
     var body: some View {
         NavigationStack {
-            Form {
+            ThemedForm {
                 Section {
                     Button { replacing = true } label: {
                         Thumbnail(path: path?.hasPrefix("http") == true ? nil : path, url: path?.hasPrefix("http") == true ? path : nil, maxPixels: 1200)
@@ -400,7 +400,7 @@ private struct DetailsSheet: View {
 
     var body: some View {
         NavigationStack {
-            Form { FileFields(document: document) }
+            ThemedForm { FileFields(document: document) }
                 .scrollDismissesKeyboard(.interactively)
                 .navigationTitle("Details")
                 .inlineNavigationTitle()

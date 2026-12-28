@@ -116,7 +116,7 @@ struct ChoiceList: View {
         let matches = search.isEmpty ? options : options.filter {
             $0.label.localizedCaseInsensitiveContains(search) || $0.value.localizedCaseInsensitiveContains(search)
         }
-        List {
+        ThemedList {
             Section {
                 if showsNone && search.isEmpty {
                     row(label: "None", value: "")

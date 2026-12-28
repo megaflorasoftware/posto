@@ -17,7 +17,7 @@ struct EditorView: View {
             } else if view.body?.isMarkdown == true, view.form?.parseError == nil {
                 PageScreen(document: document).id(view.session)
             } else {
-                Form { FileFields(document: document) }
+                ThemedForm { FileFields(document: document) }
                     .scrollDismissesKeyboard(.interactively)
             }
         }

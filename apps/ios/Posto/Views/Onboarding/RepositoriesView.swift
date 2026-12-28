@@ -21,7 +21,7 @@ struct RepositoryList: View {
     @State private var query = ""
 
     var body: some View {
-        List {
+        ThemedList {
             if let error = app.error, !app.repos.isEmpty {
                 Section {
                     HStack(alignment: .firstTextBaseline) {

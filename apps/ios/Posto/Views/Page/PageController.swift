@@ -9,7 +9,7 @@ struct PageView: UIViewControllerRepresentable {
     func makeUIViewController(context: Context) -> PageController { PageController(model: model, style: style) }
 
     func updateUIViewController(_ controller: PageController, context: Context) {
-        controller.setStyle(style, category: context.environment.dynamicTypeSize)
+        controller.setStyle(style)
     }
 }
 
@@ -20,7 +20,6 @@ final class PageController: UIViewController, UIScrollViewDelegate {
     private let header: UIHostingController<PageHeader>
     private let bar: PageBarHost
     private var height: NSLayoutConstraint!
-    private var category: DynamicTypeSize?
     private var keyboard: CGFloat = 0
     private static let margin: CGFloat = 20
     private static let widest: CGFloat = 720
@@ -38,12 +37,10 @@ final class PageController: UIViewController, UIScrollViewDelegate {
     @available(*, unavailable)
     required init?(coder: NSCoder) { fatalError() }
 
-    func setStyle(_ style: PageStyle, category: DynamicTypeSize) {
+    func setStyle(_ style: PageStyle) {
         view.backgroundColor = style.background
-        guard category != self.category else { return }
-        // The first one is what the canvas was made with.
-        if self.category != nil { canvas.style = style }
-        self.category = category
+        canvas.tintColor = style.accent
+        if style.id != canvas.style.id { canvas.style = style }
     }
 
     override func viewDidLoad() {

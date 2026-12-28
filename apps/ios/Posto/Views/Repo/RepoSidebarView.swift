@@ -9,7 +9,7 @@ struct RepoSidebarView: View {
     @State private var searchPresented = false
 
     var body: some View {
-        List(selection: selection) {
+        ThemedList(selection: selection) {
             // Nothing but the loading state until the files are listed: a
             // half-opened repository's notices would read as broken.
             if let view = repo.view, !view.loading {
@@ -81,6 +81,7 @@ struct RepoSidebarView: View {
                 } label: {
                     Label("Site Settings", systemImage: "gearshape")
                 }
+                .tint(.primary)
             }
         }
         #endif

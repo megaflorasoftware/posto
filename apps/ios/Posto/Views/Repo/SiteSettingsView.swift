@@ -10,7 +10,7 @@ struct SiteSettingsView: View {
 
     var body: some View {
         NavigationStack {
-            List {
+            ThemedList {
                 if let view = repo.view {
                     Section {
                         #if os(iOS)
@@ -64,6 +64,7 @@ struct SiteSettingsView: View {
                             }
                         }
                     }
+                    Section { ThemesLink() }
                     #if os(iOS)
                     // Also on the repository list's Settings; the macOS app
                     // has it in its Settings window.
@@ -150,7 +151,7 @@ struct DeploymentsView: View {
         let status = deployments.status
         let ring = deployments.ring ?? status?.ring
         let unavailable = deployments.unavailable
-        List {
+        ThemedList {
             if let error = deployments.error ?? status?.error {
                 Section {
                     NoticeRow(
@@ -286,7 +287,7 @@ struct BranchPickerView: View {
             let filtered = repo.branches.filter { needle.isEmpty || $0.name.lowercased().contains(needle) }
             let slug = slugifyBranchName(query)
             let createName = !slug.isEmpty && !repo.branches.contains { $0.name == slug } ? slug : nil
-            List {
+            ThemedList {
                 ForEach(filtered) { branch in
                     Button {
                         dismiss()

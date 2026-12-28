@@ -178,7 +178,7 @@ struct CdnBrowser: View {
     var body: some View {
         Group {
             if let folder, folder.needsCredential, let request = credentialRequest {
-                Form {
+                ThemedForm {
                     CredentialFormSection(request: request, purpose: .browse) { credential in
                         guard let credential else { return }
                         Task { await save(credential) }
@@ -453,7 +453,7 @@ struct ReferenceDraftSheet: View {
 
     var body: some View {
         NavigationStack {
-            Form {
+            ThemedForm {
                 if let form, let state = form.formState() {
                     // The document is the pickers' context (repo, engine);
                     // the engine resolves the draft's fields against the

@@ -64,6 +64,8 @@ struct PageBar: View {
         }
         .padding(.horizontal, 12)
         .padding(.vertical, 8)
+        // In a window of the keyboard's, which has none of the app's surroundings.
+        .tint(ThemeStore.shared.palette.accent)
     }
 
     private var kinds: some View {

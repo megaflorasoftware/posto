@@ -65,7 +65,7 @@ struct LibraryImportSheet: View {
     }
 
     private func draftPage(view: ImportView, draft: ImportDraftView, index: Int) -> some View {
-        Form {
+        ThemedForm {
             Section {
                 Thumbnail(path: draft.sourceImagePath, maxPixels: 900)
                     .aspectRatio(4 / 3, contentMode: .fit)
@@ -163,7 +163,7 @@ struct AssetEditorSheet: View {
 
     var body: some View {
         NavigationStack {
-            Form {
+            ThemedForm {
                 if let asset {
                     Section {
                         Thumbnail(path: asset.imagePath, url: asset.imagePath == nil ? asset.imageUrl : nil, maxPixels: 900)
@@ -272,7 +272,7 @@ struct PublicFileSheet: View {
 
     var body: some View {
         NavigationStack {
-            Form {
+            ThemedForm {
                 Section {
                     Group {
                         if item.kind == "image" {

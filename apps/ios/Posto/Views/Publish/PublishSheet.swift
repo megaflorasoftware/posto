@@ -11,7 +11,7 @@ struct PublishSheet: View {
     var body: some View {
         NavigationStack {
             let view = model.view
-            Form {
+            ThemedForm {
                 if let scope = view?.scopeLabel {
                     Section {
                         Label("Showing changes in \(scope)", systemImage: "folder").font(.subheadline)

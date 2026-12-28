@@ -382,20 +382,20 @@ final class PageSection {
         var color = text.color
         if run.code == true {
             font = style.codeFont.withSize(text.font.pointSize * style.codeFont.pointSize / style.body.font.pointSize)
-            color = style.codeColor
+            color = text.code ?? style.codeColor
             attributes[.pageCode] = true
         }
         if run.bold == true {
             font = style.boldFont(font)
-            color = style.boldColor ?? color
+            color = text.bold ?? color
         }
         if run.italic == true {
             font = style.italicFont(font)
-            color = style.italicColor ?? color
+            color = text.italic ?? color
         }
         if run.strike == true { attributes[.strikethroughStyle] = NSUnderlineStyle.single.rawValue }
         if run.link != nil {
-            color = style.linkColor
+            color = text.link ?? style.linkColor
             if style.underlinesLinks {
                 attributes[.underlineStyle] = NSUnderlineStyle.single.rawValue
                 attributes[.underlineColor] = color.withAlphaComponent(0.4)

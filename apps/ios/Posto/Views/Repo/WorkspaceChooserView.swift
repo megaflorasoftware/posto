@@ -13,7 +13,7 @@ struct WorkspaceChooserView: View {
 
     var body: some View {
         let shown = candidates ?? loaded
-        List {
+        ThemedList {
             Section {
                 ForEach(shown ?? []) { candidate in
                     Button {
@@ -116,7 +116,7 @@ struct DirectoryBrowserView: View {
     @State private var loadError: String?
 
     var body: some View {
-        List {
+        ThemedList {
             Section {
                 Button {
                     Task {

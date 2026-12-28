@@ -57,7 +57,7 @@ struct NestedFields: View {
             if field.list {
                 NavigationLink {
                     LiveFormState(sink: sink) { live in
-                        Form {
+                        ThemedForm {
                             ListFieldSection(sink: sink, state: live, field: field, path: path, document: document)
                         }
                     }
@@ -562,7 +562,7 @@ struct ListFieldSection: View {
                     if field.type == "object" {
                         NavigationLink {
                             LiveFormState(sink: sink) { live in
-                                Form {
+                                ThemedForm {
                                     NestedFields(sink: sink, state: live, fields: field.fields, base: itemPath, document: document)
                                 }
                             }
@@ -612,7 +612,7 @@ struct ListFieldSection: View {
             Button {
                 Task { await sink.listAppend(path) }
             } label: {
-                Label("Add Item", systemImage: "plus")
+                Label("Add Item", systemImage: "plus").foregroundStyle(.tint)
             }
             .disabled(!canAdd)
             // On a row of its own: a section's modifiers can apply per row.
@@ -701,7 +701,7 @@ struct ListReorderPage: View {
     var body: some View {
         LiveFormState(sink: sink) { state in
             let items = state.values.value(at: path)?.arrayValue ?? []
-            List {
+            ThemedList {
                 ForEach(Array(rows.enumerated()), id: \.element.id) { index, row in
                     summary(row.value, index: index)
                 }
@@ -887,7 +887,7 @@ struct FieldTemplateSheet: View {
 
     var body: some View {
         NavigationStack {
-            Form {
+            ThemedForm {
                 Section {
                     TextField("{fields.title|slug}", text: $template, axis: .vertical)
                         .placeholderOnly()
@@ -972,7 +972,7 @@ struct FieldRowsSheet: View {
 
     var body: some View {
         NavigationStack {
-            Form {
+            ThemedForm {
                 Section {
                     Stepper("\(rows) \(rows == 1 ? "row" : "rows")", value: $rows, in: 1...50)
                 } footer: {
