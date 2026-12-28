@@ -117,6 +117,7 @@ struct MediaBrowser: View {
             }
             .padding(.vertical)
         }
+        .modifier(ThemedBackground())
     }
 
     private func parentDirectory(_ directory: String) -> String {

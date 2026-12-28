@@ -193,6 +193,7 @@ private struct NodeSheet: View {
                         dismiss()
                         model.ask("act", ["id": id.json, "act": "delete"])
                     }
+                    .tint(.red)
                 }
                 ToolbarItem(placement: .closeTrailing) { CloseButton("Done") { dismiss() } }
             }
@@ -341,6 +342,7 @@ private struct ImageSheet: View {
                         dismiss()
                         model.ask("act", ["id": .number(Double(image.id)), "act": "delete"])
                     }
+                    .tint(.red)
                 }
                 ToolbarItem(placement: .confirmationAction) {
                     Button("Save") {

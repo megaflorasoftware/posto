@@ -14,7 +14,7 @@ const NATIVE_IN_SWIFT: &[&str] = &[
 ];
 
 /// What only iOS asks for, which src-tauri doesn't declare.
-const ONLY_IOS: &str = "themes";
+const ONLY_IOS: &str = "ios";
 
 fn shared_commands() -> impl Iterator<Item = &'static Command> {
     COMMANDS.iter().filter(|command| command.module != ONLY_IOS)

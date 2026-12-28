@@ -512,6 +512,7 @@ const methods: Record<string, Method> = {
     requireMedia().submitCredential((args.credential as MediaCredential | null) ?? null);
     return null;
   },
+  "media.assetDocuments": () => requireMedia().assetDocuments(),
   "media.openAsset": (args) => requireMedia().openAsset(args.tab as string, args.id as string),
   "media.assetView": () => requireMedia().assetView(),
   "media.saveAsset": (args) =>

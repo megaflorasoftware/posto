@@ -190,6 +190,12 @@ final class RepoModel {
         return view.tree.first { $0.canCreate }
     }
 
+    /// Every file of the site that's listed.
+    var files: [TreeFile] {
+        func files(in nodes: [TreeNode]) -> [TreeFile] { nodes.flatMap { $0.files + files(in: $0.children) } }
+        return (view?.looseFiles ?? []) + files(in: view?.tree ?? [])
+    }
+
     func requestFindFile() {
         findFileRequests += 1
     }

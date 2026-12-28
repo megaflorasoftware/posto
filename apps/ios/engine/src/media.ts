@@ -746,6 +746,20 @@ export class MediaSession {
     return this.assetView();
   }
 
+  /** The documents that the open image is in, by their paths. */
+  assetDocuments(): Promise<string[]> {
+    const editor = this.assetEditor;
+    if (!editor) return Promise.resolve([]);
+    const { imagePath, imageUrl, entryId } = editor.asset;
+    return invoke<string[]>("documents_with_image", {
+      root: this.root,
+      config: this.config,
+      path: imagePath,
+      entryId,
+      url: imageUrl ?? null,
+    });
+  }
+
   assetView(): AssetEditorView {
     const editor = this.assetEditor;
     if (!editor) throw new Error("No image is being edited");

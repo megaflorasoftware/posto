@@ -114,8 +114,10 @@ mod project {
     }
 }
 
-/// The app's themes, which only iOS has beside the desktop.
-mod themes {
+/// What only iOS asks for, beside the desktop: the app's themes, and where images
+/// are.
+mod ios {
+    pub use posto_engine::mobile::documents_with_image;
     pub use posto_engine::mobile::{
         choose_theme, install_theme, list_themes, remove_theme, search_themes, theme_license,
         theme_picture,
@@ -284,13 +286,14 @@ commands! {
     sync repos::doctor_repo(backend, root, expected_url);
     sync repos::list_repos(backend);
     sync repos::remove_repo(app, backend, root);
-    sync themes::list_themes(backend);
-    sync themes::choose_theme(backend, id, appearance);
-    sync themes::remove_theme(backend, id);
-    sync themes::search_themes(backend, query);
-    sync themes::theme_picture(backend, url);
-    sync themes::install_theme(backend, repo);
-    sync themes::theme_license(backend, id);
+    sync ios::documents_with_image(root, config, path, entry_id, url);
+    sync ios::list_themes(backend);
+    sync ios::choose_theme(backend, id, appearance);
+    sync ios::remove_theme(backend, id);
+    sync ios::search_themes(backend, query);
+    sync ios::theme_picture(backend, url);
+    sync ios::install_theme(backend, repo);
+    sync ios::theme_license(backend, id);
 }
 
 /// Runs `command` and returns the response JSON for the host:

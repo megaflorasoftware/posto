@@ -173,6 +173,23 @@ pub fn decoded(text: &str) -> String {
     unescape(&unescape(text))
 }
 
+/// Whether the file at this path mentions an image. Reads it.
+fn mentions(image: &MentionedImage, path: &str) -> bool {
+    let text = posto_backend::fs::read_text_file(path.to_string());
+    text.is_ok_and(|text| image.in_document(path, &text))
+}
+
+/// The site's documents that mention an image, each once.
+pub fn documents_with(image: &MentionedImage, groups: &[FileGroup]) -> Vec<String> {
+    let files = groups.iter().flat_map(|group| &group.files);
+    let mut paths: Vec<_> = files.map(|file| file.path.clone()).collect();
+    // One data file has many entries.
+    let mut seen = std::collections::HashSet::new();
+    paths.retain(|path| seen.insert(path.clone()));
+    paths.retain(|path| mentions(image, path));
+    paths
+}
+
 /// The pages of the documents that mention an image. One that isn't certain has
 /// to be served to be real.
 pub fn document_routes(
@@ -182,12 +199,9 @@ pub fn document_routes(
 ) -> Vec<FileRoute> {
     let pages = |path: String| {
         let pages = routes.routes_of(&path);
-        let text = (!pages.is_empty()).then(|| posto_backend::fs::read_text_file(path.clone()));
-        let mentioned = matches!(text, Some(Ok(text)) if image.in_document(&path, &text));
-        if mentioned {
-            pages
-        } else {
-            Vec::new()
+        match !pages.is_empty() && mentions(image, &path) {
+            true => pages,
+            false => Vec::new(),
         }
     };
     let site = list_site(&image.root, groups);
@@ -314,5 +328,32 @@ mod tests {
         let routes = document_routes(&image, &groups, &index);
         let routes: Vec<_> = routes.iter().map(|route| route.route.as_str()).collect();
         assert_eq!(routes, ["/works/0"]);
+    }
+
+    #[test]
+    fn finds_the_documents_with_an_image() {
+        let dir = tempfile::tempdir().unwrap();
+        let root = dir.path().to_text();
+        let write = |name: &str, text: &str| {
+            std::fs::write(dir.path().join(name), text).unwrap();
+            FileEntry {
+                path: format!("{root}/{name}"),
+                ..FileEntry::default()
+            }
+        };
+        let files = vec![
+            write("a.md", "![A cat](https://cdn.example.com/cat.png)"),
+            write("b.md", "No cat"),
+        ];
+        let group = FileGroup {
+            files: [files.clone(), files].concat(),
+            ..FileGroup::default()
+        };
+        let image = MentionedImage {
+            root: root.clone(),
+            url: Some("https://cdn.example.com/cat.png".into()),
+            ..MentionedImage::default()
+        };
+        assert_eq!(documents_with(&image, &[group]), [format!("{root}/a.md")]);
     }
 }
