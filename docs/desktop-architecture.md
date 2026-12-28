@@ -129,17 +129,27 @@ gets the first that takes its kind.
 
 People can turn it off, or choose one for a site, in Settings. A site that
 configures Prettier without installing it gets Posto's, which is downloaded once, and
-`uv` runs Python hooks that aren't installed. Phones can't run any.
+`uv` can run Python hooks that aren't installed. Phones can't run any.
 
 - Write files with `save::save_formatted`, `save_over` or `formatted`, and several
   at once with `format_all`, which runs a few formatters side by side.
 - A save never fails because of a formatter. If it fails or takes too long, the file
   is written as it was.
-- Most formatters take template tags, shortcodes, MDC and even frontmatter for
-  Markdown. `posto_core::protect` tells when that did harm. The formatter then gets
-  the text again with placeholders for those, and if that doesn't help either, the
-  file is written as it was. `tests/real_formatters.rs` runs the real ones on pages of
-  each framework.
+- What a formatter returns is only used if the page is still the same one. Formatters
+  take template tags, shortcodes, MDC and even frontmatter for Markdown, and
+  Prettier has an MDX parser of its own that changes text. So `format/reading.rs`
+  reads the page before and after with the parser that Astro and others use, and
+  compares every block, item, link and character. `posto_core::protect` does that for
+  what isn't Markdown. If something changed, the formatter gets the text again with
+  placeholders for the tags, and if that doesn't help either, the file is written as
+  it was. `tests/real_formatters.rs` runs the real ones on pages of each framework.
+- What was edited and what the formatter changed are told apart by `save::Base`, which
+  has the text that the editor had and the one that the file got for it. Merging a
+  formatted text with one that isn't takes every line of it for an edit.
+- Nothing of a site runs before its packages are installed, and Python packages are
+  only downloaded once someone agrees.
+- Quitting writes the text first and formats afterwards, for two seconds at most.
+  Library entries are formatted in the background, as they're saved on the UI thread.
 - The editor doesn't show what the formatter made of its text until the file is
   opened again. Replacing the text would lose the caret and the undo history, so
   `CurrentFile` knows what the file has (`bases`) apart from what the editor has.

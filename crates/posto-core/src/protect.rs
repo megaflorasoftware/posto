@@ -19,6 +19,14 @@ fn pattern(pattern: &str) -> Regex {
 static TAGS: LazyLock<Regex> =
     LazyLock::new(|| pattern(r"\{\{[\s\S]*?\}\}|\{%[\s\S]*?%\}|\{#[^\n]*?#\}"));
 
+/// Formulas, which some sites have. A `$` with a space next to it is money.
+static MATH: LazyLock<Regex> = LazyLock::new(|| {
+    pattern(r"\$\$[\s\S]+?\$\$|\$[^\s$](?:[^$\n]*[^\s$\\])?\$|\\\([^\n]+?\\\)|\\\[[\s\S]+?\\\]")
+});
+
+/// `::name`, as Nuxt Content has it. There, what ends it can't be indented.
+static MDC: LazyLock<Regex> = LazyLock::new(|| pattern(r"(?m)^::[A-Za-z]"));
+
 /// The start of a tag that can have content which isn't Markdown, and its name.
 static NAME: LazyLock<Regex> =
     LazyLock::new(|| pattern(r"^(?:\{\{<\s*(/?)\s*([\w./-]+)|\{%[-+]?\s*(end)?([\w-]+))"));
@@ -47,14 +55,8 @@ static SLOTS: LazyLock<Regex> = LazyLock::new(|| pattern(r"(?m)^([ \t]*)(#[\w-]+
 static OTHERS: LazyLock<Regex> =
     LazyLock::new(|| pattern(r"</?[A-Z][\w.]*|\[!\w+\][ \t]*(?:\r?\n|\z)"));
 
-/// `[name]: /address`, which can be anywhere, so some formatters sort them.
-static DEFINITIONS: LazyLock<Regex> =
-    LazyLock::new(|| pattern(r"(?m)^ {0,3}\[[^\]\n]+\]:[ \t]*\S[^\n]*$"));
-
-/// The line that code starts with.
-static FENCE: LazyLock<Regex> = LazyLock::new(|| {
-    pattern(r"^[ \t>]*(?:(?:[-*+]|\d{1,9}[.)])[ \t]+)*(`{3,}|~{3,})[ \t]*([^`\r]*?)[ \t]*\r?$")
-});
+/// Lines that mean something by how they start, to Hugo and Jekyll.
+static STARTS: LazyLock<Regex> = LazyLock::new(|| pattern(r"^ {0,3}(?::[ \t]+\S|\*\[[^\]\n]+\]:)"));
 
 /// The most that Markdown has before a line without it meaning anything.
 const MARGIN: usize = 3;
@@ -106,7 +108,23 @@ fn tags(text: &str) -> Vec<Tag> {
         });
         index = last + 1;
     }
+    add_math(text, &mut tags);
     tags
+}
+
+/// Adds the formulas that aren't in a tag.
+fn add_math(text: &str, tags: &mut Vec<Tag>) {
+    let mut math = Vec::new();
+    for (index, end) in (0..=tags.len()).map(|index| (index, tags.get(index))) {
+        let start = index.checked_sub(1).map_or(0, |last| tags[last].range.end);
+        let end = end.map_or(text.len(), |tag| tag.range.start);
+        math.extend(MATH.find_iter(&text[start..end]).map(|found| Tag {
+            range: start + found.start()..start + found.end(),
+            is_verbatim: true,
+        }));
+    }
+    tags.extend(math);
+    tags.sort_by_key(|tag| tag.range.start);
 }
 
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -132,8 +150,9 @@ impl Line {
 
     /// Whether it's in something else at another place. Containers can be anywhere
     /// that isn't code.
-    fn is_moved_to(&self, indent: usize) -> bool {
+    fn is_moved_to(&self, indent: usize, is_mdc: bool) -> bool {
         match self.kind {
+            Kind::Container if is_mdc && self.indent == 0 => indent > 0,
             Kind::Container => self.indent <= MARGIN && indent > MARGIN,
             _ => self.indent != indent,
         }
@@ -244,99 +263,84 @@ fn neighbors(text: &str, line: &Line) -> (bool, bool) {
     )
 }
 
-/// The letters of a text. Formatters number lists and change quotes, but no words.
+/// The letters of a text. Formatters change quotes and marks, but no words.
 fn letters(text: &str) -> impl Iterator<Item = char> + '_ {
     let letters = text.chars().filter(|ch| ch.is_alphabetic());
     letters.flat_map(char::to_lowercase)
 }
 
-/// The same for link definitions, whatever their order, and for the rest.
-fn words(text: &str) -> (Vec<String>, String) {
-    let definitions = DEFINITIONS.find_iter(text);
-    let mut definitions: Vec<String> = definitions
-        .map(|found| letters(found.as_str()).collect())
-        .collect();
-    definitions.sort_unstable();
-    let rest = DEFINITIONS.replace_all(text, "");
-    (definitions, letters(&rest).collect())
-}
-
-/// Blocks of code: what's behind the fence, and the letters in them, as some
-/// formatters also format code.
-fn code(text: &str) -> Vec<(String, String)> {
-    let mut blocks = Vec::new();
-    let mut open: Option<&str> = None;
-    for line in text.split('\n') {
-        match open {
-            Some(fence) => {
-                let line = line.trim_start_matches([' ', '\t', '>']).trim_end();
-                let mark = &fence[..1];
-                if line.len() >= fence.len() && line.trim_start_matches(mark).is_empty() {
-                    open = None;
-                } else if let Some((_, content)) = blocks.last_mut() {
-                    let content: &mut String = content;
-                    content.extend(letters(line));
-                }
-            }
-            None => {
-                let Some(found) = FENCE.captures(line) else {
-                    continue;
-                };
-                open = found.get(1).map(|fence| fence.as_str());
-                let info = found.get(2).map_or("", |info| info.as_str());
-                blocks.push((plain(info), String::new()));
-            }
-        }
+/// What Hugo and Jekyll have beside Markdown that goes by how lines start: definitions
+/// with their term and all that's indented below them, `: Like this`, and
+/// abbreviations, `*[HTML]: like this`.
+fn definitions(text: &str) -> Vec<String> {
+    let lines: Vec<&str> = text.lines().collect();
+    let is_blank = |line: &str| line.trim().is_empty();
+    let is_start = |line: &str| STARTS.is_match(line);
+    let mut found = Vec::new();
+    for (at, line) in lines.iter().enumerate().filter(|(_, line)| is_start(line)) {
+        // The term, or what's above that can't go on in this line.
+        let above = lines[..at].iter().rev().find(|line| !is_blank(line));
+        let mut own: String = letters(above.map_or("", |above| above)).collect();
+        own.push(':');
+        own.extend(letters(line));
+        let below = lines[at + 1..].iter();
+        let below = below
+            .take_while(|line| is_blank(line) || line.starts_with("  ") || line.starts_with('\t'));
+        below.for_each(|line| own.extend(letters(line)));
+        found.push(own);
     }
-    blocks
+    found
 }
 
-/// Whether everything that isn't Markdown is as it was, and where it was, after
-/// `before` was formatted as `after`. All words have to be there as well.
-pub fn is_kept(before: &str, after: &str) -> bool {
+/// What formatting `before` as `after` did harm to, of all that isn't Markdown.
+pub fn harm(before: &str, after: &str) -> Option<&'static str> {
     let others = |text: &str| -> Vec<String> {
         let found = OTHERS.find_iter(text);
         found.map(|found| plain(found.as_str())).collect()
     };
-    if words(before) != words(after)
-        || code(before) != code(after)
-        || others(before) != others(after)
-    {
-        return false;
-    }
     let (were, are) = (tags(before), tags(after));
-    let mut pairs = were.iter().zip(&are);
-    if were.len() != are.len() || !pairs.all(|(a, b)| is_same_tag((before, a), (after, b))) {
-        return false;
-    }
-    let mut left = lines(after, &are).into_iter();
-    // Wrapping can leave a tag of a text on a line by itself, so there can be more.
-    lines(before, &were).iter().all(|line| {
-        let was = plain(line.text(before));
-        let same = left.find(|other| plain(other.text(after)) == was);
-        same.is_some_and(|other| {
-            let is_attributes = line.kind == Kind::Attributes;
-            !line.is_moved_to(other.indent)
-                && (!is_attributes || neighbors(before, line) == neighbors(after, &other))
+    let same_tags = || {
+        let mut pairs = were.iter().zip(&are);
+        were.len() == are.len() && pairs.all(|(a, b)| is_same_tag((before, a), (after, b)))
+    };
+    let same_places = || {
+        let is_mdc = MDC.is_match(before);
+        let mut left = lines(after, &are).into_iter();
+        // Wrapping can leave a tag of a text on a line by itself, so there can be more.
+        lines(before, &were).iter().all(|line| {
+            let was = plain(line.text(before));
+            let same = left.find(|other| plain(other.text(after)) == was);
+            same.is_some_and(|other| {
+                let is_attributes = line.kind == Kind::Attributes;
+                !line.is_moved_to(other.indent, is_mdc)
+                    && (!is_attributes || neighbors(before, line) == neighbors(after, &other))
+            })
         })
-    })
+    };
+    let checks: [(&str, &dyn Fn() -> bool); 4] = [
+        ("definitions", &|| definitions(before) == definitions(after)),
+        ("components or alerts", &|| others(before) == others(after)),
+        ("template tags", &same_tags),
+        ("the place of tags", &same_places),
+    ];
+    let failed = checks.into_iter().find(|(_, is_same)| !is_same());
+    failed.map(|(what, _)| what)
 }
 
-/// What a block of lines has to stay next to.
-#[derive(Clone, Copy, Debug, PartialEq)]
-enum Place {
-    Anywhere,
-    /// It has the attributes of what's above it.
-    Below,
-    /// Or of what's below it.
-    Above,
+/// Whether everything that isn't Markdown is as it was, and where it was, after
+/// `before` was formatted as `after`.
+pub fn is_kept(before: &str, after: &str) -> bool {
+    harm(before, after).is_none()
 }
 
 #[derive(Debug)]
 struct Block {
     text: String,
     indent: usize,
-    place: Place,
+    /// Whether text was right above and below it. That can mean something, so it's
+    /// there again afterwards, whatever a formatter puts between them.
+    above: bool,
+    below: bool,
 }
 
 /// A text with something else in the place of what isn't Markdown.
@@ -396,28 +400,27 @@ impl Protected {
         };
         let mut at = 0;
         for (line, last) in blocks(text, &tags) {
-            let place = match neighbors(text, &line) {
-                (true, _) if line.kind == Kind::Attributes => Place::Below,
-                (_, true) if last == Kind::Attributes => Place::Above,
-                _ => Place::Anywhere,
-            };
-            // Something between the items of a list would change all of it.
-            if place != Place::Anywhere && line.indent > 0 {
+            let (above, below) = neighbors(text, &line);
+            // Attributes would become part of the table or the code that they're for.
+            let ends = above && line.kind == Kind::Attributes;
+            let starts = !above && below && last == Kind::Attributes;
+            // Space between the items of a list would change all of it.
+            if (ends || starts) && line.indent > 0 {
                 continue;
             }
             protected.push(text, at..line.range.start + line.indent, &tags);
-            // Of its own, whatever it's next to. It goes back there afterwards.
-            if place == Place::Below {
+            if ends {
                 protected.text.push('\n');
             }
             protected.text += &comment(protected.blocks.len());
-            if place == Place::Above {
+            if starts {
                 protected.text.push('\n');
             }
             protected.blocks.push(Block {
                 text: text[line.range.clone()].to_string(),
                 indent: line.indent,
-                place,
+                above,
+                below,
             });
             at = line.range.end;
         }
@@ -454,19 +457,20 @@ impl Protected {
             let (before, after) = rest.split_once(&comment(index))?;
             let start = before.rfind('\n').map_or(0, |at| at + 1);
             let margin = &before[start..];
-            // In a list its place depends on the list.
-            let is_moved = block.indent > MARGIN && margin.len() != block.indent;
+            // What's in a list goes by how far that is indented now.
+            let is_moved = block.indent > 0 && margin.len() > block.indent
+                || block.indent > MARGIN && margin.len() != block.indent;
             if !margin.trim().is_empty() || is_moved {
                 return None;
             }
             text += &before[..start];
-            if block.place == Place::Below {
+            if block.above {
                 text.truncate(text.trim_end().len());
                 text += newline;
             }
             text += &block.text;
             rest = after;
-            if block.place == Place::Above {
+            if block.below {
                 rest = rest.trim_start_matches(['\r', '\n']);
                 text += newline;
             }
@@ -519,8 +523,6 @@ mod tests {
             "{% if a %}\n* a\n{% endif %}\n",
             "{% if a %}\n\n- a\n\n{% endif %}\n",
         );
-        same("```js\na = 'b'\n```\n", "```js\na = \"b\";\n```\n");
-        same("[b]: /b\n[a]: /a\n\nText\n", "Text\n\n[a]: /a\n[b]: /b\n");
         same("> [!NOTE]", "> [!NOTE]\n");
     }
 
@@ -548,12 +550,18 @@ mod tests {
         );
         other("> [!NOTE]\n> Text\n", "> [!NOTE] Text\n");
         other("<Card>a</Card>\n", "a\n");
-        other("All of it\n", "All it\n");
         other(
             "A {{< b title=\"One two\" >}}\n",
             "A {{< b title=\"One\ntwo\" >}}\n",
         );
         other("{{ a \"b  c\" }}\n", "{{ a \"b c\" }}\n");
+        other("::a\n* b\n::\n", "::a\n\n- b\n  ::\n");
+        other("Term\n: One\n: Two\n", "Term : One : Two\n");
+        other("A\n*[B]: C\n", "A *[B]: C\n");
+        same("Term\n:   One *a*\n", "Term\n: One _a_\n");
+        other("$a*b*c$ and\n", "$a_b_c$ and\n");
+        other("$$\na*b*c\n$$\n", "$$\na_b_c\n$$\n");
+        same("$5 and $6 *a*\n", "$5 and $6 _a_\n");
         // Code that isn't in a fence.
         for (open, close) in [
             ("{% highlight py %}", "{% endhighlight %}"),
@@ -565,13 +573,9 @@ mod tests {
             other(&text, &text.replace("    b", "b"));
             other(&text, &text.replace("c  d", "c d"));
         }
-        // The first fence doesn't close any more.
-        other(
-            "```\na\n```\n\nText\n\n```py\nb\n```\n",
-            "````\na\n``` x\n\nText\n\n```py\nb\n````\n"
-                .replace(" x", "")
-                .as_str(),
-        );
+        let code = |indent: &str| format!("Term\n: One\n\n{indent}```\n{indent}a\n{indent}```\n");
+        other(&code("  "), &code(""));
+        same(&code("  "), &code("    "));
     }
 
     #[test]
@@ -608,10 +612,12 @@ mod tests {
             assert_eq!(protected.restore("Nothing\n"), None);
         }
         assert!(Protected::new("# Only\n\n*Markdown*\n").is_none());
+        let item = Protected::new("- a\n\n  {% b %}\n").unwrap();
+        assert_eq!(item.restore("-    a\n\n     <!--posto-0-->\n"), None);
         // Closing tags stay out of lists, wherever a formatter has the comment.
         let list = Protected::new("* b\n{% end %}\n").unwrap();
         assert_eq!(list.text, "* b\n<!--posto-0-->\n");
         let restored = list.restore("- b\n\n<!--posto-0-->\n");
-        assert_eq!(restored.as_deref(), Some("- b\n\n{% end %}\n"));
+        assert_eq!(restored.as_deref(), Some("- b\n{% end %}\n"));
     }
 }

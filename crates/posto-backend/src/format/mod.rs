@@ -8,6 +8,7 @@
 //! does harm to the fields or to template tags, the file is written as it was given.
 
 mod prettier;
+mod reading;
 mod tools;
 
 pub use tools::{configured, usable, Formatter};
@@ -289,7 +290,11 @@ fn format_with(
     let formatted = format(content)?;
     let keeps_fields = says_the_same(path, content, &formatted);
     let is_page = data_document_format(path).is_none();
-    if keeps_fields && (!is_page || is_kept(content, &formatted)) {
+    let is_harmless = |formatted: &String| {
+        says_the_same(path, content, formatted)
+            && (!is_page || is_the_same_page(path, content, formatted))
+    };
+    if is_harmless(&formatted) {
         return Ok(formatted);
     }
     if !is_page {
@@ -311,8 +316,6 @@ fn format_with(
         Some(protected) => protected.restore(&format(&protected.text)?),
         None => Some(format(text)?),
     };
-    let is_harmless =
-        |formatted: &String| says_the_same(path, content, formatted) && is_kept(content, formatted);
     let formatted = formatted
         .map(|formatted| format!("{head}{formatted}"))
         .filter(is_harmless)
@@ -325,8 +328,23 @@ fn format_with(
         .unwrap_or(formatted))
 }
 
-/// Whether the fields are the same in both.
+/// Whether the text is the same in both, and everything in it that isn't Markdown.
+fn is_the_same_page(path: &str, before: &str, after: &str) -> bool {
+    let [was, is] = [before, after].map(|text| parse_entry(path, text).body);
+    let is_mdx = path.to_ascii_lowercase().ends_with(".mdx");
+    is_kept(&was, &is) && reading::is_same(&was, &is, is_mdx)
+}
+
+/// Whether the fields are the same in both, with their comments.
 fn says_the_same(path: &str, before: &str, after: &str) -> bool {
+    let words = |text: &str| -> Vec<char> {
+        let body = parse_entry(path, text).body;
+        let fields = text.strip_suffix(body.as_str()).unwrap_or(text);
+        fields.chars().filter(|ch| ch.is_alphabetic()).collect()
+    };
+    if words(before) != words(after) {
+        return false;
+    }
     let [before, after] = [before, after].map(|text| parse_entry(path, text));
     before.error == after.error
         && before.had_frontmatter == after.had_frontmatter

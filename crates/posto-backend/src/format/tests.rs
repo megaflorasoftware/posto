@@ -153,12 +153,15 @@ fn fields_have_to_say_the_same() {
     let page = "---\ntitle: 'A'\ntags: [a,b]\n---\n\n*Hi*\n";
     let formatted = "---\ntitle: \"A\"\ntags: [a, b]\n---\n\n_Hi_\n";
     assert!(says_the_same("a.md", page, formatted));
+    let noted = page.replace("title: 'A'", "title: 'A' # Note");
+    assert!(!says_the_same("a.md", &noted, formatted));
     // What Biome 2.6 makes of it.
     let heading = "---\n\n## title: 'A'\n\n*Hi*\n";
     assert!(!says_the_same("a.md", page, heading));
     assert!(!says_the_same("a.md", page, &page.replace("'A'", "B")));
     assert!(says_the_same("a.json", "{\"a\":1}", "{ \"a\": 1 }\n"));
     assert!(!says_the_same("a.json", "{\"a\":1}", "{ \"a\": 2 }\n"));
+    assert!(!says_the_same("a.yml", "a: 1\n# b\n", "a: 1\n"));
 }
 
 #[test]
@@ -331,11 +334,11 @@ mod running {
     #[test]
     fn settings_count() {
         let site = ready(ITALICS);
-        site.install("biome", "tr a-z A-Z");
+        site.install("biome", "cat; echo");
         let text = || formatted(&site.path("a.md"), "*a*\n".into());
         assert_eq!(text(), "_a_\n");
         settings::set_formatter(&site.backend, &site.root, Some(Formatter::Biome)).unwrap();
-        assert_eq!(text(), "*A*\n");
+        assert_eq!(text(), "*a*\n\n");
         settings::set_formatter(&site.backend, &site.root, None).unwrap();
         assert_eq!(text(), "_a_\n");
         settings::set_format_on_save(&site.backend, false).unwrap();
