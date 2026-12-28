@@ -18,9 +18,11 @@ use crate::devserver::{force_kill_process_tree, kill_process_tree, own_process_g
 use crate::env::setup_path;
 use crate::paths::PathExt as _;
 use crate::{settings, Backend};
+use posto_core::document::DocumentFormat;
 use posto_core::frontmatter::parse_entry;
 use posto_core::project::data_document::data_document_format;
 use posto_core::protect::{is_kept, Protected};
+use reading::Dialect;
 use std::cell::RefCell;
 use std::fmt;
 use std::io::{Read, Write as _};
@@ -28,6 +30,7 @@ use std::path::Path;
 use std::process::{Child, Command, Stdio};
 use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::sync::{mpsc, Arc, Mutex, OnceLock, PoisonError, RwLock};
+use std::thread::ScopedJoinHandle;
 use std::time::{Duration, Instant};
 use tools::{Program, Setup};
 
@@ -126,13 +129,16 @@ fn try_formatters(path: &str, content: &str, deadline: Instant) -> Result<Option
     if content.trim().is_empty() || !settings::get_format_on_save(&backend) {
         return Ok(None);
     }
+    if time_left(deadline).is_zero() {
+        return Err(Failure::TooLong);
+    }
     for formatter in chosen(&backend, &root) {
         let setup = Setup::find(&root, formatter);
         if !setup.takes(path) {
             continue;
         }
         let format = |text: &str| run(&backend, &setup, path, text, deadline);
-        match format_with(&format, path, content) {
+        match checked(|| format_with(&format, path, content)) {
             Ok(formatted) => return Ok(Some(formatted)),
             Err(failure) => {
                 let label = formatter.label();
@@ -319,6 +325,22 @@ fn check_one(backend: &Backend, setup: &Setup) -> Result<(), Trouble> {
     }
 }
 
+/// Runs what compares pages, which must never keep one from being saved. The parser stops
+/// the app for a few pages it can't read, and very deep ones need room.
+fn checked(work: impl FnOnce() -> Result<String, Failure> + Send) -> Result<String, Failure> {
+    const STACK: usize = 64 << 20;
+    let patience = patience();
+    let result = std::thread::scope(|scope| {
+        let thread = std::thread::Builder::new().stack_size(STACK);
+        let thread = thread.spawn_scoped(scope, || with_patience(patience, work));
+        thread.ok().map(ScopedJoinHandle::join)
+    });
+    match result {
+        Some(Ok(formatted)) => formatted,
+        _ => Err(Failure::Harm("what it would change can't be told")),
+    }
+}
+
 /// `content` formatted, without harm to its fields and to what isn't Markdown in it.
 /// If the formatter does any, it gets the text again without what it doesn't know.
 fn format_with(
@@ -351,7 +373,7 @@ fn format_with(
     if text.trim().is_empty() {
         return Ok(content.to_string());
     }
-    let formatted = match Protected::new(text) {
+    let formatted = match Protected::new(text, is_mdx(path)) {
         Some(protected) => protected.restore(&format(&protected.text)?),
         None => Some(format(text)?),
     };
@@ -367,11 +389,19 @@ fn format_with(
         .unwrap_or(formatted))
 }
 
+fn is_mdx(path: &str) -> bool {
+    path.to_ascii_lowercase().ends_with(".mdx")
+}
+
 /// Whether the text is the same in both, and everything in it that isn't Markdown.
 fn is_the_same_page(path: &str, before: &str, after: &str) -> bool {
     let [was, is] = [before, after].map(|text| parse_entry(path, text).body);
-    let is_mdx = path.to_ascii_lowercase().ends_with(".mdx");
-    is_kept(&was, &is) && reading::is_same(&was, &is, is_mdx)
+    let mut folders = Path::new(path).ancestors().skip(1);
+    let dialect = Dialect {
+        is_mdx: is_mdx(path),
+        is_kramdown: folders.any(|folder| folder.join("_config.yml").exists()),
+    };
+    is_kept(&was, &is) && reading::is_same(&was, &is, dialect)
 }
 
 /// Whether the fields are the same in both, with their comments.
@@ -383,6 +413,11 @@ fn says_the_same(path: &str, before: &str, after: &str) -> bool {
     };
     if words(before) != words(after) {
         return false;
+    }
+    // Only the first of several documents in a file is read.
+    let is_yaml = data_document_format(path) == Some(DocumentFormat::Yaml);
+    if is_yaml && before.lines().skip(1).any(|line| line.starts_with("---")) {
+        return before == after;
     }
     let [before, after] = [before, after].map(|text| parse_entry(path, text));
     before.error == after.error

@@ -2,6 +2,7 @@
 //! `packages/core`. No UI, no async runtime and no platform code.
 
 pub mod body_syntax;
+pub mod code;
 pub mod document;
 pub mod frontmatter;
 pub mod github;

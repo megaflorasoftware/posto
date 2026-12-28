@@ -6,6 +6,7 @@
 //! says whether that happened, and [`Protected`] puts something in the place of the
 //! tags that every formatter leaves alone.
 
+use crate::code::{is_module, meaning};
 use regex::Regex;
 use std::collections::HashMap;
 use std::ops::Range;
@@ -47,6 +48,37 @@ static CONTAINERS: LazyLock<Regex> = LazyLock::new(|| {
 /// Hugo.
 static ATTRIBUTES: LazyLock<Regex> =
     LazyLock::new(|| pattern(r"(?m)^([ \t]*)(\{(?:[:.#]|[\w-]+=)[^{}\n]*\})[ \t]*\r?$"));
+
+/// Those in a line: `[a](b){:target="_blank"}`.
+static INLINE_ATTRIBUTES: LazyLock<Regex> = LazyLock::new(|| pattern(r"\{[:#.][^{}\n]*\}"));
+
+static ROWS: LazyLock<Regex> = LazyLock::new(|| pattern(r"(?m)^[ \t>]*\|"));
+
+/// What says which language code is in. Without knowing it, nothing formats that.
+static LANGUAGES: LazyLock<Regex> = LazyLock::new(|| {
+    pattern(
+        r"(?m)^(?:[ \t>]|[-*+][ \t]|\d+[.)][ \t])*(?:`{3,}|~{3,})[ \t]*([^\s`][^`\n]*?)[ \t]*\r?$",
+    )
+});
+
+static BLANK: LazyLock<Regex> = LazyLock::new(|| pattern(r"\r?\n[ \t]*\r?\n"));
+
+/// Where imports and exports can start in MDX.
+static MODULES: LazyLock<Regex> = LazyLock::new(|| pattern(r"(?m)^(?:import|export)\b"));
+
+/// `:name` by itself, which is a component in MDC, and no `:emoji:`.
+static ALONE: LazyLock<Regex> = LazyLock::new(|| {
+    pattern(r"(?m)^([ \t]*)(:[A-Za-z][\w-]*(?:\[[^\n]*?\])?(?:\{[^\n]*?\})?)[ \t]*\r?$")
+});
+
+/// The start of a list that's text right below other text.
+static NO_ITEMS: LazyLock<Regex> =
+    LazyLock::new(|| pattern(r"^[ \t>]*(?:(?:[*+]|\d+[.)])[ \t]*$|(?:0|[2-9]|1\d)\d*[.)][ \t])"));
+
+static RULE: LazyLock<Regex> =
+    LazyLock::new(|| pattern(r"^[ \t>]*(?:(?:\*[ \t]*){3,}|(?:-[ \t]*){3,}|(?:_[ \t]*){3,})$"));
+
+static ITEMS: LazyLock<Regex> = LazyLock::new(|| pattern(r"^[ \t>]*(?:[-*+]|\d+[.)])(?:[ \t]|$)"));
 
 /// Where content goes in an MDC component: `#footer`.
 static SLOTS: LazyLock<Regex> = LazyLock::new(|| pattern(r"(?m)^([ \t]*)(#[\w-]+)[ \t]*\r?$"));
@@ -132,6 +164,8 @@ enum Kind {
     Tags,
     Container,
     Attributes,
+    /// Imports and exports in MDX.
+    Module,
 }
 
 /// Lines that aren't Markdown.
@@ -149,10 +183,11 @@ impl Line {
     }
 
     /// Whether it's in something else at another place. Containers can be anywhere
-    /// that isn't code.
-    fn is_moved_to(&self, indent: usize, is_mdc: bool) -> bool {
+    /// that isn't code, but one that starts below a list isn't part of it.
+    fn is_moved_to(&self, indent: usize, text: &str, is_mdc: bool) -> bool {
+        let starts = !self.text(text).trim_matches(':').trim().is_empty();
         match self.kind {
-            Kind::Container if is_mdc && self.indent == 0 => indent > 0,
+            Kind::Container if (is_mdc || starts) && self.indent == 0 => indent > 0,
             Kind::Container => self.indent <= MARGIN && indent > MARGIN,
             _ => self.indent != indent,
         }
@@ -199,6 +234,7 @@ fn lines(text: &str, tags: &[Tag]) -> Vec<Line> {
         add(&CONTAINERS, Kind::Container);
         add(&SLOTS, Kind::Container);
     }
+    add(&ALONE, Kind::Container);
     // What's in the content of a tag, or in the YAML of a component, is part of that.
     let verbatim = tags.iter().filter(|tag| tag.is_verbatim);
     let verbatim: Vec<_> = verbatim.map(|tag| &tag.range).collect();
@@ -218,26 +254,48 @@ fn lines(text: &str, tags: &[Tag]) -> Vec<Line> {
     lines
 }
 
-/// Without what formatters may change in a tag: which quotes it has, and the space
-/// outside of them.
+/// Without what formatters may change in a tag: which quotes it has, and how much space
+/// there is outside of them.
 fn plain(tag: &str) -> String {
     let mut quote = None;
     let mut plain = String::with_capacity(tag.len());
     for ch in tag.chars() {
         match (quote, ch) {
-            (Some(open), _) if ch == open => {
-                quote = None;
-                plain.push('"');
+            (Some(open), _) if ch == open => quote = None,
+            (None, '"' | '\'' | '`') => quote = Some(ch),
+            (None, _) if ch.is_ascii_whitespace() => {
+                if !plain.ends_with(' ') {
+                    plain.push(' ');
+                }
+                continue;
             }
-            (None, '"' | '\'') => {
-                quote = Some(ch);
-                plain.push('"');
+            _ => {
+                plain.push(ch);
+                continue;
             }
-            (None, _) if ch.is_whitespace() => {}
-            _ => plain.push(ch),
+        }
+        plain.push(if ch == '`' { ch } else { '"' });
+    }
+    // Only right inside of it, as `> }}` ends nothing.
+    for (open, close) in [
+        ("{{<", ">}}"),
+        ("{{%", "%}}"),
+        ("{%", "%}"),
+        ("{#", "#}"),
+        ("{{", "}}"),
+        ("{", "}"),
+    ] {
+        let inside = plain.strip_prefix(open);
+        if let Some(inside) = inside.and_then(|rest| rest.strip_suffix(close)) {
+            let inside = match open {
+                // It can also be an object in a component.
+                "{{" => meaning(inside),
+                _ => inside.trim().to_string(),
+            };
+            return format!("{open}{inside}{close}");
         }
     }
-    plain
+    plain.trim().to_string()
 }
 
 fn is_same_tag((before, a): (&str, &Tag), (after, b): (&str, &Tag)) -> bool {
@@ -292,6 +350,76 @@ fn definitions(text: &str) -> Vec<String> {
     found
 }
 
+/// How many lines of text there are right below a table, which are rows of it, and how
+/// many right below text only look like a list. Parsers don't agree on these.
+fn borders(text: &str) -> (usize, usize) {
+    let is_text = |line: &str| !line.trim().is_empty() && !line.starts_with([' ', '\t']);
+    let (mut rows, mut no_items) = (0, 0);
+    let mut is_table = false;
+    let mut above = "";
+    for line in text.lines() {
+        let is_row = ROWS.is_match(line);
+        is_table = is_row || is_table && !line.trim().is_empty();
+        rows += usize::from(is_table && !is_row);
+        let follows = is_text(above) && !ITEMS.is_match(above);
+        no_items += usize::from(follows && NO_ITEMS.is_match(line));
+        above = line;
+    }
+    (rows, no_items)
+}
+
+/// How the lines are marked that look like items of a list: how many there are, which
+/// sign those have that are empty, and whether the lists above and below a container
+/// have different ones. Those are two lists, and otherwise it can be one.
+fn items(text: &str) -> (usize, Vec<char>, Vec<bool>) {
+    let mut all = 0;
+    let mut empty = Vec::new();
+    let mut around = Vec::new();
+    let mut last = None;
+    let mut has_container = false;
+    for line in text.lines() {
+        let Some(item) = ITEMS.find(line).filter(|_| !RULE.is_match(line)) else {
+            has_container |= line.starts_with(':') || line.starts_with('{');
+            continue;
+        };
+        let sign = item.as_str().trim_end().chars().last().unwrap_or_default();
+        all += 1;
+        if item.end() == line.trim_end().len() || line[item.end()..].trim().is_empty() {
+            empty.push(sign);
+        }
+        if line.starts_with(|ch: char| !ch.is_whitespace() && ch != '>') {
+            let is_apart = last.replace(sign).is_some_and(|last| last != sign);
+            if std::mem::take(&mut has_container) {
+                around.push(is_apart);
+            }
+        }
+    }
+    (all, empty, around)
+}
+
+/// Whether `after` has the lists of `before`.
+fn has_items(before: &str, after: &str) -> bool {
+    let ((were, was_empty, apart), (are, is_empty, now)) = (items(before), items(after));
+    let mut around = apart.iter().zip(&now);
+    were <= are && was_empty == is_empty && around.all(|(was, is)| !was || *is)
+}
+
+/// `text` with something else for each tag, and for what's in those that aren't Markdown:
+/// `None` for a word, as a template can make any text of it.
+pub fn without_tags(text: &str, with: Option<&str>) -> String {
+    let mut replaced = String::with_capacity(text.len());
+    let mut at = 0;
+    for (index, tag) in tags(text).into_iter().enumerate() {
+        replaced += &text[at..tag.range.start];
+        match with {
+            Some(with) => replaced += with,
+            None => replaced += &word(index),
+        }
+        at = tag.range.end;
+    }
+    replaced + &text[at..]
+}
+
 /// What formatting `before` as `after` did harm to, of all that isn't Markdown.
 pub fn harm(before: &str, after: &str) -> Option<&'static str> {
     let others = |text: &str| -> Vec<String> {
@@ -312,13 +440,25 @@ pub fn harm(before: &str, after: &str) -> Option<&'static str> {
             let same = left.find(|other| plain(other.text(after)) == was);
             same.is_some_and(|other| {
                 let is_attributes = line.kind == Kind::Attributes;
-                !line.is_moved_to(other.indent, is_mdc)
+                !line.is_moved_to(other.indent, before, is_mdc)
                     && (!is_attributes || neighbors(before, line) == neighbors(after, &other))
             })
         })
     };
-    let checks: [(&str, &dyn Fn() -> bool); 4] = [
+    let attributes = |text: &str| -> Vec<String> {
+        let found = INLINE_ATTRIBUTES.find_iter(text);
+        found.map(|found| plain(found.as_str())).collect()
+    };
+    // Goldmark has a table right below a list, which others take for its text.
+    let rows = |text: &str| ROWS.find_iter(text).count();
+    let checks: [(&str, &dyn Fn() -> bool); 8] = [
         ("definitions", &|| definitions(before) == definitions(after)),
+        ("attributes", &|| attributes(before) == attributes(after)),
+        ("tables", &|| rows(before) <= rows(after)),
+        ("lists", &|| has_items(before, after)),
+        ("lines below a table or text", &|| {
+            borders(before) == borders(after)
+        }),
         ("components or alerts", &|| others(before) == others(after)),
         ("template tags", &same_tags),
         ("the place of tags", &same_places),
@@ -364,10 +504,44 @@ fn word(index: usize) -> String {
     format!("{WORD}{index}Q")
 }
 
+/// The imports and exports of a page in MDX, which go on until a blank line after which
+/// they're whole.
+fn modules(text: &str) -> Vec<Line> {
+    let mut modules: Vec<Line> = Vec::new();
+    for found in MODULES.find_iter(text) {
+        let start = found.start();
+        let follows = modules.last().is_none_or(|last| last.range.end <= start);
+        let is_first = text[..start]
+            .lines()
+            .last()
+            .is_none_or(|line| line.trim().is_empty());
+        if !follows || !is_first {
+            continue;
+        }
+        let rest = &text[start..];
+        let mut ends = BLANK.find_iter(rest).map(|blank| blank.start());
+        let whole = ends.find(|end| is_module(&rest[..*end]));
+        let end = whole.or_else(|| is_module(rest).then(|| rest.trim_end().len()));
+        modules.extend(end.map(|end| Line {
+            range: start..start + end,
+            indent: 0,
+            kind: Kind::Module,
+        }));
+    }
+    modules
+}
+
 /// Lines that follow each other, with the kinds of the first and the last.
-fn blocks(text: &str, tags: &[Tag]) -> Vec<(Line, Kind)> {
+fn blocks(text: &str, tags: &[Tag], modules: Vec<Line>) -> Vec<(Line, Kind)> {
+    let mut lines = lines(text, tags);
+    lines.retain(|line| {
+        let is_in = |module: &Line| module.range.contains(&line.range.start);
+        !modules.iter().any(is_in)
+    });
+    lines.extend(modules);
+    lines.sort_by_key(|line| line.range.start);
     let mut blocks: Vec<(Line, Kind)> = Vec::new();
-    for line in lines(text, tags) {
+    for line in lines {
         let follows = |(last, _): &&mut (Line, Kind)| {
             let between = &text[last.range.end..line.range.start];
             between.trim().is_empty() && between.matches('\n').count() == 1
@@ -388,18 +562,35 @@ fn blocks(text: &str, tags: &[Tag]) -> Vec<(Line, Kind)> {
 
 impl Protected {
     /// `None` when there's nothing to protect, or no way to.
-    pub fn new(text: &str) -> Option<Self> {
+    pub fn new(text: &str, is_mdx: bool) -> Option<Self> {
         if text.contains(COMMENT) || text.contains(WORD) {
             return None;
         }
-        let tags = tags(text);
+        let mut tags = tags(text);
+        let languages = LANGUAGES
+            .captures_iter(text)
+            .filter_map(|found| found.get(1));
+        let languages = languages.map(|found| Tag {
+            range: found.range(),
+            is_verbatim: false,
+        });
+        let is_apart = |language: &Tag| {
+            let at = tags.partition_point(|tag| tag.range.end <= language.range.start);
+            tags.get(at)
+                .is_none_or(|tag| tag.range.start >= language.range.end)
+        };
+        let languages: Vec<_> = languages.filter(is_apart).collect();
+        let found = tags.clone();
+        tags.extend(languages);
+        tags.sort_by_key(|tag| tag.range.start);
+        let modules = if is_mdx { modules(text) } else { Vec::new() };
         let mut protected = Self {
             text: String::new(),
             blocks: Vec::new(),
             tags: Vec::new(),
         };
         let mut at = 0;
-        for (line, last) in blocks(text, &tags) {
+        for (line, last) in blocks(text, &found, modules) {
             let (above, below) = neighbors(text, &line);
             // Attributes would become part of the table or the code that they're for.
             let ends = above && line.kind == Kind::Attributes;
@@ -588,7 +779,7 @@ mod tests {
             ("```\na\n```\n{: .b}\n", "```\na\n```\n\n<!--posto-0-->\n"),
             ("{% e %}\n{: .f}\n", "<!--posto-0-->\n"),
         ] {
-            let protected = Protected::new(text).unwrap();
+            let protected = Protected::new(text, false).unwrap();
             assert_eq!(protected.text, expected);
             let restored = protected.restore(&protected.text).unwrap();
             assert_eq!(restored, text);
@@ -606,18 +797,58 @@ mod tests {
             "A {{< b >}}*c*{{< /b >}} d {{< e >}} é\n",
             "{% raw %}\n::a\n{: .b}\n{{ c }}\n{% endraw %}\n",
         ] {
-            let protected = Protected::new(text).expect("something to protect");
+            let protected = Protected::new(text, false).expect("something to protect");
             assert!(!protected.text.contains(['{', ':']), "{}", protected.text);
             assert_eq!(protected.restore(&protected.text).as_deref(), Some(text));
             assert_eq!(protected.restore("Nothing\n"), None);
         }
-        assert!(Protected::new("# Only\n\n*Markdown*\n").is_none());
-        let item = Protected::new("- a\n\n  {% b %}\n").unwrap();
+        assert!(Protected::new("# Only\n\n*Markdown*\n", false).is_none());
+        let item = Protected::new("- a\n\n  {% b %}\n", false).unwrap();
         assert_eq!(item.restore("-    a\n\n     <!--posto-0-->\n"), None);
         // Closing tags stay out of lists, wherever a formatter has the comment.
-        let list = Protected::new("* b\n{% end %}\n").unwrap();
+        let list = Protected::new("* b\n{% end %}\n", false).unwrap();
         assert_eq!(list.text, "* b\n<!--posto-0-->\n");
         let restored = list.restore("- b\n\n<!--posto-0-->\n");
         assert_eq!(restored.as_deref(), Some("- b\n{% end %}\n"));
+    }
+
+    #[test]
+    fn formatters_break_shortcodes_and_attributes() {
+        other("{{< img\n  a=true\n>}}\n", "{{< img a=true\n\n> }}\n");
+        other("{{< img a=true\n>}}\n", "{{< img a=true > }}\n");
+        other("{{< a b c >}}\n", "{{< a bc >}}\n");
+        same("{{< img\n  a=true\n>}}\n", "{{< img a=true >}}\n");
+        same("<A b={{c:'d'}} />\n", "<A b={{ c: \"d\" }} />\n");
+        other("[a](b){:c=\"_d\"}\n", "[a](b){:c=\"\\_d\"}\n");
+        other("## T {#_a_b}\n", "## T {#\\_a_b}\n");
+        other(
+            "2. b\n:::note\n\nText\n\n:::\n",
+            "2. b\n   :::note\n\nText\n\n:::\n",
+        );
+        other("- a\n| b |\n|---|\n", "- a | b | |---|\n");
+        other("a\n:br\nb\n", "a :br b\n");
+        same("a\n:br\nb\n", "a\n:br\nb\n");
+        other("| a |\n|---|\nb\n", "| a |\n| --- |\n\nb\n");
+        other("| a |\n|---|\nb\nc\n", "| a |\n| - |\nb c\n");
+        other("a\n2. b\n", "a\n\n2. b\n");
+        other("a\n1.\n", "a\n\n1.\n");
+        same("1. a\n1. b\n", "1. a\n2. b\n");
+        same("* a\n\n* * *\n", "- a\n\n---\n");
+        other("</A>\n3) a\n4) b\n", "</A>\n3) a 4) b\n");
+        other("a\n\n*\n", "a\n\n-\n");
+        other("+ a\n::b\n\n::\n\n* c\n", "- a\n::b\n\n::\n\n- c\n");
+        same("a | b\n-|-\n", "| a | b |\n| --- | --- |\n");
+    }
+
+    #[test]
+    fn code_and_modules_are_protected() {
+        let text = "import A from 'a'\n\nexport const b = () => {\n  const c = 1\n\n  return c\n}\n\n- d\n\n  ```js {3} e\n  f\n  ```\n";
+        let protected = Protected::new(text, true).unwrap();
+        let expected = "<!--posto-0-->\n\n<!--posto-1-->\n\n- d\n\n  ```PostoTag0Q\n  f\n  ```\n";
+        assert_eq!(protected.text, expected);
+        assert_eq!(protected.restore(expected).as_deref(), Some(text));
+        // What isn't whole stays what it is, as does a text that starts like one.
+        assert!(Protected::new("export const a = {\n", true).is_none());
+        assert!(Protected::new("import taxes\n", false).is_none());
     }
 }
