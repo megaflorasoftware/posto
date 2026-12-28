@@ -71,7 +71,7 @@ private final class PageTextView: PageItemView {
             }
         }
         for (range, isCurrent) in canvas.matches(in: leaf, of: section) {
-            style.highlight.withAlphaComponent(isCurrent ? 0.9 : 0.35).setFill()
+            style.highlight.withAlphaComponent(style.highlight.cgColor.alpha * (isCurrent ? 1 : 0.4)).setFill()
             leaf.rects(range).forEach { UIBezierPath(roundedRect: $0, cornerRadius: 3).fill() }
         }
         let glyphs = leaf.layout.glyphRange(for: leaf.container)

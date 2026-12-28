@@ -104,19 +104,21 @@ final class PageController: UIViewController, UIScrollViewDelegate {
         guard let frame = note.userInfo?[UIResponder.keyboardFrameEndUserInfoKey] as? CGRect, let window = view.window else { return }
         let local = view.convert(frame, from: window.screen.coordinateSpace)
         keyboard = max(view.bounds.maxY - local.minY, 0)
-        let inset = max(keyboard - view.safeAreaInsets.bottom, 0)
+        // Some of it may be counted as the safe area already.
+        let inset = max(keyboard - (scroll.adjustedContentInset.bottom - scroll.contentInset.bottom), 0)
         scroll.contentInset.bottom = inset
         scroll.verticalScrollIndicatorInsets.bottom = inset
-        if inset > 0, canvas.isFirstResponder, let rect = canvas.focusRect { reveal(rect) }
+        guard keyboard > 0 else { return }
+        if canvas.isFirstResponder, let rect = canvas.focusRect { reveal(rect) } else { model.showMatch(scrolls: true) }
     }
 
     /// Scrolls no more than it takes to see a part of the canvas.
     func reveal(_ rect: CGRect) {
         view.layoutIfNeeded()
         let target = scroll.convert(rect, from: canvas).insetBy(dx: 0, dy: -14)
-        let panel: CGFloat = model.slash == nil ? 0 : 240
+        let panel: CGFloat = model.slash != nil ? 240 : model.finding != nil ? 64 : 0
         let top = scroll.contentOffset.y + scroll.adjustedContentInset.top
-        let bottom = scroll.contentOffset.y + scroll.bounds.height - scroll.adjustedContentInset.bottom - panel
+        let bottom = scroll.contentOffset.y + scroll.bounds.height - max(scroll.adjustedContentInset.bottom, keyboard) - panel
         var y = scroll.contentOffset.y
         if target.maxY > bottom { y += min(target.maxY - bottom, target.minY - top) }
         else if target.minY < top { y -= top - target.minY }

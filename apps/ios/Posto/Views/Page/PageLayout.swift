@@ -7,7 +7,7 @@ import UIKit
 /// document's own places, which count text by its bytes.
 final class PageLeaf {
     /// Where its text starts, from the start of its section, and how long it is.
-    let at: Int
+    var at: Int
     let size: Int
     let text: NSString
     let isCode: Bool
@@ -25,6 +25,7 @@ final class PageLeaf {
     /// The characters that the system checker reads: code isn't prose.
     let codeRanges: [NSRange]
     let atoms: [(offset: Int, run: PageRun)]
+    fileprivate var set: LeafSetting?
 
     init(block: PageBlock, string: NSAttributedString, atoms: [(offset: Int, run: PageRun)], width: CGFloat, line: CGFloat) {
         at = block.at + 1
@@ -154,6 +155,23 @@ extension NSAttributedString.Key {
     static let pageCode = NSAttributedString.Key("posto.code")
 }
 
+/// All that decides how a leaf is set.
+private struct LeafSetting: Hashable {
+    let runs: [PageRun]
+    let isCode: Bool
+    let width: CGFloat
+    let font: UIFont
+    let color: UIColor
+    let align: Int
+    /// Of the pictures in it, which may only be known later.
+    let sizes: [CGSize?]
+
+    func hash(into hasher: inout Hasher) {
+        hasher.combine(runs)
+        hasher.combine(width)
+    }
+}
+
 /// Something drawn in a section. Those with the same key are drawn by the same
 /// view when a section is set again.
 struct PageItem {
@@ -197,9 +215,15 @@ final class PageSection {
 
     private let style: PageStyle
     private let sizes: (String) -> CGSize?
+    /// Text as it was set before this, to use again where it's the same.
+    private var known: [LeafSetting: [PageLeaf]] = [:]
 
-    /// `sizes` says how large a picture is, once that's known.
-    init(block: PageBlock, width: CGFloat, style: PageStyle, isOnly: Bool, sizes: @escaping (String) -> CGSize?) {
+    /// `sizes` says how large a picture is, once that's known. `before` is what
+    /// this takes the place of, if it's in the same style.
+    init(block: PageBlock, width: CGFloat, style: PageStyle, isOnly: Bool, before: PageSection? = nil, sizes: @escaping (String) -> CGSize?) {
+        for leaf in before?.leaves.reversed() ?? [] {
+            if let set = leaf.set { known[set, default: []].append(leaf) }
+        }
         self.block = block
         self.width = width
         self.style = style
@@ -208,6 +232,7 @@ final class PageSection {
         let placeholder = isOnly && block.kind == .paragraph && block.runs == nil ? "Start writing…" : nil
         height = set(block, x: 0, y: 0, width: width, text: style.body, placeholder: placeholder)
         seams.append((0, -gap / 2, 0, width))
+        known = [:]
     }
 
     var bounds: CGRect { CGRect(x: 0, y: y, width: width, height: height) }
@@ -309,49 +334,58 @@ final class PageSection {
     // MARK: Text
 
     private func leaf(_ block: PageBlock, x: CGFloat, y: CGFloat, width: CGFloat, text: PageStyle.Text, align: NSTextAlignment = .natural, placeholder: String? = nil) -> CGFloat {
-        let paragraph = NSMutableParagraphStyle()
-        paragraph.minimumLineHeight = text.line
-        // A picture needs a line as high as it is.
         let runs = block.runs ?? []
-        if !runs.contains(where: { $0.image != nil }) { paragraph.maximumLineHeight = text.line }
-        paragraph.alignment = align
-        paragraph.lineBreakStrategy = .standard
-        let result = NSMutableAttributedString()
-        var atoms: [(offset: Int, run: PageRun)] = []
-        for run in runs {
-            var attributes: [NSAttributedString.Key: Any] = [
-                .paragraphStyle: paragraph,
-                .font: text.font,
-                .foregroundColor: text.color,
-                .baselineOffset: (text.line - text.font.lineHeight) / 2,
-            ]
-            if run.ends == true {
-                atoms.append((result.length, run))
-                result.append(NSAttributedString(string: "\u{2028}", attributes: attributes))
-                continue
-            }
-            if run.image != nil || run.chip != nil {
-                atoms.append((result.length, run))
-                let attachment = NSTextAttachment()
-                attachment.image = UIImage()
-                if let image = run.image {
-                    attachment.bounds = CGRect(origin: .zero, size: Self.fit(image.path.flatMap(sizes), width: width))
-                    attributes[.baselineOffset] = 0
-                } else if let chip = run.chip {
-                    let wide = (chip.label as NSString).size(withAttributes: [.font: style.mono(13)]).width + 46
-                    attachment.bounds = CGRect(x: 0, y: text.font.descender, width: min(wide, width), height: min(text.line - 2, 24))
+        func make() -> PageLeaf {
+            let paragraph = NSMutableParagraphStyle()
+            paragraph.minimumLineHeight = text.line
+            // A picture needs a line as high as it is.
+            if !runs.contains(where: { $0.image != nil }) { paragraph.maximumLineHeight = text.line }
+            paragraph.alignment = align
+            paragraph.lineBreakStrategy = .standard
+            let result = NSMutableAttributedString()
+            var atoms: [(offset: Int, run: PageRun)] = []
+            for run in runs {
+                var attributes: [NSAttributedString.Key: Any] = [
+                    .paragraphStyle: paragraph,
+                    .font: text.font,
+                    .foregroundColor: text.color,
+                    .baselineOffset: (text.line - text.font.lineHeight) / 2,
+                ]
+                if run.ends == true {
+                    atoms.append((result.length, run))
+                    result.append(NSAttributedString(string: "\u{2028}", attributes: attributes))
+                    continue
                 }
-                let string = NSMutableAttributedString(attachment: attachment)
-                string.addAttributes(attributes, range: NSRange(location: 0, length: string.length))
-                result.append(string)
-                continue
+                if run.image != nil || run.chip != nil {
+                    atoms.append((result.length, run))
+                    let attachment = NSTextAttachment()
+                    attachment.image = UIImage()
+                    if let image = run.image {
+                        attachment.bounds = CGRect(origin: .zero, size: Self.fit(image.path.flatMap(sizes), width: width))
+                        attributes[.baselineOffset] = 0
+                    } else if let chip = run.chip {
+                        let wide = (chip.label as NSString).size(withAttributes: [.font: style.mono(13)]).width + 46
+                        attachment.bounds = CGRect(x: 0, y: text.font.descender, width: min(wide, width), height: min(text.line - 2, 24))
+                    }
+                    let string = NSMutableAttributedString(attachment: attachment)
+                    string.addAttributes(attributes, range: NSRange(location: 0, length: string.length))
+                    result.append(string)
+                    continue
+                }
+                decorate(&attributes, run, text)
+                // Markdown takes a line that ends in its source as a space.
+                let text = run.text ?? ""
+                result.append(NSAttributedString(string: block.kind == .code ? text : text.replacingOccurrences(of: "\n", with: " "), attributes: attributes))
             }
-            decorate(&attributes, run, text)
-            // Markdown takes a line that ends in its source as a space.
-            let text = run.text ?? ""
-            result.append(NSAttributedString(string: block.kind == .code ? text : text.replacingOccurrences(of: "\n", with: " "), attributes: attributes))
+            return PageLeaf(block: block, string: result, atoms: atoms, width: width, line: text.line)
         }
-        let leaf = PageLeaf(block: block, string: result, atoms: atoms, width: width, line: text.line)
+        let set = LeafSetting(
+            runs: runs, isCode: block.kind == .code, width: width, font: text.font, color: text.color, align: align.rawValue,
+            sizes: runs.compactMap { $0.image.map { $0.path.flatMap(sizes) } }
+        )
+        let leaf = known[set]?.popLast() ?? make()
+        leaf.set = set
+        leaf.at = block.at + 1
         leaf.origin = CGPoint(x: x, y: y)
         leaves.append(leaf)
         add("text", block, CGRect(x: x, y: y, width: width, height: leaf.height), .text(leaf, placeholder: placeholder))

@@ -30,6 +30,9 @@ struct EditorView: View {
         }
         .toolbar {
             ToolbarItemGroup(placement: .secondaryAction) {
+                if let find = document.findsInPage {
+                    Button("Find in Page", systemImage: "magnifyingglass", action: find)
+                }
                 if view.tabs.contains("content") && view.tabs.contains("raw") {
                     Button {
                         Task { await document.setTab(view.tab == "raw" ? "content" : "raw") }

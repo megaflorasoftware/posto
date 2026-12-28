@@ -28,11 +28,8 @@ struct PageScreen: View {
             .focusedSceneValue(\.page, model)
             .onChange(of: document.view.revision) { Task { await model.documentChanged() } }
             .onChange(of: document.view.path) { Task { await model.documentChanged() } }
-            .toolbar {
-                ToolbarItem(placement: .secondaryAction) {
-                    Button("Find in Page", systemImage: "magnifyingglass") { model.find("") }
-                }
-            }
+            .onAppear { document.findsInPage = { [model] in model.find("") } }
+            .onDisappear { document.findsInPage = nil }
     }
 }
 

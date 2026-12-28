@@ -124,7 +124,11 @@ final class PageCanvas: UIView, UITextInput {
         }
         if let patch = update.blocks {
             let isOnly = sections.count - (patch.to - patch.from) + patch.with.count == 1
-            let next = patch.with.map { set($0, isOnly: isOnly) }
+            // An edit within blocks leaves as many as there were.
+            let isWithin = patch.to - patch.from == patch.with.count
+            let next = patch.with.enumerated().map { index, block in
+                set(block, isOnly: isOnly, before: isWithin ? sections[patch.from + index] : nil)
+            }
             sections.replaceSubrange(patch.from..<patch.to, with: next)
             settle()
             checkSpelling()
@@ -145,8 +149,8 @@ final class PageCanvas: UIView, UITextInput {
         }
     }
 
-    private func set(_ block: PageBlock, isOnly: Bool) -> PageSection {
-        PageSection(block: block, width: bounds.width, style: style, isOnly: isOnly) { [weak self] in self?.size(of: $0) }
+    private func set(_ block: PageBlock, isOnly: Bool, before: PageSection? = nil) -> PageSection {
+        PageSection(block: block, width: bounds.width, style: style, isOnly: isOnly, before: before) { [weak self] in self?.size(of: $0) }
     }
 
     /// Sets everything again, for another width or look.

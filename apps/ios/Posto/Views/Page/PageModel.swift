@@ -56,7 +56,6 @@ final class PageModel {
 
     init(document: DocumentModel) {
         self.document = document
-        document.takesBody = { [weak self] in await self?.save() }
     }
 
     // MARK: Opening and saving
@@ -112,6 +111,8 @@ final class PageModel {
 
     private func scheduleSave() {
         unsaved = true
+        // Keeps the page until its text is saved, even if it's left right away.
+        document.takesBody = { await self.save() }
         document.bodyIsChanging()
         saving?.cancel()
         saving = Task {
@@ -126,6 +127,7 @@ final class PageModel {
         guard unsaved, let core else { return }
         unsaved = false
         if let body = await core.body() { await document.saveBody(body) }
+        if !unsaved { document.takesBody = nil }
     }
 
     // MARK: Asking
@@ -250,7 +252,7 @@ final class PageModel {
         showMatch(scrolls: true)
     }
 
-    private func showMatch(scrolls: Bool) {
+    func showMatch(scrolls: Bool) {
         canvas?.matches = matches
         canvas?.currentMatch = matches.isEmpty ? nil : match
         if scrolls, matches.indices.contains(match), let canvas {

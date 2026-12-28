@@ -399,6 +399,8 @@ final class DocumentModel {
     /// with its page (`PageModel`), which goes by the same number.
     var rawText: String
     var renameError: String?
+    /// Starts a search in the page, while there is one.
+    var findsInPage: (() -> Void)?
     /// Has the page hand over what was typed in it.
     @ObservationIgnored var takesBody: (() async -> Void)?
     private var pendingRaw: String?

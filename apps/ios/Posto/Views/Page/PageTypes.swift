@@ -27,7 +27,7 @@ struct PageBlock: Decodable, Equatable {
     let component: PageComponent?
 }
 
-struct PageRun: Decodable, Equatable {
+struct PageRun: Decodable, Hashable {
     let text: String?
     let bold: Bool?
     let italic: Bool?
@@ -39,7 +39,7 @@ struct PageRun: Decodable, Equatable {
     let chip: PageChip?
 }
 
-struct PageImage: Decodable, Equatable {
+struct PageImage: Decodable, Hashable {
     let id: Int
     let src: String
     let alt: String
@@ -47,7 +47,7 @@ struct PageImage: Decodable, Equatable {
     let path: String?
 }
 
-struct PageChip: Decodable, Equatable {
+struct PageChip: Decodable, Hashable {
     enum Kind: String, Decodable { case component, source, html }
     let id: Int
     let kind: Kind
