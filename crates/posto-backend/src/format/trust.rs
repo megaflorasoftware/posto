@@ -450,7 +450,9 @@ mod tests {
         let page = dir.path().join("posts/a.md");
         let arguments = prettier_arguments(page.to_str().unwrap(), dir.path(), CONFIGS)?;
         let root = dir.path().to_str().unwrap();
-        let relative = arguments.iter().map(|argument| argument.replace(root, "."));
+        let relative = arguments
+            .iter()
+            .map(|argument| argument.replace(root, ".").replace('\\', "/"));
         Some(relative.collect())
     }
 
