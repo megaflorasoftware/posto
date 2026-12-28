@@ -7035,16 +7035,19 @@ dependencies = [
  "kamadak-exif",
  "keyring",
  "keyring-core",
+ "markdown",
  "notify 8.2.2",
  "notify-debouncer-mini",
  "posto-core",
  "posto-images",
+ "regex",
  "reqwest 0.13.5",
  "rustix",
  "rusty-s3",
  "serde",
  "serde_json",
  "sha2 0.10.9",
+ "similar",
  "tempfile",
  "tokio",
 ]
@@ -7085,6 +7088,7 @@ dependencies = [
  "serde",
  "serde_json",
  "tempfile",
+ "tokio",
  "url",
 ]
 

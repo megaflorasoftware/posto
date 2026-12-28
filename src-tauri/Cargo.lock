@@ -3677,11 +3677,13 @@ dependencies = [
  "keyring-core",
  "posto-core",
  "posto-images",
+ "regex",
  "reqwest",
  "rusty-s3",
  "serde",
  "serde_json",
  "sha2 0.10.9",
+ "similar",
  "tokio",
 ]
 

@@ -394,10 +394,21 @@ final class DocumentModel {
     let engine: Engine
     private(set) var view: DocumentView
     /// Body and raw text as the editor shows them. The engine bumps
-    /// `revision` when content changes underneath (pull, branch switch, raw
-    /// edits); only then is local text replaced, so typing is never undone.
+    /// `textRevision` when content changes underneath (pull, branch switch, raw
+    /// edits); only then is local text replaced, and not before the engine has
+    /// what was typed here, so typing is never undone.
     var bodyText: String
     var rawText: String
+    /// The revision that these were made from. The engine puts what's typed in an
+    /// older one together with what has changed since.
+    private var textRevision: Int
+    /// Texts on their way to the engine.
+    private var sending = 0
+    /// Another text waits for them, or for someone to leave the text.
+    private var isOutdated = false
+    /// Whether someone is in the text. The text view keeps it as it is until then.
+    @ObservationIgnored var isEditing: () -> Bool = { false }
+    private var isBusy: Bool { sending > 0 || pendingBody != nil || pendingRaw != nil || isEditing() }
     var renameError: String?
     private var pendingBody: String?
     private var pendingRaw: String?
@@ -410,6 +421,7 @@ final class DocumentModel {
         self.view = view
         bodyText = view.body?.text ?? ""
         rawText = view.raw ?? ""
+        textRevision = view.textRevision
     }
 
     /// The repository, for views: they show a document only while its
@@ -424,12 +436,39 @@ final class DocumentModel {
     func apply(_ next: DocumentView) {
         // A rename (a filename template) keeps the session: the text typed
         // since stays. Another document or new content replaces it.
-        let replaced = next.revision != view.revision || next.session != view.session || next.tab != view.tab
+        // Views can come late.
+        guard next.session != view.session || next.revision >= view.revision else { return }
+        let isOther = next.session != view.session || next.tab != view.tab
         view = next
-        if replaced {
-            bodyText = next.body?.text ?? ""
-            rawText = next.raw ?? ""
+        guard isOther || next.textRevision != textRevision else { return }
+        if !isOther, isBusy {
+            isOutdated = true
+            return
         }
+        isOutdated = false
+        textRevision = next.textRevision
+        bodyText = next.body?.text ?? ""
+        rawText = next.raw ?? ""
+    }
+
+    /// Shows the text that had to wait.
+    func catchUp() async {
+        guard isOutdated, !isBusy else { return }
+        isOutdated = false
+        await reload()
+    }
+
+    /// Hands a text to the engine, and then shows what came in between.
+    private func send(_ method: String, _ text: String) async {
+        sending += 1
+        let result: JSONValue? = try? await engine.call(method, [
+            "session": .number(Double(view.session)),
+            "text": .string(text),
+            "textRevision": .number(Double(textRevision)),
+        ])
+        sending -= 1
+        if let state = result?["saveState"]?.stringValue { view.saveState = state }
+        await catchUp()
     }
 
     func reload() async {
@@ -466,10 +505,7 @@ final class DocumentModel {
     private func sendBody() async {
         guard let text = pendingBody else { return }
         pendingBody = nil
-        if let result: JSONValue = try? await engine.call("doc.setBody", ["session": .number(Double(view.session)), "text": .string(text)]),
-           let state = result["saveState"]?.stringValue {
-            view.saveState = state
-        }
+        await send("doc.setBody", text)
     }
 
     func rawChanged(_ text: String) {
@@ -488,10 +524,7 @@ final class DocumentModel {
     private func sendRaw() async {
         guard let text = pendingRaw else { return }
         pendingRaw = nil
-        if let result: JSONValue = try? await engine.call("doc.setRaw", ["session": .number(Double(view.session)), "text": .string(text)]),
-           let state = result["saveState"]?.stringValue {
-            view.saveState = state
-        }
+        await send("doc.setRaw", text)
     }
 
     func rename(to filename: String) async {

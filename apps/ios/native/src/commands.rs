@@ -114,6 +114,31 @@ mod project {
     }
 }
 
+/// What only iOS asks for. The host has a Prettier, which formats what's saved: the event
+/// "format" has a text for it, and it answers with a command.
+mod ios {
+    use crate::bridge::Bridge;
+    use posto_backend::format::{host, use_in};
+    pub use posto_backend::settings::{get_format_on_save, set_format_on_save};
+    use posto_backend::Backend;
+    pub use posto_engine::mobile::{format_saved_file, save_formatted_file};
+
+    /// From now on, the host formats.
+    pub fn offer_formatter(app: &'static Bridge) {
+        host::offer(|request| app.emit_serialized("format", &request));
+    }
+
+    pub fn answer_formatter(id: u64, text: Option<String>, error: Option<String>) {
+        let why = || error.unwrap_or_else(|| "it gave no reason".to_string());
+        host::answer(id, text.ok_or_else(why));
+    }
+
+    /// Formats what's saved in this site, if the settings say so.
+    pub fn format_in(backend: &Backend, root: String) {
+        use_in(backend, &root);
+    }
+}
+
 /// A command `posto_invoke` accepts, as declared in src-tauri.
 #[derive(Debug)]
 pub struct Command {
@@ -134,7 +159,7 @@ macro_rules! commands {
     ($($kind:tt $module:ident::$name:ident($($param:ident),*);)*) => {
         /// Every command `posto_invoke` accepts: src-tauri's
         /// `generate_handler!` list, minus the in-app browser commands that
-        /// Swift handles natively.
+        /// Swift handles natively, and then those that only iOS has.
         pub const COMMANDS: &[Command] = &[$(Command {
             module: stringify!($module),
             name: stringify!($name),
@@ -249,7 +274,7 @@ commands! {
     sync project::component_fields(project, config, components);
     sync project::form_fields(root, collection, path, content, data_entry);
     sync project::save_file(path, base, content);
-    sync project::save_data_entry(path, base, content, entry);
+    sync project::save_data_entry(path, base, disk, content, entry);
     sync project::create_file(root, project, config, group);
     sync project::follow_filename_template(root, config, path, content);
     sync project::rename_entry(root, project, config, path, filename);
@@ -276,6 +301,13 @@ commands! {
     sync repos::doctor_repo(backend, root, expected_url);
     sync repos::list_repos(backend);
     sync repos::remove_repo(app, backend, root);
+    sync ios::get_format_on_save(backend);
+    sync ios::set_format_on_save(backend, enabled);
+    sync ios::offer_formatter(app);
+    sync ios::answer_formatter(id, text, error);
+    sync ios::format_in(backend, root);
+    sync ios::save_formatted_file(path, base, disk, content);
+    sync ios::format_saved_file(path, disk);
 }
 
 /// Runs `command` and returns the response JSON for the host:

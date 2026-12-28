@@ -252,6 +252,8 @@ export class RepoSession {
   /** Resolves true when `dir` became the open project, false when a later
    * open, switch or close overtook it first. */
   private async activate(dir: string, generation: number): Promise<boolean> {
+    // What's saved there is formatted from now on, if the settings say so.
+    void invoke("format_in", { root: dir }).catch(() => {});
     const loaded = await loadProject(dir);
     if (!this.isCurrent(generation)) return false;
     this.loaded = loaded;
@@ -481,6 +483,7 @@ export class RepoSession {
       groups: () => this.files.groups,
       developerMode: () => this.developerMode,
       afterSave: (path, content) => this.afterSave(path, content),
+      afterFormat: () => void this.git.refreshLocalChanges(this.root),
       changed: () => this.documentChanged(),
     };
   }
@@ -597,32 +600,29 @@ export class RepoSession {
     const isOpen = isNamed || (folder !== null && document?.path.startsWith(`${folder}/`));
     const sharesOpenDocument =
       !isOpen && Boolean(listed.dataEntry) && document?.path === listed.path;
-    if (document && isOpen) {
-      // A pending autosave would write the file back; one already running
-      // finishes first.
-      document.clearPendingSave();
-      await document.flushPendingSave();
-    } else if (document && sharesOpenDocument) {
+    if (document && sharesOpenDocument) {
       // The open entry saves its whole data file, deleted entry included.
       await document.flushPendingSave();
     }
-    // It can have been renamed just now, after its template, or saved.
-    const file =
-      document && isNamed
-        ? { ...listed, path: document.path, dataEntry: document.dataEntry }
-        : listed;
+    let file = listed;
+    const work = () => {
+      // It can have been renamed just now, after its template, or saved.
+      if (document && isNamed) {
+        file = { ...listed, path: document.path, dataEntry: document.dataEntry };
+      }
+      return deleteEntry(file, folder);
+    };
     try {
-      await deleteEntry(file, folder);
+      await (document && isOpen ? document.delete(work) : work());
     } catch (error) {
+      if (isOpen) document?.keepEdits();
       if (file.dataEntry) {
-        if (isOpen) document?.keepEdits();
-        else if (await document?.reloadFromDisk()) this.documentChanged();
+        if (!isOpen && (await document?.reloadFromDisk())) this.documentChanged();
         void this.listFiles();
       }
       throw error;
     }
     if (document && isOpen) {
-      document.closed = true;
       if (this.document === document) this.document = null;
     } else if (document && sharesOpenDocument && (await document.reloadFromDisk())) {
       this.documentChanged();
@@ -637,7 +637,7 @@ export class RepoSession {
     if (!document || document.path !== path) return;
     const problem = await this.rename(document, (from) =>
       // Another file is open by now, or this one has another name.
-      from === path && this.document === document
+      from === path && this.document === document && !document.removed
         ? followFilenameTemplate(this.root, this.config, path, content)
         : Promise.resolve({ collection: null, folder: null, path: from, problem: null }),
     );

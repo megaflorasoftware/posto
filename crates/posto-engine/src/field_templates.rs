@@ -16,7 +16,7 @@
 //! ```
 
 use crate::date_values::js_trim;
-use posto_backend::save::{save_text_file, SaveOutcome};
+use posto_backend::save::{formatted, save_formatted, SaveOutcome};
 use posto_core::posto::config::{
     posto_collection_path, update_posto_field_template_source, PostoFile, POSTO_INDEX_PATH,
 };
@@ -197,11 +197,12 @@ pub(crate) fn update_settings_file(
     })?;
     let full_path = format!("{root}/{path}");
     let Some(source) = source else {
+        let content = formatted(&full_path, content);
         return posto_backend::fs::create_text_file(full_path, content);
     };
-    match save_text_file(&full_path, &source, &content)? {
+    match save_formatted(&full_path, &source.into(), &content)? {
         SaveOutcome::Conflict(_) => Err(format!("{path} changed in the meantime. Try again.")),
-        SaveOutcome::Saved | SaveOutcome::Merged(_) => Ok(()),
+        _ => Ok(()),
     }
 }
 

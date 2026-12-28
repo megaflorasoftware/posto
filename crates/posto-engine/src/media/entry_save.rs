@@ -111,7 +111,8 @@ pub fn edited_entry(
 }
 
 /// Saves an entry whose values were `base` before they were edited. Fails
-/// without writing if its file can't be read or written. Blocks.
+/// without writing if its file can't be read or written. Blocks, but not for long: it
+/// isn't formatted, which is for [`posto_backend::save::tidy`] to do afterwards.
 pub fn save_entry(
     path: &str,
     base: &Map<String, Value>,
@@ -129,7 +130,7 @@ pub fn save_entry(
     }
     Ok(match save_text_file(path, &disk, &text)? {
         SaveOutcome::Conflict(_) => EntrySaved::Conflict,
-        SaveOutcome::Saved | SaveOutcome::Merged(_) => EntrySaved::Saved,
+        _ => EntrySaved::Saved,
     })
 }
 

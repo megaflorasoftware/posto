@@ -1,4 +1,4 @@
-// Bundles the engine into one script for JavaScriptCore. `@posto/ipc` (and
+// Bundles the engine and the formatter, each into one script for JavaScriptCore. `@posto/ipc` (and
 // the demo backend's relative import of it) resolves to the native shim, so
 // none of the Tauri APIs ship in the bundle.
 import { build } from "esbuild";
@@ -20,19 +20,32 @@ const ipcShim = {
   },
 };
 
-await build({
-  entryPoints: [resolve(here, "src/main.ts")],
-  outfile,
+const options = {
   bundle: true,
   format: "iife",
   platform: "neutral",
   mainFields: ["module", "main"],
   // JavaScriptCore on iOS 17+ handles ES2022.
   target: "es2022",
-  minify: process.env.POSTO_ENGINE_MINIFY === "1",
   sourcemap: false,
   legalComments: "none",
-  plugins: [ipcShim],
   define: { "process.env.NODE_ENV": '"production"' },
   logLevel: "info",
-});
+};
+
+await Promise.all([
+  build({
+    ...options,
+    entryPoints: [resolve(here, "src/main.ts")],
+    outfile,
+    minify: process.env.POSTO_ENGINE_MINIFY === "1",
+    plugins: [ipcShim],
+  }),
+  build({
+    ...options,
+    entryPoints: [resolve(here, "src/formatter.ts")],
+    outfile: resolve(dirname(outfile), "formatter.js"),
+    // It comes that way, and stays as it is.
+    minify: true,
+  }),
+]);

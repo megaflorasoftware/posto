@@ -7,6 +7,7 @@ use super::media_io::MediaIo;
 use crate::form::{named_error, Unsaved};
 use crate::form_model::field_at;
 use posto_backend::fs::{ImageLibraryImportPlan, ImageLibraryImportResult};
+use posto_backend::save::formatted;
 use posto_backend::Backend;
 use posto_core::project::entry_ids::{EntryFile, EntryIdSource};
 use posto_core::project::media_library::{
@@ -313,6 +314,10 @@ impl ImageLibraryImport {
         let mut result = Ok(());
         for draft in &self.drafts {
             let landed = self.plan(draft, media).and_then(|operation| {
+                let metadata = formatted(
+                    &operation.destination_metadata_path,
+                    operation.serialized_metadata,
+                );
                 posto_backend::fs::import_image_library_asset(
                     backend,
                     ImageLibraryImportPlan {
@@ -320,7 +325,7 @@ impl ImageLibraryImport {
                         source_image_path: operation.source_image_path,
                         destination_image_path: operation.destination_image_path,
                         destination_metadata_path: operation.destination_metadata_path,
-                        serialized_metadata: operation.serialized_metadata,
+                        serialized_metadata: metadata,
                         entry_id: operation.entry_id,
                     },
                 )

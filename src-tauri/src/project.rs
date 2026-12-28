@@ -186,10 +186,11 @@ pub async fn save_file(path: String, base: String, content: String) -> Result<St
 pub async fn save_data_entry(
     path: String,
     base: String,
+    disk: Option<String>,
     content: String,
     entry: DataEntryRef,
 ) -> Result<SavedDataFile, String> {
-    blocking(move || mobile::save_data_entry(path, base, content, entry)).await
+    blocking(move || mobile::save_data_entry(path, base, disk, content, entry)).await
 }
 
 #[tauri::command]

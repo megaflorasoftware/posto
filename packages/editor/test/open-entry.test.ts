@@ -60,7 +60,8 @@ beforeEach(() => {
     if (there >= 0) disk[there] = given;
     const dataEntry = refer(disk, given);
     const problem = there >= 0 ? null : "It's gone.";
-    return { content: text(), dataEntry, givenEntry: refer(names(content), given), problem };
+    const givenEntry = refer(names(content), given);
+    return { content: text(), disk: content, dataEntry, givenEntry, problem };
   }) as typeof invoke);
 });
 

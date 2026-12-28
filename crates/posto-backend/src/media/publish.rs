@@ -382,14 +382,18 @@ fn verify(client: &Client, request: &PublishRequest) -> Result<VerifiedChanges, 
         .canonical()
         .map_err(|error| format!("Could not read this project: {error}"))?;
     let changed = |path: &str| format!("{path} changed while publishing. Publish again.");
+    // First, so that nothing changes while that takes its time.
+    let texts = request.writes.iter();
+    let texts = texts.map(|write| (write.path.clone(), write.content.clone()));
+    let texts = crate::save::format_all(texts.collect());
     let mut writes = Vec::new();
-    for write in &request.writes {
+    for (write, text) in request.writes.iter().zip(texts) {
         let path = contained(&root, &write.path)?;
         let current = std::fs::read(&path).map_err(|_| changed(&write.path))?;
         if current != write.previous.as_bytes() {
             return Err(changed(&write.path));
         }
-        writes.push((path, write.content.clone()));
+        writes.push((path, text));
     }
     let hashes: HashMap<PathBuf, &str> = request
         .uploads

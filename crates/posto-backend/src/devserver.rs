@@ -434,6 +434,16 @@ pub(crate) fn kill_process_tree(pid: u32) {
         .status();
 }
 
+/// The same for one that doesn't end when it's told to.
+pub(crate) fn force_kill_process_tree(pid: u32) {
+    #[cfg(unix)]
+    if let Some(group) = unix_pid(pid) {
+        let _ = rustix::process::kill_process_group(group, rustix::process::Signal::KILL);
+    }
+    #[cfg(windows)]
+    kill_process_tree(pid);
+}
+
 /// A process that can be signalled. 0 and 1 stand for more than one process
 /// (the app's group, and as a group every process there is), so a damaged pid
 /// file can't name them.

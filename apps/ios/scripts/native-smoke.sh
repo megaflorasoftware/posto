@@ -25,8 +25,8 @@ git -C "$site" -c user.name=smoke -c user.email=smoke@example.com commit -qm ini
 swiftc -O -parse-as-library \
   -I "$here/native/include" \
   "$here"/Posto/Engine/*.swift \
-  "$here"/Posto/Native/RustBackend.swift \
+  "$here"/Posto/Native/*.swift \
   "$here"/Tools/NativeSmoke/main.swift \
   -L "$here/native/target/release" -lposto_native \
   -o "$out/native-smoke"
-"$out/native-smoke" "$out/engine.js" "$site"
+"$out/native-smoke" "$out/engine.js" "$site" "$out/formatter.js"

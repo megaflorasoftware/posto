@@ -8,6 +8,10 @@ final class MarkdownEditorController {
     weak var textView: UITextView?
     weak var coordinator: MarkdownTextView.Coordinator?
     var onChange: ((String) -> Void)?
+    /// The text view takes other text again.
+    var onEndEditing: (() -> Void)?
+    /// Someone is in the text, which stays as it is until they leave it.
+    var isEditing: Bool { textView?.isFirstResponder == true }
     var onRequestImage: (() -> Void)?
     var onRequestComponent: (() -> Void)?
     /// Edit the component around the caret: (body source, UTF-16 offset).
@@ -522,6 +526,10 @@ struct MarkdownTextView: UIViewRepresentable {
             parent.controller.textView = textView
             parent.controller.coordinator = self
             refreshBar()
+        }
+
+        func textViewDidEndEditing(_ textView: UITextView) {
+            parent.controller.onEndEditing?()
         }
 
         /// Runs a formatting command on this coordinator's text view.

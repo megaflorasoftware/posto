@@ -607,6 +607,7 @@ pub(crate) fn link_target(path: &Path) -> std::io::Result<PathBuf> {
 /// file that may not be written to is left alone, and others keep their
 /// permissions.
 pub fn write_text_file(path: String, content: String) -> Result<(), String> {
+    use std::io::Write as _;
     // Write to a sibling temp file and rename it over the target so file
     // watchers (e.g. the site's dev server) see one atomic change instead of
     // a truncate followed by a write — a truncate-then-write can trigger two
@@ -626,8 +627,10 @@ pub fn write_text_file(path: String, content: String) -> Result<(), String> {
         .file_name()
         .ok_or_else(|| format!("Invalid path: {path}"))?
         .to_string_lossy();
-    let tmp = target.with_file_name(format!(".{file_name}.posto-tmp"));
-    let written = std::fs::write(&tmp, content)
+    let (tmp, file) =
+        temporary(target, &file_name).map_err(|e| format!("Failed to write {path}: {e}"))?;
+    let written = { file }
+        .write_all(content.as_bytes())
         .and_then(|()| match permissions {
             Some(permissions) => std::fs::set_permissions(&tmp, permissions),
             None => Ok(()),
@@ -637,6 +640,31 @@ pub fn write_text_file(path: String, content: String) -> Result<(), String> {
         let _ = std::fs::remove_file(&tmp);
         format!("Failed to write {path}: {e}")
     })
+}
+
+/// A new file next to `target`. A site can come with a link in its place, which would have
+/// anything else written, so it's never one that's there.
+fn temporary(target: &Path, name: &str) -> std::io::Result<(PathBuf, std::fs::File)> {
+    use std::hash::{BuildHasher as _, RandomState};
+    const TRIES: usize = 20;
+    let mut result = Err(std::io::ErrorKind::AlreadyExists.into());
+    for _ in 0..TRIES {
+        // Each of these starts with other keys.
+        let random = RandomState::new().hash_one(name);
+        // Without the name, which can be as long as names can get.
+        let path = target.with_file_name(format!(".{random:x}.posto-tmp"));
+        let mut options = std::fs::OpenOptions::new();
+        result = options
+            .write(true)
+            .create_new(true)
+            .open(&path)
+            .map(|file| (path, file));
+        match &result {
+            Err(error) if error.kind() == std::io::ErrorKind::AlreadyExists => {}
+            _ => break,
+        }
+    }
+    result
 }
 
 /// The permissions of a file that's to be replaced, if it's there. Replacing

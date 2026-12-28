@@ -18,7 +18,7 @@ use super::public_media_files::is_public_media_file;
 use crate::current_file::FileChanges;
 use crate::file_paths::names_for_question;
 use posto_backend::media::deletes::DeleteIntent;
-use posto_backend::save::{save_text_file, SaveOutcome};
+use posto_backend::save::{formatted, save_text_file, SaveOutcome};
 use posto_core::media::sources::cdn_object_for_url;
 use posto_core::project::entry_ids::{EntryFile, EntryIdSource};
 use posto_core::project::media_library::ImageLibraryAsset;
@@ -506,7 +506,7 @@ pub fn save_library_edit(edit: LibraryEdit) -> Result<MediaOutcome, String> {
         let serialized = edited(metadata)?;
         let next_alt = metadata_alt(metadata);
         let (Some(image_reference), Some(next_alt)) = (image_reference, next_alt) else {
-            write(&disk, &serialized)?;
+            write(&disk, &formatted(&asset.metadata_path, serialized))?;
             return Ok(MediaOutcome::Done {
                 plan: ImageLibraryReferenceUpdatePlan::default(),
                 moved: Vec::new(),
@@ -519,6 +519,7 @@ pub fn save_library_edit(edit: LibraryEdit) -> Result<MediaOutcome, String> {
             new_image_path: image_reference.clone(),
             new_alt: Some(next_alt),
         });
+        let serialized = formatted(&asset.metadata_path, serialized);
         write(&disk, &serialized)?;
         if let Err(error) = apply_image_library_reference_updates(&plan) {
             let _ = write(&serialized, &disk);
@@ -566,6 +567,14 @@ pub fn save_library_edit(edit: LibraryEdit) -> Result<MediaOutcome, String> {
     });
     if left_behind == LeftBehind::Ask && !plan.left_behind.is_empty() {
         return Ok(MediaOutcome::Asks(plan.left_behind));
+    }
+    let serialized = formatted(&target_metadata_path, serialized);
+    // Formatting it takes a while.
+    if posto_backend::fs::read_text_file(asset.metadata_path.clone())? != disk {
+        return Err(format!(
+            "{} changed while it was saved.",
+            asset.metadata_path
+        ));
     }
     posto_backend::fs::rename_image_library_asset(
         library_root.clone(),

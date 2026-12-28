@@ -488,7 +488,7 @@ fn both_sides_of_a_change_are_merged_by_value() {
     let value = |text: &str| serde_json::from_str::<Value>(text).expect(text);
 
     std::fs::write(&path, theirs).unwrap();
-    save_over(&path, base, ours, None).expect("saved");
+    save_over(&path, &base.into(), ours, None).expect("saved");
     assert_eq!(value(&site.read("a.json")), both);
 
     std::fs::write(&path, theirs).unwrap();

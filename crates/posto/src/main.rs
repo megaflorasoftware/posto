@@ -10,6 +10,7 @@ mod connections;
 mod editor;
 mod file_session;
 mod form;
+mod formatting;
 mod github;
 mod media;
 mod preferences;
