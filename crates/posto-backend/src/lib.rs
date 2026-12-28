@@ -85,6 +85,7 @@ pub mod fs;
 pub mod git;
 pub mod heif;
 pub mod media;
+mod merge;
 mod native_io;
 pub mod paths;
 pub mod runtime;

@@ -18,7 +18,7 @@ impl Site {
     fn new(script: &str) -> Self {
         let dir = tempfile::tempdir().unwrap();
         let root = dir.path().canonicalize().unwrap().join("site");
-        std::fs::create_dir_all(root.join(".git")).unwrap();
+        git2::Repository::init(&root).unwrap();
         std::fs::create_dir_all(root.join("node_modules/.bin")).unwrap();
         std::fs::write(root.join(".prettierrc"), "{}").unwrap();
         let program = root.join("node_modules/.bin/prettier");
@@ -133,6 +133,49 @@ fn keeping_ours_after_typing_on_keeps_what_was_pulled() {
     file.run_until_idle();
     let expected = "- a123 _a_\n- b _b_\n- c _c_\n- d _d_\n- e pulled _e_\n";
     assert_eq!(site.get("a.md"), expected);
+}
+
+/// A formatter that changes every line leaves only blank ones that are the same.
+#[test]
+fn the_same_paragraph_changed_twice_is_asked_about() {
+    let text = "## One *a*\n\n- two *b*\n\nThree *c*.\n\nFour *d*.\n";
+    for at in ["One", "two", "Three", "Four"] {
+        let site = Site::new(EMPHASIS);
+        site.put("a.md", text);
+        let mut file = site.open("a.md");
+        let first = text.replace("*d*", "*d* 1");
+        edit(&mut file, &first);
+        file.run_until_idle();
+        let theirs = site.get("a.md").replace(at, &format!("{at} pulled"));
+        site.put("a.md", &theirs);
+        let ours = first.replace(at, &format!("{at} typed"));
+        edit(&mut file, &ours);
+        assert!(asks(&file.run_until_idle()), "{at}");
+        assert_eq!(site.get("a.md"), theirs);
+        file.resolve_conflict(&site.path("a.md"), true);
+        file.run_until_idle();
+        assert_eq!(site.get("a.md"), ours.replace('*', "_"));
+        assert_eq!(file.content(), site.get("a.md"));
+    }
+}
+
+/// Quitting without a formatter that works, all the same.
+#[test]
+fn nothing_is_there_twice_after_quitting() {
+    let site = Site::new("if [ -f \"$F/off\" ]; then exit 2; fi; sed 's/\\*/_/g'");
+    let text = "One *a*\n\nTwo *b*\n\nThree *c*\n";
+    site.put("a.md", text);
+    let mut file = site.open("a.md");
+    edit(&mut file, &text.replace("Three", "Three 1"));
+    file.run_until_idle();
+    site.put("off", "");
+    site.put("a.md", &site.get("a.md").replace("Two", "Two pulled"));
+    file.on_edit(text.replace("Three", "Three 2").replace("Two", "Two typed"));
+    quit(&mut file);
+    assert_eq!(
+        site.get("a.md"),
+        "One _a_\n\nTwo typed *b*\n\nThree 2 *c*\n"
+    );
 }
 
 #[test]

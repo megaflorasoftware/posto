@@ -12,6 +12,7 @@ use posto_engine::current_file::{
 };
 use posto_engine::form::FormChange;
 use std::collections::BTreeMap;
+use std::panic::{catch_unwind, AssertUnwindSafe};
 use std::sync::{Arc, Mutex, PoisonError};
 use std::time::Instant;
 
@@ -241,10 +242,18 @@ impl FileSession {
             // There is no one left to ask, and what was typed here exists
             // nowhere else.
             let base = written.remove(&path).or(base);
-            let saved = match &base {
+            let save = || match &base {
                 Some(base) => save_over(&path, base, &content, entry.as_ref()),
-                None => write_text_file(path.clone(), content.clone()).map(|()| content.into()),
+                None => {
+                    write_text_file(path.clone(), content.clone()).map(|()| content.clone().into())
+                }
             };
+            // Whatever goes wrong with one file, the others still have to be written.
+            let save = AssertUnwindSafe(|| self.patience.during(save));
+            let saved = catch_unwind(save).unwrap_or_else(|_| {
+                let written = write_text_file(path.clone(), content.clone());
+                written.map(|()| content.clone().into())
+            });
             match saved {
                 Ok(base) => drop(written.insert(path, base)),
                 Err(error) => log::error!("could not save {path}: {error}"),

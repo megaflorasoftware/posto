@@ -18,7 +18,7 @@ use crate::new_file::{
     NewFile, NewFileSite,
 };
 use crate::page_links::{broken_links_text, linked_from, plan_link_updates, LinkPlan, LinkedSite};
-use posto_backend::save::{save, Base, OnConflict, SaveOutcome, Saving};
+use posto_backend::save::{save, Base, Formatting, OnConflict, SaveOutcome, Saving};
 use posto_backend::{fs, NativeIo};
 use posto_core::project::data_document::parse_data_document;
 use posto_core::project::detect::detect_project;
@@ -126,7 +126,7 @@ pub fn save_file(path: String, base: String, content: String) -> Result<String, 
 /// There's no one to ask on phones, and nothing to format with.
 const SAVING: Saving = Saving {
     on_conflict: OnConflict::KeepOurs,
-    format: false,
+    format: Formatting::Never,
 };
 
 /// What the file has after `content` was saved.

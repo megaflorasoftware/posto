@@ -1,7 +1,7 @@
 //! The open file's state machine: the `useCurrentFile` tests, more
 //! interleavings, and a randomized run against an in-memory disk.
 
-use posto_backend::save::merge;
+use posto_backend::save::{merge, merge_over, OnConflict};
 use posto_core::FileEntry;
 use posto_engine::current_file::{
     CloseOutcome, CurrentFile, FileEvent, RequestId, SaveState, Step, StepKind, StepOutput,
@@ -40,12 +40,17 @@ impl Disk {
                 path,
                 content,
                 base,
+                on_conflict,
                 ..
             } => {
                 match (self.files.get(path), base) {
                     (None, _) => self.resurrections.push(path.clone()),
                     (Some(disk), Some(base)) if *disk != base.disk && disk != content => {
-                        return Ok(match merge(&base.text, content, disk) {
+                        let merged = match on_conflict {
+                            OnConflict::Ask => merge(&base.text, content, disk),
+                            OnConflict::KeepOurs => Some(merge_over(&base.text, content, disk)),
+                        };
+                        return Ok(match merged {
                             Some(merged) => {
                                 self.files.insert(path.clone(), merged.clone());
                                 StepOutput::Merged {
@@ -187,6 +192,7 @@ fn queues_a_rename_behind_an_in_flight_save() {
             content: "changed".into(),
             base: Some("disk:old".into()),
             entry: None,
+            on_conflict: OnConflict::Ask,
         }
     );
 
@@ -223,6 +229,7 @@ fn flushes_pending_edits_to_the_old_file_before_opening_another() {
                 content: "changed".into(),
                 base: Some("disk:old".into()),
                 entry: None,
+                on_conflict: OnConflict::Ask,
             },
             StepKind::Read {
                 path: "/site/next.md".into()
@@ -904,6 +911,77 @@ fn a_conflict_in_a_file_already_left_can_still_be_settled() {
     settle(&mut file, &mut disk);
     assert_eq!(disk.files["/s/post.md"], ours);
     assert_eq!(file.content(), "other");
+}
+
+/// A file whose save is running, and that's changed in the same line elsewhere.
+fn disputed() -> (Disk, CurrentFile) {
+    let mut disk = Disk::with(&[("/s/post.md", POST), ("/s/other.md", "other")]);
+    let mut file = CurrentFile::new();
+    open(&mut file, &mut disk, "/s/post.md");
+    let theirs = POST.replace("One", "Theirs");
+    disk.files.insert("/s/post.md".into(), theirs);
+    edit_after_pause(&mut file, POST.replace("One", "Ours"));
+    (disk, file)
+}
+
+#[test]
+fn an_answer_while_a_newer_save_runs_is_for_that() {
+    let (mut disk, mut file) = disputed();
+    let first = hold(&mut file);
+    file.open_file("/s/other.md");
+    let latest = POST.replace("One", "Ours, longer");
+    file.on_edit(latest.clone());
+    file.open_file("/s/other.md");
+    file.flush_pending_save();
+    let result = disk.run(&first);
+    file.finish(first.id, result);
+    let second = loop {
+        let step = file.next_step().unwrap();
+        if matches!(&step.kind, StepKind::Write { content, .. } if *content == latest) {
+            break step;
+        }
+        let result = disk.run(&step);
+        file.finish(step.id, result);
+    };
+    file.take_events();
+    file.resolve_conflict("/s/post.md", true);
+    let result = disk.run(&second);
+    file.finish(second.id, result);
+    let events = settle(&mut file, &mut disk);
+    let asks = |event: &FileEvent| matches!(event, FileEvent::SaveConflict { .. });
+    assert!(!events.iter().any(asks), "it has been answered");
+    assert_eq!(disk.files["/s/post.md"], latest);
+}
+
+#[test]
+fn going_back_to_a_file_with_a_question_shows_the_edits() {
+    for keep_ours in [true, false] {
+        let (mut disk, mut file) = disputed();
+        open(&mut file, &mut disk, "/s/other.md");
+        open(&mut file, &mut disk, "/s/post.md");
+        let ours = POST.replace("One", "Ours");
+        assert_eq!(file.content(), ours);
+        assert_eq!(file.unwritten()[0].content, ours);
+        file.resolve_conflict("/s/post.md", keep_ours);
+        settle(&mut file, &mut disk);
+        let chosen = match keep_ours {
+            true => ours,
+            false => POST.replace("One", "Theirs"),
+        };
+        assert_eq!(disk.files["/s/post.md"], chosen);
+        assert_eq!(file.content(), chosen);
+    }
+}
+
+#[test]
+fn discarded_edits_stay_away() {
+    let (mut disk, mut file) = disputed();
+    settle(&mut file, &mut disk);
+    file.close_file();
+    assert_eq!(file.unwritten(), []);
+    file.resolve_conflict("/s/post.md", true);
+    settle(&mut file, &mut disk);
+    assert_eq!(disk.files["/s/post.md"], POST.replace("One", "Theirs"));
 }
 
 #[test]
