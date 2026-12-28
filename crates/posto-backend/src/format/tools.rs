@@ -3,24 +3,15 @@
 //! They come from the site's packages, from its configuration files, or from
 //! `.pre-commit-config.yaml`, which sites without Node.js often have instead.
 
-use super::{prettier, trust};
-use crate::devserver::own_process_group;
-use crate::env::setup_path;
+use super::trust;
 use crate::paths::PathExt as _;
-use crate::Backend;
 use posto_core::document::{DocumentFormat, EditableDoc};
 use posto_core::patterns::{finds, is_listed, without_comments};
 use posto_core::project::package_json::PackageJson;
 use posto_core::yaml::parse_value;
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
-use std::collections::BTreeMap;
-use std::ffi::OsString;
-use std::io::Read as _;
 use std::path::{Path, PathBuf};
-use std::process::{Command, Stdio};
-use std::sync::{Mutex, PoisonError};
-use std::time::{Duration, Instant};
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "kebab-case")]
@@ -89,7 +80,7 @@ impl Formatter {
         }
     }
 
-    fn program_name(self) -> &'static str {
+    pub(super) fn program_name(self) -> &'static str {
         match self {
             Self::Prettier => "prettier",
             Self::Oxfmt => "oxfmt",
@@ -122,7 +113,7 @@ impl Formatter {
     }
 
     /// Files that only this one reads.
-    fn configs(self) -> &'static [&'static str] {
+    pub(super) fn configs(self) -> &'static [&'static str] {
         match self {
             Self::Prettier => PRETTIER_CONFIGS,
             Self::Oxfmt => &[".oxfmtrc.json", ".oxfmtrc.jsonc", "oxfmt.config.ts"],
@@ -496,9 +487,11 @@ pub(super) struct Setup {
     /// Why its packages aren't used, though they're there.
     pub why_not: Option<&'static str>,
     /// The folders its program can be installed in.
-    installs: Vec<PathBuf>,
+    pub(super) installs: Vec<PathBuf>,
     /// The folder that all of the site's configuration is in.
-    top: PathBuf,
+    pub(super) top: PathBuf,
+    /// The first number of its version, if the site's packages say which.
+    pub(super) version: Option<u32>,
     /// Its hook, and the folder that's in.
     hook: Option<(PathBuf, Hook)>,
     /// Globs of files to format and of those to leave out, which not every formatter
@@ -508,9 +501,6 @@ pub(super) struct Setup {
     /// Its configuration, if that says which files it can format.
     config: String,
 }
-
-/// A program and its first arguments.
-pub(super) type Program = (PathBuf, Vec<OsString>);
 
 impl Setup {
     pub fn find(root: &str, formatter: Formatter) -> Self {
@@ -560,6 +550,11 @@ impl Setup {
             })
             .is_some(),
             installs: folders.iter().flat_map(installed).collect(),
+            version: folders.iter().find_map(|folder| {
+                let package = folder.package.as_ref()?;
+                let mut names = formatter.packages().iter();
+                names.find_map(|name| package.major_of(name))
+            }),
             include: Vec::new(),
             exclude: Vec::new(),
             config: String::new(),
@@ -610,6 +605,11 @@ impl Setup {
             && !is_listed(&self.exclude, &own)
             && hook
                 .is_none_or(|(folder, hook)| relative(folder).is_none_or(|path| hook.takes(&path)))
+    }
+
+    pub(super) fn has_hook_options(&self) -> bool {
+        let hook = self.hook.as_ref();
+        hook.is_some_and(|(_, hook)| !hook.options.is_empty())
     }
 
     /// dprint only formats what it has a plugin for, and gives back all else as it is.
@@ -672,160 +672,10 @@ impl Setup {
         Some(self.formatter.arguments(path, &options))
     }
 
-    /// The program to run. The site's own, one that's installed for everything, or
-    /// else one that can be had without the site: Posto's Prettier, and what `uv` has
-    /// for pre-commit's Python hooks.
-    pub fn program(&self, backend: &Backend) -> Option<Program> {
-        let path = setup_path(backend);
-        let everywhere = |name: &str| {
-            let found = std::env::split_paths(&path).find_map(|folder| program_in(&folder, name));
-            found.filter(|program| self.has_packages || trust::is_program_itself(program, name))
-        };
-        let name = self.formatter.program_name();
-        let mut installs = self.installs.iter();
-        if let Some(program) = installs.find_map(|folder| program_in(folder, name)) {
-            return Some((program, Vec::new()));
-        }
-        // It's to be the version that the site asks for.
-        if self.is_dependency {
-            return None;
-        }
-        if let Some(program) = everywhere(name) {
-            return Some((program, Vec::new()));
-        }
-        if self.formatter == Formatter::Prettier {
-            let script = prettier::installed(backend)?;
-            return Some((self.node(backend)?, vec![script.into()]));
-        }
-        // Only what's there already. Getting it takes someone's permission.
-        self.with_uv(backend, &["--offline"])
-    }
-
-    /// Node.js, which can be a program that chooses a version by the site's folder. Before
-    /// its packages are installed, it's the one for everything.
-    pub fn node(&self, backend: &Backend) -> Option<PathBuf> {
-        let path = setup_path(backend);
-        let found = std::env::split_paths(&path).find_map(|folder| program_in(&folder, "node"))?;
-        match self.has_packages {
-            true => Some(found),
-            false => itself(backend, &found, &path),
-        }
-    }
-
     /// The Python packages it's made of, if that's how to get it.
     pub fn requirements(&self) -> Option<Vec<String>> {
         let is_python = matches!(self.formatter, Formatter::Mdformat | Formatter::Rumdl);
         let (_, hook) = self.hook.as_ref().filter(|_| is_python)?;
         hook.requirements(self.formatter.program_name())
-    }
-
-    /// The same as `uv` runs it.
-    pub fn with_uv(&self, backend: &Backend, options: &[&str]) -> Option<Program> {
-        let mut requirements = self.requirements()?.into_iter();
-        let path = setup_path(backend);
-        let uv = std::env::split_paths(&path).find_map(|folder| program_in(&folder, "uv"));
-        let uv = uv.filter(|uv| self.has_packages || trust::is_program_itself(uv, "uv"))?;
-        let mut arguments: Vec<OsString> = ["tool", "run"].map(OsString::from).to_vec();
-        arguments.extend(options.iter().map(OsString::from));
-        arguments.extend(["--from".into(), requirements.next()?.into()]);
-        for package in requirements {
-            arguments.extend(["--with".into(), package.into()]);
-        }
-        arguments.push(self.formatter.program_name().into());
-        Some((uv, arguments))
-    }
-}
-
-/// The Node.js that `node` runs in Posto's own folder.
-fn itself(backend: &Backend, node: &Path, path: &str) -> Option<PathBuf> {
-    /// One that can't be had isn't asked for again right away.
-    const AGAIN: Duration = Duration::from_secs(60);
-    type Known = BTreeMap<PathBuf, (Option<PathBuf>, Instant)>;
-    static KNOWN: Mutex<Known> = Mutex::new(BTreeMap::new());
-    let all = || KNOWN.lock().unwrap_or_else(PoisonError::into_inner);
-    let known = all().get(node).cloned();
-    if let Some((node, _)) = known.filter(|(node, at)| node.is_some() || at.elapsed() < AGAIN) {
-        return node;
-    }
-    let real = where_it_is(backend, node, path);
-    all().insert(node.to_path_buf(), (real.clone(), Instant::now()));
-    real
-}
-
-fn where_it_is(backend: &Backend, node: &Path, path: &str) -> Option<PathBuf> {
-    const LONGEST: Duration = Duration::from_secs(5);
-    let folder = backend.dirs().data_dir().ok()?;
-    std::fs::create_dir_all(&folder).ok()?;
-    let mut command = Command::new(node);
-    command
-        .args(["-p", "process.execPath"])
-        .current_dir(folder)
-        .env("PATH", path)
-        .stdin(Stdio::null())
-        .stdout(Stdio::piped())
-        .stderr(Stdio::null());
-    own_process_group(&mut command);
-    let mut child = command.spawn().ok()?;
-    let end = Instant::now() + LONGEST;
-    let status = loop {
-        match child.try_wait().ok()? {
-            Some(status) => break status,
-            None if Instant::now() > end => {
-                super::kill(&mut child);
-                return None;
-            }
-            None => std::thread::sleep(Duration::from_millis(5)),
-        }
-    };
-    // It's one line, which fits in the pipe.
-    let mut output = String::new();
-    child.stdout.take()?.read_to_string(&mut output).ok()?;
-    let real = PathBuf::from(output.trim());
-    (status.success() && real.is_file()).then_some(real)
-}
-
-fn program_in(folder: &Path, name: &str) -> Option<PathBuf> {
-    let endings: &[&str] = if cfg!(windows) {
-        &[".exe", ".cmd"]
-    } else {
-        &[""]
-    };
-    endings
-        .iter()
-        .map(|ending| folder.join(format!("{name}{ending}")))
-        .find(|program| program.is_file())
-}
-
-#[cfg(all(test, unix))]
-mod tests {
-    use super::*;
-    use crate::AppDirs;
-    use std::os::unix::fs::PermissionsExt as _;
-
-    /// A program that chooses Node.js by the folder it's run in, as those of mise do.
-    #[test]
-    fn node_is_the_one_for_everything() {
-        let dir = tempfile::tempdir().unwrap();
-        let backend = Backend::new(AppDirs::in_root(&dir.path().join("app")));
-        let add = |name: &str, script: &str| {
-            let path = dir.path().join(name);
-            std::fs::write(&path, format!("#!/bin/sh\n{script}\n")).unwrap();
-            let mode = std::fs::Permissions::from_mode(0o755);
-            std::fs::set_permissions(&path, mode).unwrap();
-            path
-        };
-        let path = std::env::var("PATH").unwrap();
-        let real = add("real", "");
-        let node = add("node", &format!("echo '{}'", real.display()));
-        for _ in 0..2 {
-            assert_eq!(itself(&backend, &node, &path), Some(real.clone()));
-        }
-        assert_eq!(itself(&backend, &add("fails", "exit 1"), &path), None);
-        let hangs = add("hangs", "sleep 60");
-        let start = Instant::now();
-        for _ in 0..2 {
-            assert_eq!(itself(&backend, &hangs, &path), None);
-        }
-        assert!(start.elapsed() < Duration::from_secs(8), "it's asked once");
     }
 }

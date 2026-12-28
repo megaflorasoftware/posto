@@ -18,7 +18,9 @@ use crate::new_file::{
     NewFile, NewFileSite,
 };
 use crate::page_links::{broken_links_text, linked_from, plan_link_updates, LinkPlan, LinkedSite};
-use posto_backend::save::{save, Base, Formatting, OnConflict, SaveOutcome, Saving};
+use posto_backend::save::{
+    save, try_format, write_over, Base, Formatting, OnConflict, SaveOutcome, Saving,
+};
 use posto_backend::{fs, NativeIo};
 use posto_core::project::data_document::parse_data_document;
 use posto_core::project::detect::detect_project;
@@ -30,6 +32,8 @@ use posto_core::schema::inherited::for_file;
 use posto_core::schema::matching::match_entry;
 use posto_core::{Collection, DataEntryRef, Field, FileEntry, FileGroup, SiteConfig};
 use serde::{Deserialize, Serialize};
+use std::collections::BTreeMap;
+use std::sync::{Mutex, PoisonError};
 
 /// An entry of a data file, as it was last found.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -115,18 +119,78 @@ pub fn form_fields(
 /// page, but the user's edit wins in the lines that both changed. Returns what
 /// the file has now.
 pub fn save_file(path: String, base: String, content: String) -> Result<String, String> {
-    let whole = whole_entry(&path, [&base, &content]);
-    let outcome = match whole {
-        Some(whole) => save_data_document(&path, &base.into(), &content, &whole, SAVING)?.0,
-        None => save(&path, &base.into(), &content, SAVING)?,
-    };
-    Ok(text_of(outcome, content))
+    Ok(text_of(save_over(&path, &base.into(), &content)?, content))
 }
 
-/// There's no one to ask on phones, and nothing to format with.
+/// A file after it was saved.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct SavedFile {
+    /// What was saved, with changes from elsewhere if there were any.
+    pub content: String,
+    /// What the file has for what was saved, or would have without those changes. That's
+    /// the same, unless it had to be formatted for them.
+    pub disk: String,
+}
+
+/// What a file had after it was saved, and as [`format_saved_file`] left it, by path. The
+/// next save can be on its way before anyone knows of that. Whoever saves, renames or formats
+/// holds this, so none comes between another's look at a file and its writing.
+static FORMATTED: Mutex<BTreeMap<String, (String, String)>> = Mutex::new(BTreeMap::new());
+
+/// The same as [`save_file`] for a site that can be formatted. `disk` is what the file had
+/// for `base`. Text is only written here, as the app can be gone any moment, and typing
+/// goes on. [`format_saved_file`] is for afterwards.
+pub fn save_formatted_file(
+    path: String,
+    base: String,
+    disk: Option<String>,
+    content: String,
+) -> Result<SavedFile, String> {
+    let mut formatted = FORMATTED.lock().unwrap_or_else(PoisonError::into_inner);
+    let base = base_of(base, disk, formatted.remove(&path));
+    let outcome = save_over(&path, &base, &content)?;
+    let disk = outcome.clone().next_base(&content).disk;
+    let content = match outcome {
+        SaveOutcome::Merged { text, .. } => text,
+        _ => content,
+    };
+    Ok(SavedFile { content, disk })
+}
+
+/// Formats a file as the site has them, if it still has `disk`. Returns what it has then,
+/// or nothing if it stays as it is.
+pub fn format_saved_file(path: String, disk: String) -> Result<Option<String>, String> {
+    let Some(text) = try_format(&path, &disk).filter(|text| *text != disk) else {
+        return Ok(None);
+    };
+    let mut formatted = FORMATTED.lock().unwrap_or_else(PoisonError::into_inner);
+    if !write_over(&path, Some(&disk), &text)? {
+        return Ok(None);
+    }
+    formatted.insert(path, (disk, text.clone()));
+    Ok(Some(text))
+}
+
+fn save_over(path: &str, base: &Base, content: &str) -> Result<SaveOutcome, String> {
+    match whole_entry(path, [&base.text, content]) {
+        Some(whole) => Ok(save_data_document(path, base, content, &whole, SAVING)?.0),
+        None => save(path, base, content, SAVING),
+    }
+}
+
+/// What an edit was made from. `formatted` is what the file had, and has since.
+fn base_of(text: String, disk: Option<String>, formatted: Option<(String, String)>) -> Base {
+    let disk = disk.unwrap_or_else(|| text.clone());
+    let formatted = formatted.filter(|(was, _)| *was == disk);
+    let disk = formatted.map_or(disk, |(_, is)| is);
+    Base { text, disk }
+}
+
+/// There's no one to ask on phones.
 const SAVING: Saving = Saving {
     on_conflict: OnConflict::KeepOurs,
-    format: Formatting::Never,
+    format: Formatting::ToMerge,
 };
 
 /// What the file has after `content` was saved.
@@ -143,6 +207,8 @@ fn text_of(outcome: SaveOutcome, content: String) -> String {
 pub struct SavedDataFile {
     /// What it has now, with changes from elsewhere if there were any.
     pub content: String,
+    /// What the file has for the content that was given.
+    pub disk: String,
     /// The edited entry, as it is in there.
     pub data_entry: Option<DataEntryRef>,
     /// The same, in the content that was given.
@@ -154,10 +220,12 @@ pub struct SavedDataFile {
 
 /// Saves a data file with an edit of `entry`, which is where it says in `base`,
 /// the text that `content` was made from. What changed elsewhere stays, but the
-/// user's edit wins in the values that both changed.
+/// user's edit wins in the values that both changed. `disk` is what the file had for
+/// `base`, if that was formatted.
 pub fn save_data_entry(
     path: String,
     base: String,
+    disk: Option<String>,
     content: String,
     entry: DataEntryRef,
 ) -> Result<SavedDataFile, String> {
@@ -166,12 +234,14 @@ pub fn save_data_entry(
         text: Some(text.to_string()),
         edited,
     };
-    let base = Base::from(base);
+    let mut formatted = FORMATTED.lock().unwrap_or_else(PoisonError::into_inner);
+    let base = base_of(base, disk, formatted.remove(&path));
     let (saved, gone) = save_data_document(&path, &base, &content, &entry, SAVING)?;
     let mut found = known(entry, &base.text, true).find(&path, &content);
     let given_entry = found.clone().ok();
+    let disk = saved.clone().next_base(&content).disk;
     let content = match saved {
-        SaveOutcome::Saved => content,
+        SaveOutcome::Saved | SaveOutcome::Formatted(_) => content,
         saved => {
             let text = text_of(saved, content.clone());
             found = match gone {
@@ -183,6 +253,7 @@ pub fn save_data_entry(
     };
     Ok(SavedDataFile {
         content,
+        disk,
         problem: found.as_ref().err().cloned(),
         data_entry: found.ok(),
         given_entry,
@@ -273,6 +344,7 @@ fn rename(
     to: Result<Option<String>, String>,
     groups: &[FileGroup],
 ) -> RenamedEntry {
+    let _one = FORMATTED.lock().unwrap_or_else(PoisonError::into_inner);
     let at = |path: String, problem| RenamedEntry {
         place: EntryPlace::of(root, config, &path),
         path,
@@ -423,6 +495,7 @@ pub fn entry_deletion(root: String, config: SiteConfig, file: FileEntry) -> Entr
 /// Deletes an entry: from its data file, wherever it is in that by now, or its own file with all of `folder`
 /// if [`entry_deletion`] said that goes too.
 pub fn delete_entry(file: FileEntry, folder: Option<String>) -> Result<(), String> {
+    let _one = FORMATTED.lock().unwrap_or_else(PoisonError::into_inner);
     match folder {
         _ if file.data_entry.is_some() => delete_data_document_entry(&file),
         Some(folder) => fs::delete_entry_folder(&folder, &file.path),

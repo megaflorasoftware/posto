@@ -12,10 +12,13 @@ description = "Posto's platform work: files, git, GitHub, media storage, setting
 # those (see their rust-toolchain.toml files).
 
 [features]
+# Formatting what's saved, with the site's programs on desktop, and on phones
+# with a formatter that the app has.
+format = ["dep:markdown"]
 # The desktop app's extras: the dev server and preview proxy, environment
 # setup (managed Node, package managers), file watching and the login
 # shell's PATH. Git authenticates with the user's own git setup.
-desktop = ["dep:markdown", "dep:notify", "dep:notify-debouncer-mini", "dep:fix-path-env", "dep:rustix"]
+desktop = ["format", "dep:notify", "dep:notify-debouncer-mini", "dep:fix-path-env", "dep:rustix"]
 # The mobile apps' extras: repositories cloned into app data. Git
 # authenticates and signs commits with the stored GitHub session instead of
 # the user's git configuration, and the thumbnail cache is smaller.

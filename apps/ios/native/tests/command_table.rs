@@ -5,13 +5,20 @@
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};
 
-use posto_native::COMMANDS;
+use posto_native::{Command, COMMANDS};
 
 /// Commands Swift implements natively instead.
 const NATIVE_IN_SWIFT: &[&str] = &[
     "browser::open_in_app_browser",
     "browser::close_in_app_browser",
 ];
+
+/// What only iOS asks for, which src-tauri doesn't declare.
+const ONLY_IOS: &str = "ios";
+
+fn shared_commands() -> impl Iterator<Item = &'static Command> {
+    COMMANDS.iter().filter(|command| command.module != ONLY_IOS)
+}
 
 fn tauri_src() -> PathBuf {
     Path::new(env!("CARGO_MANIFEST_DIR")).join("../../../src-tauri/src")
@@ -108,8 +115,7 @@ fn command_table_matches_the_platform_handler() {
         .into_iter()
         .filter(|entry| !NATIVE_IN_SWIFT.contains(&entry.as_str()))
         .collect();
-    let bridged: Vec<String> = COMMANDS
-        .iter()
+    let bridged: Vec<String> = shared_commands()
         .map(|command| format!("{}::{}", command.module, command.name))
         .collect();
     assert_eq!(bridged, expected);
@@ -118,7 +124,7 @@ fn command_table_matches_the_platform_handler() {
 #[test]
 fn command_parameters_match_their_declarations() {
     let mut modules = HashMap::new();
-    for command in COMMANDS {
+    for command in shared_commands() {
         let declared = modules
             .entry(command.module)
             .or_insert_with(|| declared_commands(command.module));

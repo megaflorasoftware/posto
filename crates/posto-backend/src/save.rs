@@ -113,8 +113,8 @@ static WRITING: Mutex<()> = Mutex::new(());
 /// How often to start over when others keep changing the file.
 const TRIES: usize = 5;
 
-/// Writes `content` if the file still has `disk`. Blocks.
-fn write_over(path: &str, disk: Option<&str>, content: &str) -> Result<bool, String> {
+/// Writes `content` if the file still has `disk`, and says whether it did. Blocks.
+pub fn write_over(path: &str, disk: Option<&str>, content: &str) -> Result<bool, String> {
     let _one = WRITING.lock().unwrap_or_else(PoisonError::into_inner);
     let now = read_text_file_optional(path.to_string())?;
     if now.as_deref() != disk {
@@ -183,11 +183,11 @@ pub fn save(path: &str, base: &Base, content: &str, saving: Saving) -> Result<Sa
     })
 }
 
-/// Whether a page says the same in both. Phones have no formatter to change it.
+/// Whether a page says the same in both. Without a formatter, nothing changes it.
 fn reads_the_same(path: &str, before: &str, after: &str) -> bool {
-    #[cfg(feature = "desktop")]
+    #[cfg(feature = "format")]
     return before == after || crate::format::reads_the_same(path, before, after);
-    #[cfg(not(feature = "desktop"))]
+    #[cfg(not(feature = "format"))]
     {
         let _ = path;
         before == after
@@ -279,22 +279,21 @@ pub fn tidy_while(path: &str, goes_on: &dyn Fn() -> bool) {
 }
 
 /// How long a save waits for formatters.
-struct Deadline(#[cfg(feature = "desktop")] std::time::Instant);
+struct Deadline(#[cfg(feature = "format")] std::time::Instant);
 
 impl Deadline {
     fn new() -> Self {
         Self(
-            #[cfg(feature = "desktop")]
+            #[cfg(feature = "format")]
             crate::format::deadline(),
         )
     }
 
-    /// `None` if the site has no formatter or that failed, and on phones, which can't
-    /// run one.
+    /// `None` if the site has no formatter or that failed.
     fn try_format(&self, path: &str, content: &str) -> Option<String> {
-        #[cfg(feature = "desktop")]
+        #[cfg(feature = "format")]
         return crate::format::try_format(path, content, self.0);
-        #[cfg(not(feature = "desktop"))]
+        #[cfg(not(feature = "format"))]
         {
             let _ = (path, content);
             None
@@ -315,9 +314,9 @@ pub fn formatted(path: &str, content: String) -> String {
 
 /// The same for several files, by their paths. Blocks.
 pub fn format_all(files: Vec<(String, String)>) -> Vec<String> {
-    #[cfg(feature = "desktop")]
+    #[cfg(feature = "format")]
     return crate::format::format_all(files);
-    #[cfg(not(feature = "desktop"))]
+    #[cfg(not(feature = "format"))]
     files.into_iter().map(|(_, content)| content).collect()
 }
 

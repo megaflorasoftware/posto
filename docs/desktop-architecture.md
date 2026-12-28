@@ -61,7 +61,7 @@ packages/, apps/ios, apps/mobile
 - **Rust saves files** for every app, with the text that an edit was made from
   (`posto_backend::save`). What changed in the file since then stays, such as
   links that followed a rename. Desktop asks when both changed the same lines; on
-  phones the user's edit wins (`mobile::save_file`).
+  phones the user's edit wins (`mobile::save_file`, and `save_formatted_file` on iOS).
 
 ## Golden fixtures
 
@@ -129,8 +129,24 @@ gets the first that takes its kind.
 
 People can turn it off, or choose one for a site, in Settings. A site that
 configures Prettier without installing it gets Posto's, which is downloaded once, and
-`uv` can run Python hooks that aren't installed. Phones can't run any.
+`uv` can run Python hooks that aren't installed.
 
+Phones can't run programs, so on iOS the app brings Prettier 3 itself, for sites that
+use it (`format/host.rs`). It has no way to look for its configuration there, so
+`format/options.rs` finds the options: from `overrides`, `.editorconfig` and the files
+that say what to ignore. Swift runs it in a JavaScript engine of its own
+(`Formatter.swift` and `engine/src/formatter.ts` in `apps/ios`). A site with another
+formatter, with plugins, or with a configuration that's a script isn't formatted there.
+The checks below are the same. Saving there only writes, as an app can be gone any
+moment (`mobile::save_formatted_file`), and formatting comes afterwards without holding
+up the next save (`format_saved_file`). iOS's `document.ts` keeps what the file has apart
+from what's edited. When a save brings in changes from elsewhere, text that was typed
+meanwhile says which text it was typed in (`textRevision`), and is merged with the rest.
+The text view shows the new text once nobody is in it. `slow-saves.test.ts` plays all of
+this at random.
+
+- `format/programs.rs` runs the programs, and is all that's only for desktop. Cargo's
+  feature `format` has the rest.
 - Write files with `save::save_formatted`, `save_over` or `formatted`, and several
   at once with `format_all`, which runs a few formatters side by side.
 - A save never fails because of a formatter. If it fails or takes too long, the file

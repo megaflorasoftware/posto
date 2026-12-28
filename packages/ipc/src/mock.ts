@@ -630,6 +630,11 @@ async function mockInvoke(cmd: string, args?: Record<string, unknown>): Promise<
     case "set_developer_mode":
       localStorage.setItem("posto-developer-mode", String(args?.enabled === true));
       return null;
+    case "get_format_on_save":
+      return localStorage.getItem("posto-format-on-save") !== "false";
+    case "set_format_on_save":
+      localStorage.setItem("posto-format-on-save", String(args?.enabled === true));
+      return null;
     case "set_last_root": {
       const root = args?.root as string;
       localStorage.setItem("posto-last-root", root);

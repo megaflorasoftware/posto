@@ -24,9 +24,13 @@ targets:
       - path: Posto
         excludes:
           - Resources/engine.js
+          - Resources/formatter.js
       # Built by the "Bundle engine" phase; listed even before it exists so
       # the project never has to be regenerated to pick it up.
       - path: Posto/Resources/engine.js
+        optional: true
+        buildPhase: resources
+      - path: Posto/Resources/formatter.js
         optional: true
         buildPhase: resources
     dependencies:
@@ -83,11 +87,11 @@ targets:
           export PATH="$HOME/.local/share/vite-plus/bin:$HOME/.volta/bin:/opt/homebrew/bin:/usr/local/bin:$PATH"
           for nvm in "$HOME"/.nvm/versions/node/*/bin; do [ -d "$nvm" ] && PATH="$nvm:$PATH"; done
           if ! command -v node >/dev/null 2>&1; then
-            if [ -f "$SRCROOT/Posto/Resources/engine.js" ]; then
-              echo "warning: node not found; keeping the existing engine.js"
+            if [ -f "$SRCROOT/Posto/Resources/engine.js" ] && [ -f "$SRCROOT/Posto/Resources/formatter.js" ]; then
+              echo "warning: node not found; keeping the existing engine.js and formatter.js"
               exit 0
             fi
-            echo "error: node not found and engine.js is missing; run scripts/bootstrap.sh"
+            echo "error: node not found and engine.js or formatter.js is missing; run scripts/bootstrap.sh"
             exit 1
           fi
           node "$SRCROOT/engine/build.mjs" "$SRCROOT/Posto/Resources/engine.js"

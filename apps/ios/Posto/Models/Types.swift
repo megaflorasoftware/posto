@@ -420,6 +420,7 @@ struct DocumentView: Codable, Sendable {
     var saveState: String
     /// Bumped when the content changed underneath the editor.
     let revision: Int
+    let textRevision: Int
     let collectionLabel: String?
     let filename: FilenameState
     let configError: String?

@@ -252,6 +252,8 @@ export class RepoSession {
   /** Resolves true when `dir` became the open project, false when a later
    * open, switch or close overtook it first. */
   private async activate(dir: string, generation: number): Promise<boolean> {
+    // What's saved there is formatted from now on, if the settings say so.
+    void invoke("format_in", { root: dir }).catch(() => {});
     const loaded = await loadProject(dir);
     if (!this.isCurrent(generation)) return false;
     this.loaded = loaded;
@@ -481,6 +483,7 @@ export class RepoSession {
       groups: () => this.files.groups,
       developerMode: () => this.developerMode,
       afterSave: (path, content) => this.afterSave(path, content),
+      afterFormat: () => void this.git.refreshLocalChanges(this.root),
       changed: () => this.documentChanged(),
     };
   }

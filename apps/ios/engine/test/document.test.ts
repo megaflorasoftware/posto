@@ -1,13 +1,23 @@
-import { expect, it } from "vitest";
+import { expect, it, vi } from "vitest";
 import { EMPTY_PROJECT, type LoadedProject } from "@posto/core/project/project";
 import { DocumentSession, type DocumentHost } from "../src/document";
 import { setTransport } from "../src/host";
 
 const BEFORE = "---\ntitle: One\n---\nIntro.\n\n[top](/one/#top)\n";
 
+const host: DocumentHost = {
+  root: "/site",
+  project: (): LoadedProject => EMPTY_PROJECT,
+  groups: () => [],
+  developerMode: () => false,
+  afterSave() {},
+  afterFormat() {},
+  changed() {},
+};
+
 /** A page whose link to itself follows when it's renamed, as Rust does it. */
 async function openPage() {
-  const disk = { text: BEFORE };
+  const disk = { text: BEFORE, formats: false };
   setTransport({
     async invoke(command, args) {
       switch (command) {
@@ -15,24 +25,22 @@ async function openPage() {
           return disk.text;
         case "form_fields":
           return { fields: [{ name: "title", type: "string" }], error: null };
-        case "save_file": {
-          const { base, content } = args as { base: string; content: string };
-          disk.text = base === disk.text ? content : content.replace("/one/", "/two/");
-          return disk.text;
+        case "save_formatted_file": {
+          const { disk: known, content } = args as Record<string, string>;
+          const isMerged = known !== disk.text;
+          disk.text = isMerged ? content.replace("/one/", "/two/") : content;
+          return { content: disk.text, disk: content };
+        }
+        case "format_saved_file": {
+          const formatted = disk.text.replace(/^\* /gm, "- ");
+          if (!disk.formats || args?.disk !== disk.text || formatted === disk.text) return null;
+          return (disk.text = formatted);
         }
         default:
           throw new Error(`Unexpected command: ${command}`);
       }
     },
   });
-  const host: DocumentHost = {
-    root: "/site",
-    project: (): LoadedProject => EMPTY_PROJECT,
-    groups: () => [],
-    developerMode: () => false,
-    afterSave() {},
-    changed() {},
-  };
   const file = { name: "one.md", path: "/site/one.md", collection: null };
   const document = await DocumentSession.open(host, file);
   const rename = async () => {
@@ -69,4 +77,76 @@ it("shows them after the rename, but reads nothing over an edit", async () => {
   // Unless that's what was asked for, by reverting the file.
   expect(await document.reloadFromDisk(true)).toBe(true);
   expect(document.content).toBe(disk.text);
+});
+
+it("goes on with the text as it was typed when the file is formatted", async () => {
+  const { disk, document, rename } = await openPage();
+  disk.formats = true;
+  document.setBody("* a\n");
+  await document.flushPendingSave();
+  const typed = "---\ntitle: One\n---\n* a\n";
+  expect(disk.text).toBe(typed.replace("* a", "- a"));
+  expect(document.content).toBe(typed);
+  const { revision } = document.view();
+  // That's what it has, so nothing changed.
+  expect(await document.reloadFromDisk()).toBe(false);
+
+  document.setBody("* a\n* b\n");
+  await document.flushPendingSave();
+  expect(disk.text).toBe(typed.replace("* a", "- a\n- b"));
+  expect(document.view().revision).toBe(revision);
+
+  // What did change is shown, and reverting has what's on disk.
+  document.setBody("* a\n\n[top](/one/#top)\n");
+  await document.flushPendingSave();
+  await document.renameOpenFile(rename);
+  expect(document.content).toBe(disk.text);
+  document.setBody("* c\n");
+  await document.flushPendingSave();
+  expect(await document.reloadFromDisk(true)).toBe(true);
+  expect(document.content).toBe(disk.text);
+});
+
+it("keeps an edit of an entry that waits for a slow save when the file is read again", async () => {
+  vi.useFakeTimers();
+  const wait = (time: number) => new Promise((done) => setTimeout(done, time));
+  const identity = { positional: false, id: "a", content: "", shared: false, list: "" };
+  const dataEntry = { collection: "x", id: "a", path: ["a"], format: "yaml" as const, identity };
+  let disk = "a: 0\nb: 0\nc: 0\n";
+  setTransport({
+    async invoke(command, args) {
+      await wait(1);
+      switch (command) {
+        case "read_text_file":
+          return disk;
+        case "form_fields":
+          return { fields: [], error: null, dataEntry, missing: null };
+        case "save_data_entry": {
+          await wait(3000);
+          disk = args?.content as string;
+          return { content: disk, disk, dataEntry, givenEntry: dataEntry, problem: null };
+        }
+        case "format_saved_file":
+          return null;
+        default:
+          throw new Error(`Unexpected command: ${command}`);
+      }
+    },
+  });
+  const file = { name: "a", path: "/site/d.yml", key: "/site/d.yml#x:a", dataEntry };
+  const opening = DocumentSession.open(host, { ...file, collection: "x" });
+  await vi.advanceTimersByTimeAsync(20);
+  const document = await opening;
+  for (const edit of ["a: 1\nb: 0\nc: 0\n", "a: 1\nb: 2\nc: 0\n"]) {
+    document.setRaw(edit);
+    await vi.advanceTimersByTimeAsync(900);
+  }
+  void document.reloadFromDisk();
+  await vi.advanceTimersByTimeAsync(20);
+  expect(document.content).toContain("b: 2");
+  await vi.advanceTimersByTimeAsync(9000);
+  document.setRaw(document.content.replace("c: 0", "c: 3"));
+  await vi.advanceTimersByTimeAsync(9000);
+  expect(disk).toBe("a: 1\nb: 2\nc: 3\n");
+  vi.useRealTimers();
 });

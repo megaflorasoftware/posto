@@ -184,6 +184,12 @@ struct EditorView: View {
     private func wireController() {
         controller.onChange = { [document] text in document.bodyChanged(text) }
         rawController.onChange = { [document] text in document.rawChanged(text) }
+        document.isEditing = { [weak controller, weak rawController] in
+            controller?.isEditing == true || rawController?.isEditing == true
+        }
+        for each in [controller, rawController] {
+            each.onEndEditing = { [document] in Task { await document.catchUp() } }
+        }
         // Each sheet ends editing first: a body that keeps focus behind a
         // sheet takes it back as a nested sheet (Photos, an import) closes,
         // and its keyboard bar then loops the sheet's layout. The caret is

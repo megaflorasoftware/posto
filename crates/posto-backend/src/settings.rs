@@ -155,7 +155,7 @@ pub fn set_format_on_save(backend: &Backend, enabled: bool) -> Result<(), String
 }
 
 /// The formatter chosen for a site, or `None` to go by its configuration.
-#[cfg(feature = "desktop")]
+#[cfg(feature = "format")]
 pub fn get_formatter(backend: &Backend, root: &str) -> Option<crate::format::Formatter> {
     let settings = read_settings(backend);
     // A later version may know of others.
