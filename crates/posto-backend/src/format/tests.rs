@@ -13,7 +13,7 @@ struct Fixture {
 fn site(files: &[(&str, &str)]) -> Fixture {
     let dir = tempfile::tempdir().unwrap();
     let root = dir.path().join("site");
-    std::fs::create_dir_all(root.join(".git")).unwrap();
+    git2::Repository::init(&root).unwrap();
     let site = Fixture {
         backend: Backend::new(AppDirs::in_root(&dir.path().join("app"))),
         root: root.to_text(),
@@ -63,6 +63,13 @@ const PRE_COMMIT: &str = "repos:
       - id: mdformat
         additional_dependencies: [mdformat-hugo==0.3.7]
 ";
+
+#[test]
+fn only_the_first_of_several_documents_is_known() {
+    let format = |_: &str| Ok("a: 1\n---\nb: |\n  c\n".to_string());
+    let text = "a:   1\n---\nb: |\n  c  \n";
+    assert!(format_with(&format, "a.yml", text).is_err());
+}
 
 #[test]
 fn a_site_says_which_formatter_it_uses() {
@@ -190,13 +197,16 @@ fn files_that_a_site_leaves_out_stay_as_they_are() {
     let mdformat = |path: &str| takes(&[(".mdformat.toml", toml)], Formatter::Mdformat, path);
     assert!(mdformat("a.md") && !mdformat("vendor/a.md"));
     let hook = "exclude: ^themes/\nrepos:\n  - repo: b\n    rev: v1.0.0\n    hooks:\n      \
-                - {id: mdformat, files: '^content/', exclude: 'old\\.md$', args: [--number, --check]}\n";
+                - {id: mdformat, files: '^content/', exclude: 'old\\.md$', args: [--number, --check, -w, --write=true, content, --wrap, 80, other]}\n";
     let hooks = &[(".pre-commit-config.yaml", hook)];
     let hook = |path: &str| takes(hooks, Formatter::Mdformat, path);
     assert!(hook("content/a.md"));
     assert!(!hook("content/old.md") && !hook("a.md") && !hook("themes/a.md"));
     let setup = Setup::find(&site(hooks).root, Formatter::Mdformat);
-    assert_eq!(setup.arguments("a.md").unwrap(), ["--number", "-"]);
+    assert_eq!(
+        setup.arguments("a.md").unwrap(),
+        ["--number", "--wrap", "80", "-"]
+    );
     let dprint = r#"{"plugins": ["https://plugins.dprint.dev/typescript-0.9.wasm"]}"#;
     assert!(!takes(
         &[("dprint.json", dprint)],
@@ -441,6 +451,25 @@ mod running {
         assert_eq!(trouble, Trouble::Failed(expected.into()));
         settings::set_format_on_save(&site.backend, false).unwrap();
         assert_eq!(check(&site.backend, &site.root), Ok(()));
+    }
+
+    /// The parser that compares pages panics for these.
+    #[test]
+    fn a_page_that_stops_the_parser_is_saved() {
+        let site = ready("sed 's/^\\*/-/'");
+        for (path, text) in [
+            ("a.mdx", "* a\n\n<Card title=\"Q&A\" />\n"),
+            ("a.mdx", "* a\n\nUse List<string>\n---\n"),
+            ("a.md", "* a\n\n  ```sh\n1. b "),
+        ] {
+            let result = formatted(&site.path(path), text.into());
+            assert!(
+                result == text || result == text.replacen('*', "-", 1),
+                "{result}"
+            );
+        }
+        let deep = format!("* a\n\n{} b\n", ">".repeat(3000));
+        assert!(formatted(&site.path("a.md"), deep).ends_with(" b\n"));
     }
 
     /// Opening a site that was just cloned runs nothing of it.

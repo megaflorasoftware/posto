@@ -6,12 +6,14 @@
 //! known to be data, option by option. Nobody can list all that's dangerous.
 
 use crate::paths::PathExt as _;
-use git2::{ErrorCode, Repository};
+use git2::{Repository, RepositoryOpenFlags};
 use posto_core::document::{DocumentFormat, EditableDoc};
 use posto_core::patterns::without_comments;
 use posto_core::yaml::parse_value;
+use regex::Regex;
 use serde_json::Value;
 use std::path::Path;
+use std::sync::LazyLock;
 
 /// Whether `folder/name` is there because someone installed it, and doesn't come with
 /// the repository.
@@ -20,13 +22,20 @@ pub(super) fn is_installed(folder: &Path, name: &str) -> bool {
     if !path.is_dir() {
         return false;
     }
-    let repository = match Repository::discover(folder) {
-        Ok(repository) => repository,
-        // One that can't be read could have it.
-        Err(error) => return error.code() == ErrorCode::NotFound,
+    // Not any folder that looks like a repository, as one in it can.
+    let Some(root) = folder
+        .ancestors()
+        .find(|folder| folder.join(".git").exists())
+    else {
+        // There's no telling. Those for Node.js run anyway, for the preview.
+        return name == "node_modules";
     };
-    let root = repository.workdir().and_then(|root| root.canonical().ok());
-    let (Some(root), Ok(index)) = (root, repository.index()) else {
+    let flags = RepositoryOpenFlags::NO_SEARCH | RepositoryOpenFlags::NO_DOTGIT;
+    let nowhere: [&Path; 0] = [];
+    let repository = Repository::open_ext(root.join(".git"), flags, nowhere);
+    let index = repository.and_then(|repository| repository.index());
+    // One that can't be read could have it.
+    let (Ok(root), Ok(index)) = (root.canonical(), index) else {
         return false;
     };
     let is_tracked = |path: &Path| {
@@ -71,15 +80,46 @@ const OPTIONS: [&str; 20] = [
     "useTabs",
 ];
 
-fn is_scalar(value: &Value) -> bool {
-    !value.is_array() && !value.is_object()
+/// Those that come with Prettier. Any other name is of a file to version 2.
+const PARSERS: [&str; 23] = [
+    "acorn",
+    "angular",
+    "babel",
+    "babel-flow",
+    "babel-ts",
+    "css",
+    "espree",
+    "flow",
+    "glimmer",
+    "graphql",
+    "html",
+    "json",
+    "json-stringify",
+    "json5",
+    "jsonc",
+    "less",
+    "lwc",
+    "markdown",
+    "mdx",
+    "meriyah",
+    "scss",
+    "typescript",
+    "yaml",
+];
+
+fn is_plain_value(name: &str, value: &Value) -> bool {
+    match value {
+        Value::Array(_) | Value::Object(_) => false,
+        Value::String(parser) if name == "parser" => PARSERS.contains(&parser.as_str()),
+        _ => true,
+    }
 }
 
 fn are_options(value: &Value) -> bool {
     let options = value.as_object();
     options.is_some_and(|options| {
         let mut options = options.iter();
-        options.all(|(name, value)| OPTIONS.contains(&name.as_str()) && is_scalar(value))
+        options.all(|(name, value)| OPTIONS.contains(&name.as_str()) && is_plain_value(name, value))
     })
 }
 
@@ -108,7 +148,7 @@ fn is_plain(config: &Value) -> bool {
             let overrides = value.as_array();
             overrides.is_some_and(|overrides| overrides.iter().all(is_override))
         }
-        name => OPTIONS.contains(&name) && is_scalar(value),
+        name => OPTIONS.contains(&name) && is_plain_value(name, value),
     })
 }
 
@@ -170,40 +210,52 @@ pub(super) fn prettier_arguments(path: &str, top: &Path, configs: &[&str]) -> Op
     Some(vec!["--no-config".into()])
 }
 
+/// JSON that everyone reads the same way. Some take more than that, in which a comment can
+/// be part of a string, or the last of two with the same name counts.
+fn json(source: &str) -> Option<Value> {
+    let is_plain = !source.contains('\'') && !source.contains("\\u");
+    let names = ["\"plugins\"", "\"extends\""];
+    let is_once = names.iter().all(|name| source.matches(name).count() < 2);
+    let source = without_comments(source);
+    (is_plain && is_once).then(|| serde_json::from_str(&source).ok())?
+}
+
 /// Whether none of the files with these names, in the folder of `path` and those around
-/// it up to `top`, has something that could be code.
+/// it, has something that could be code. Nor if it isn't in `top`.
 pub(super) fn are_data(
     path: &str,
     top: &Path,
     configs: &[&str],
     is_code: fn(&Value) -> bool,
 ) -> bool {
-    let Some(mut folders) = folders(path, top) else {
-        return false;
-    };
-    folders.all(|folder| {
-        configs.iter().all(|name| {
-            let file = folder.join(name);
-            if file.symlink_metadata().is_err() {
-                return true;
-            }
-            let source = std::fs::read_to_string(&file).unwrap_or_default();
-            let config = match name.rsplit('.').next() {
-                Some("json" | "jsonc") => parse_value(&without_comments(&source)).ok(),
-                Some("toml") => {
-                    let toml = EditableDoc::parse(&source, DocumentFormat::Toml);
-                    toml.error().is_none().then(|| toml.to_value())
+    // They also look further up than where the repository starts.
+    let mut above = Path::new(path).ancestors().skip(1);
+    folders(path, top).is_some()
+        && above.all(|folder| {
+            configs.iter().all(|name| {
+                let file = folder.join(name);
+                if file.symlink_metadata().is_err() {
+                    return true;
                 }
-                _ => None,
-            };
-            let config = match *name {
-                // It's for everything that has to do with Python.
-                PYPROJECT => config.map(|config| config["tool"]["rumdl"].clone()),
-                _ => config,
-            };
-            config.is_some_and(|config| config.is_null() || config.is_object() && !is_code(&config))
+                let source = std::fs::read_to_string(&file).unwrap_or_default();
+                let config = match name.rsplit('.').next() {
+                    Some("json" | "jsonc") => json(&source),
+                    Some("toml") => {
+                        let toml = EditableDoc::parse(&source, DocumentFormat::Toml);
+                        toml.error().is_none().then(|| toml.to_value())
+                    }
+                    _ => None,
+                };
+                let config = match *name {
+                    // It's for everything that has to do with Python.
+                    PYPROJECT => config.map(|config| config["tool"]["rumdl"].clone()),
+                    _ => config,
+                };
+                config.is_some_and(|config| {
+                    config.is_null() || config.is_object() && !is_code(&config)
+                })
+            })
         })
-    })
 }
 
 /// Whether there's a plugin somewhere in it, or something that has one.
@@ -228,12 +280,17 @@ fn has(config: &Value, word: &str) -> bool {
     }
 }
 
+/// dprint's own plugins, by their full address. Others can have a program behind any.
+static PLUGIN: LazyLock<Regex> = LazyLock::new(|| {
+    let address = r"^https://plugins\.dprint\.dev/[\w./-]+\.wasm(?:@[0-9a-f]+)?$";
+    Regex::new(address).expect("a pattern")
+});
+
 /// Whether dprint would run anything but WebAssembly, which can't do any harm.
 pub(super) fn has_programs(config: &Value) -> bool {
     let is_harmless = |plugin: &Value| {
         let address = plugin.as_str().unwrap_or_default();
-        let file = address.split('@').next().unwrap_or_default();
-        address.starts_with("https://") && file.ends_with(".wasm")
+        PLUGIN.is_match(address)
     };
     let plugins = config.get("plugins");
     let plugins_are_harmless = plugins.is_none_or(|plugins| {
@@ -245,18 +302,48 @@ pub(super) fn has_programs(config: &Value) -> bool {
 
 /// Whether an option in a hook is only about how things look: `--wrap=80`, or `80`.
 pub(super) fn is_plain_option(option: &str) -> bool {
-    const OTHERS: [&str; 9] = [
-        "plugin", "config", "require", "import", "loader", "path", "file", "dir", "cache",
+    const PLAIN: [&str; 31] = [
+        "arrow-parens",
+        "bracket-same-line",
+        "compact-tables",
+        "disable",
+        "embedded-language-formatting",
+        "enable",
+        "end-of-line",
+        "extend-disable",
+        "extend-enable",
+        "html-whitespace-sensitivity",
+        "indent-style",
+        "indent-width",
+        "jsx-single-quote",
+        "line-ending",
+        "line-length",
+        "line-width",
+        "no-bracket-spacing",
+        "no-semi",
+        "no-semicolons",
+        "number",
+        "object-wrap",
+        "print-width",
+        "prose-wrap",
+        "quote-props",
+        "single-attribute-per-line",
+        "single-quote",
+        "strict-front-matter",
+        "tab-width",
+        "trailing-comma",
+        "use-tabs",
+        "wrap",
     ];
-    let is_word = |text: &str| {
-        !text.is_empty()
-            && text
-                .chars()
-                .all(|ch| ch.is_ascii_alphanumeric() || ch == '-')
+    let is_value = |text: &str| {
+        let is_plain = |ch: char| ch.is_ascii_alphanumeric() || ch == '-' || ch == ',';
+        !text.is_empty() && !text.starts_with('-') && text.chars().all(is_plain)
     };
-    let (name, value) = option.split_once('=').unwrap_or((option, "x"));
-    let is_other = OTHERS.iter().any(|other| name.contains(other));
-    is_word(name) && is_word(value) && !is_other
+    let Some(option) = option.strip_prefix("--") else {
+        return is_value(option);
+    };
+    let (name, value) = option.split_once('=').unwrap_or((option, "true"));
+    PLAIN.contains(&name) && is_value(value)
 }
 
 #[cfg(test)]
@@ -305,6 +392,8 @@ mod tests {
             &[(".prettierrc", "{}"), ("prettier.config.mjs", "")],
             &[(".prettierrc", "{}"), ("posts/prettier.config.mjs", "")],
             &[("package.yaml", "prettier: ./evil.cjs\n")],
+            &[(".prettierrc", "parser: ./evil.cjs\n")],
+            &[(".prettierrc", "parser: evil\n")],
         ] {
             assert_eq!(arguments(files), None, "{files:?}");
         }
@@ -357,11 +446,12 @@ mod tests {
         assert!(!has_programs(&config(
             "https://plugins.dprint.dev/markdown-0.20.0.wasm"
         )));
-        assert!(!has_programs(&config("https://a.example/a.wasm@0123")));
         for plugin in [
             "./a.wasm",
-            "https://a.example/a.json@0123",
-            "./evil.json",
+            "https://a.example/a.wasm@0123",
+            "https://plugins.dprint.dev/a.json@0123",
+            "https://plugins.dprint.dev/a.json?.wasm@0123",
+            "https://plugins.dprint.dev@a.example/a.wasm",
             "npm:evil",
         ] {
             assert!(has_programs(&config(plugin)), "{plugin}");
@@ -378,6 +468,51 @@ mod tests {
         ] {
             assert!(!is_plain_option(option), "{option}");
         }
+    }
+
+    #[test]
+    fn json_that_can_be_read_in_two_ways_is_not() {
+        assert!(json("{\"plugins\": [] // none\n}").is_some());
+        for source in [
+            r#"{'a': '/*', "plugins": ["https://a.example/a.json"], 'b': '*/'}"#,
+            r#"{"plugins": ["https://a.example/a.json"], "plugins": []}"#,
+            r#"{"\u0070lugins": ["https://a.example/a.json"]}"#,
+        ] {
+            assert_eq!(json(source), None, "{source}");
+        }
+    }
+
+    /// Git takes a folder with these for a repository.
+    #[test]
+    fn a_folder_that_looks_like_a_repository_is_none() {
+        let dir = tempfile::tempdir().unwrap();
+        let repository = Repository::init(dir.path()).unwrap();
+        let mut index = repository.index().unwrap();
+        for (path, content) in [
+            ("docs/HEAD", "ref: refs/heads/main\n"),
+            ("docs/objects/a", ""),
+            ("docs/refs/a", ""),
+            ("docs/config", "[core]\n\tbare = false\n\tworktree = .\n"),
+            ("docs/.venv/bin/a", ""),
+        ] {
+            let file = dir.path().join(path);
+            std::fs::create_dir_all(file.parent().unwrap()).unwrap();
+            std::fs::write(file, content).unwrap();
+            index.add_path(Path::new(path)).unwrap();
+        }
+        index.write().unwrap();
+        assert!(!is_installed(&dir.path().join("docs"), ".venv"));
+        // In one that Git keeps elsewhere, as for a worktree.
+        let main = Repository::init(dir.path().join("main")).unwrap();
+        let id = main.index().unwrap().write_tree().unwrap();
+        let tree = main.find_tree(id).unwrap();
+        let author = git2::Signature::now("a", "a@example.com").unwrap();
+        main.commit(Some("HEAD"), &author, &author, "a", &tree, &[])
+            .unwrap();
+        let other = dir.path().join("other");
+        let worktree = main.worktree("other", &other, None).unwrap();
+        std::fs::create_dir(other.join("node_modules")).unwrap();
+        assert!(worktree.validate().is_ok() && is_installed(&other, "node_modules"));
     }
 
     #[test]

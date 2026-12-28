@@ -291,20 +291,68 @@ fn texts(value: &Value) -> Vec<String> {
         .collect()
 }
 
-/// What only changes how a formatter is run, which Posto does its own way.
-fn is_own_option(option: &str) -> bool {
-    const RUNNING: [&str; 9] = [
+/// The arguments of a hook that are about how things look. How a formatter is run is up to
+/// Posto, and any file that's named would be formatted too, unseen.
+fn options(arguments: Vec<String>) -> Vec<String> {
+    const RUNNING: [&str; 16] = [
         "--write",
-        "-w",
         "--check",
         "--list-different",
-        "-l",
         "--fix",
         "--diff",
         "--staged",
+        "--changed",
+        "--since",
         "--force",
+        "--force-exclude",
+        "--watch",
+        "--output",
+        "--stdin",
+        "--stdin-filepath",
+        "--cache",
+        "--unsafe",
     ];
-    RUNNING.contains(&option)
+    /// What's after these is for them.
+    const TAKING: [&str; 26] = [
+        "--arrow-parens",
+        "--config",
+        "--config-path",
+        "--disable",
+        "--enable",
+        "--end-of-line",
+        "--exclude",
+        "--extend-disable",
+        "--extend-enable",
+        "--extensions",
+        "--fixable",
+        "--ignore-path",
+        "--indent-style",
+        "--indent-width",
+        "--line-ending",
+        "--line-length",
+        "--line-width",
+        "--option",
+        "--parser",
+        "--plugin",
+        "--print-width",
+        "--prose-wrap",
+        "--quote-props",
+        "--tab-width",
+        "--trailing-comma",
+        "--wrap",
+    ];
+    let mut options = Vec::new();
+    let mut takes = false;
+    for argument in arguments {
+        let is_taken = std::mem::take(&mut takes) && !argument.starts_with('-');
+        let name = argument.split('=').next().unwrap_or_default();
+        let is_option = name.len() > 2 && name.starts_with("--") && !RUNNING.contains(&name);
+        takes = is_option && TAKING.contains(&argument.as_str());
+        if is_taken || is_option {
+            options.push(argument);
+        }
+    }
+    options
 }
 
 fn hooks(source: &str) -> Vec<Hook> {
@@ -320,13 +368,18 @@ fn hooks(source: &str) -> Vec<Hook> {
     for repository in list(&config["repos"]) {
         let revision = text(&repository["rev"]);
         for hook in list(&repository["hooks"]) {
-            let mut options = texts(&hook["args"]);
-            options.retain(|option| !is_own_option(option));
+            let arguments = list(&hook["args"]).into_iter();
+            // `80` is a number.
+            let arguments = arguments.map(|argument| match argument {
+                Value::String(argument) => argument,
+                other => other.to_string(),
+            });
+            let arguments = arguments.collect();
             hooks.push(Hook {
                 id: text(&hook["id"]),
                 revision: revision.trim_start_matches('v').to_string(),
                 packages: texts(&hook["additional_dependencies"]),
-                options,
+                options: options(arguments),
                 files: patterns("files", &hook),
                 exclude: patterns("exclude", &hook),
             });
@@ -583,7 +636,7 @@ impl Setup {
                     options.splice(0..0, own);
                     true
                 }
-                Formatter::Oxfmt | Formatter::Biome => are_data(trust::has_plugins),
+                Formatter::Biome => are_data(trust::has_plugins),
                 Formatter::Dprint => are_data(trust::has_programs),
                 Formatter::Rumdl => {
                     let configs = [configs, &[trust::PYPROJECT]].concat();
@@ -591,7 +644,8 @@ impl Setup {
                 }
                 // They have nothing to run.
                 Formatter::Deno | Formatter::Mdformat | Formatter::Taplo => true,
-                Formatter::VitePlus | Formatter::Eslint => false,
+                // Their options can name scripts in many ways.
+                Formatter::Oxfmt | Formatter::VitePlus | Formatter::Eslint => false,
             };
             let mut given = hook.iter().flat_map(|(_, hook)| &hook.options);
             if !is_harmless || !given.all(|option| trust::is_plain_option(option)) {

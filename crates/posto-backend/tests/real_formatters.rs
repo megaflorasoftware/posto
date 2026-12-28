@@ -98,7 +98,7 @@ fn check(name: &str, config: &[(&str, &str)]) -> Vec<&'static str> {
     };
     let dir = tempfile::tempdir().unwrap();
     let root = dir.path().join("site");
-    std::fs::create_dir_all(root.join(".git")).unwrap();
+    git2::Repository::init(&root).unwrap();
     let modules = PathBuf::from(formatters).join("node_modules");
     std::os::unix::fs::symlink(modules, root.join("node_modules")).unwrap();
     for (path, content) in config {
