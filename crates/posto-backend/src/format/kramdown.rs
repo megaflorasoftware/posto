@@ -36,6 +36,10 @@ pub fn own_meaning(text: &str) -> Option<Vec<String>> {
         let tags = tags.map(|tag| format!(r"<{tag}\b[^>]*>[\s\S]*?</{tag}>"));
         Regex::new(&tags.join("|")).expect("a pattern")
     });
+    static COMMENTS: LazyLock<Regex> =
+        LazyLock::new(|| Regex::new(r"<!--[\s\S]*?-->").expect("a pattern"));
+    static DEFINITIONS: LazyLock<Regex> =
+        LazyLock::new(|| Regex::new(r"(?m)^ {0,3}\[[^\]\n]+\]:[ \t]+\S").expect("a pattern"));
     static EXTENSIONS: LazyLock<Regex> =
         LazyLock::new(|| Regex::new(r"\{::[^}]*[^}/]\}[\s\S]*?\{:/[^}]*\}").expect("a pattern"));
     static RULE: LazyLock<Regex> = LazyLock::new(|| {
@@ -65,11 +69,11 @@ pub fn own_meaning(text: &str) -> Option<Vec<String>> {
     let is_quote = |line: &str| line.trim_start().starts_with('>');
     let is_item = |line: &str| NUMBERED.is_match(line) || DOTTED.is_match(line);
     let is_inside = |line: &str| line.starts_with("    ") || line.starts_with('\t');
-    let is_block = |line: &str| line.starts_with("```") || line.starts_with(['~', '#', '<']);
+    let is_block = |line: &str| line.starts_with("```") || line.starts_with(['~', '#', '<', '>']);
     let joined = lines.windows(2).filter(|pair| {
         let (above, line) = (pair[0], pair[1]);
         let is_text = !above.trim().is_empty() && !line.trim().is_empty();
-        let is_code = is_inside(above) && !line.starts_with([' ', '\t']);
+        let is_code = is_inside(above) && !is_inside(line);
         is_text
             && (RULE.is_match(line)
                 || is_quote(above) && !is_quote(line)
@@ -78,6 +82,24 @@ pub fn own_meaning(text: &str) -> Option<Vec<String>> {
                 || is_item(line) && above.starts_with(':'))
     });
     found.push(joined.count().to_string());
+    // A comment in a text is part of it, with what's below.
+    found.extend(COMMENTS.find_iter(text).map(|comment| {
+        let above = text[..comment.start()].trim_end_matches([' ', '\t']);
+        let above = above.strip_suffix('\n').unwrap_or(above);
+        let below = text[comment.end()..].trim_start_matches([' ', '\t']);
+        let below = below.strip_prefix('\n').unwrap_or(below);
+        let has_above = above
+            .lines()
+            .next_back()
+            .is_some_and(|line| !line.trim().is_empty());
+        let has_below = below
+            .lines()
+            .next()
+            .is_some_and(|line| !line.trim().is_empty());
+        let is_inside = has_above && !above.ends_with('\n') && has_below;
+        is_inside.to_string()
+    }));
+    found.push(DEFINITIONS.find_iter(text).count().to_string());
     // HTML at the start of a line isn't in the text above it.
     let html = lines
         .iter()

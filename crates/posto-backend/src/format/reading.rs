@@ -13,6 +13,7 @@ use posto_core::code::{is_module, meaning, steps};
 use posto_core::protect::without_tags;
 use posto_core::yaml::parse_value;
 use regex::Regex;
+use std::cmp::Ordering;
 use std::sync::LazyLock;
 
 /// Template tags that show nothing by themselves.
@@ -76,6 +77,29 @@ pub struct Dialect {
     pub is_kramdown: bool,
 }
 
+/// Signs that are written as `&#8217;`, which are part of the address of a heading.
+static ENTITIES: LazyLock<Regex> =
+    LazyLock::new(|| Regex::new(r"&(?:#\w+|[A-Za-z]\w*);").expect("a pattern"));
+
+/// A tag in a quote that goes on in the next line. The `>` there can be taken for its end.
+static QUOTED_TAGS: LazyLock<Regex> =
+    LazyLock::new(|| Regex::new(r"(?m)^[ \t]*>.*<[A-Za-z/][^<>\n]*\n[ \t]*>").expect("a pattern"));
+
+/// Whether what's right below each component that has a line for itself is further in than
+/// the component, or less. MDC doesn't take it for more of the same text, as others do.
+fn below_components(text: &str) -> Vec<Ordering> {
+    static ALONE: LazyLock<Regex> = LazyLock::new(|| {
+        Regex::new(r"^[ \t]*:[A-Za-z][\w-]*(?:\[.*\])?(?:\{.*\})?[ \t]*$").expect("a pattern")
+    });
+    let margin = |line: &str| line.len() - line.trim_start().len();
+    let lines: Vec<_> = text.lines().collect();
+    let pairs = lines.windows(2);
+    let below = pairs.filter(|pair| ALONE.is_match(pair[0]) && !pair[1].trim().is_empty());
+    below
+        .map(|pair| margin(pair[1]).cmp(&margin(pair[0])))
+        .collect()
+}
+
 /// Whether the bodies `before` and `after` read the same.
 pub fn is_same(before: &str, after: &str, dialect: Dialect) -> bool {
     let is_mdx = dialect.is_mdx;
@@ -92,6 +116,12 @@ pub fn is_same(before: &str, after: &str, dialect: Dialect) -> bool {
         if was.is_none() || was != kramdown::own_meaning(&after) {
             return false;
         }
+    }
+    if dialect.is_mdc && below_components(&before) != below_components(&after) {
+        return false;
+    }
+    if is_mdx && QUOTED_TAGS.find_iter(&before).count() < QUOTED_TAGS.find_iter(&after).count() {
+        return false;
     }
     let same = |before: &str, after: &str, options: &ParseOptions| {
         read(before, options).is_some_and(|was| read(after, options) == Some(was))
@@ -339,7 +369,13 @@ impl<'a> Outline<'a> {
         let is_near =
             |ch: Option<char>| ch.is_some_and(|ch| ch.is_alphanumeric() || "-\"'_*".contains(ch));
         let has_quote = inside.starts_with(['"', '\'']) || inside.ends_with(['"', '\'']);
-        let counts = is_near(before.chars().last()) || is_near(after.chars().next()) || has_quote;
+        // One that starts with more stars than it ends with has some that are text.
+        let opens = written.len() - written.trim_start_matches('*').len();
+        let closes = written.len() - written.trim_end_matches('*').len();
+        let counts = opens != closes
+            || is_near(before.chars().last())
+            || is_near(after.chars().next())
+            || has_quote;
         written.get(..1).filter(|_| counts).unwrap_or_default()
     }
 
@@ -468,7 +504,12 @@ impl<'a> Outline<'a> {
                     // It only counts at the start of the line.
                     self.leaf("lines", &exactly(self.written(node)));
                 }
-                self.block(&format!("h{}{is_long}", heading.depth), &heading.children);
+                // So does how a sign is written.
+                let signs = ENTITIES.find_iter(self.written(node)).count();
+                self.block(
+                    &format!("h{}{is_long}{signs}", heading.depth),
+                    &heading.children,
+                );
             }
             Node::Blockquote(quote) => self.block("quote", &quote.children),
             Node::List(list) => {
@@ -746,6 +787,7 @@ mod tests {
             ("a\nb\n===\n", "# a b\n"),
             ("## a  b\n", "## a b\n"),
             ("## [a  b](/c)\n", "## [a b](/c)\n"),
+            ("## a&#8217;b\n", "## a’b\n"),
             ("```md\n* a *b*\n```\n", "```md\n- a _b_\n```\n"),
             ("  6. a\n", "  6) a\n"),
             ("[a](https://b.c/d+e)\n", "[a](https://b.c/d\\+e)\n"),
@@ -826,6 +868,13 @@ mod tests {
     }
 
     #[test]
+    fn a_tag_in_a_quote_stays_in_its_line() {
+        let (before, after) = ("> a <B c=\"d\" />\n", "> a <B\n> c=\"d\" />\n");
+        assert!(!is_same(before, after, true));
+        assert!(is_same("> *a* <B />\n", "> _a_ <B />\n", true));
+    }
+
+    #[test]
     fn nuxt_takes_no_short_references() {
         let (before, after) = ("[a][]\n\n[a]: /b\n", "[a]\n\n[a]: /b\n");
         let mdc = Dialect {
@@ -835,6 +884,10 @@ mod tests {
         assert!(super::is_same(before, after, MARKDOWN));
         assert!(!super::is_same(before, after, mdc));
         assert!(super::is_same(before, "[a][a]\n\n[a]: /b\n", mdc));
+        // It takes a component for the end of a text.
+        let (before, after) = ("- a\n  :b{c}\nd\n", "- a\n  :b{c}\n  d\n");
+        assert!(super::is_same(before, after, MARKDOWN));
+        assert!(!super::is_same(before, after, mdc));
     }
 
     #[test]
@@ -860,6 +913,9 @@ mod tests {
             ("a | b\n# c\n", "a | b\n\n# c\n"),
             ("|---+---|\n| *a* | b |\n", "|---+---|\n| _a_ | b |\n"),
             ("1. a\n2. \n", "1. a\n2.\n"),
+            ("- a\n  b\n> c\n", "- a\n  b\n\n> c\n"),
+            ("a\n <!--b-->\nc\n", "a\n <!--b-->\n\nc\n"),
+            ("**0.6*(a) + 0.4*(b)**\n", "_*0.6*(a) + 0.4_(b)**\n"),
             ("a\n: b\n- c\n", "a\n: b\n\n- c\n"),
             ("$$\na\n$$\n```\nb\n```\n", "$$\na\n$$\n\n```\nb\n```\n"),
             ("a[^1]\n\n[^1]: b\nc\n", "a[^1]\n\n[^1]:\n    b\n    c\n"),
@@ -894,6 +950,8 @@ mod tests {
         ] {
             assert!(!super::is_same(before, after, kramdown), "{after}");
         }
+        let (before, after) = ("a *_config.yml* b\n", "a _\\_config.yml_ b\n");
+        assert!(super::is_same(before, after, kramdown));
         let markdown = "<div markdown=\"1\">\n\n*a*\n\n</div>\n";
         assert!(super::is_same(
             markdown,

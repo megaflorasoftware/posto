@@ -113,7 +113,7 @@ static STARTS: LazyLock<Regex> =
 
 /// What Zola also takes for a definition.
 static NEAR_STARTS: LazyLock<Regex> =
-    LazyLock::new(|| pattern(r"(?m)^[ \t]*[:~](?:[^:~\s]|[ \t]*$)"));
+    LazyLock::new(|| pattern(r"(?m)^[ \t]*[:~](?:[^:~\s]|[ \t]*$|:[ \t]+\S)"));
 
 /// The most that Markdown has before a line without it meaning anything.
 const MARGIN: usize = 3;
@@ -392,6 +392,9 @@ fn definitions(text: &str) -> Vec<String> {
         let above = lines[..at].iter().rev().find(|line| !is_blank(line));
         let mut own: String = letters(above.map_or("", |above| above)).collect();
         own.push(':');
+        if above.is_some_and(|above| above.ends_with('\\')) {
+            own.push('\\');
+        }
         // How far in it is says whether it's one, and what it's in.
         let margin = &line[..line.len() - line.trim_start().len()];
         let width: usize = margin
@@ -1085,6 +1088,8 @@ mod tests {
             "| a |\n| --- |\n| b |\n\n    | c |\n",
         );
         other("a :\n", "a\n:\n");
+        other("a :: b\n", "a\n:: b\n");
+        other("a  \n: b\n", "a\\\n: b\n");
         same("a | b\n-|-\n", "| a | b |\n| --- | --- |\n");
     }
 
