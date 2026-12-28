@@ -348,3 +348,89 @@ fn an_app_that_follows_the_updates_has_the_page_as_it_is() {
     let all = ask(&mut session, json!({"op": "draw"})).blocks.unwrap();
     assert_eq!(shown, all.with);
 }
+
+#[test]
+fn an_edit_below_an_added_component_can_be_undone() {
+    let site = Site::new();
+    site.write("src/components/Bare.astro", "---\n---\n<hr />");
+    let page = format!("{IMPORTS}One\n\n<Card title=\"a\" />\n");
+    let mut session = site.open(&page);
+    let drawn = ask(&mut session, json!({"op": "draw"})).blocks.unwrap();
+    let id = drawn.with[1].id.unwrap();
+    ask(
+        &mut session,
+        json!({"op": "setForm", "id": id, "values": {"title": "b"}}),
+    );
+    let bare = json!({"name": "Bare", "path": format!("{}/src/components/Bare.astro", session.context.root), "export": "default"});
+    ask(
+        &mut session,
+        json!({"op": "add", "place": {"id": id, "spot": "above"}, "component": bare}),
+    );
+    // Its source says that it holds nothing, so it's written without room for that.
+    let read = session.reading(true).read();
+    session.set_surroundings(read);
+    for _ in 0..2 {
+        ask(&mut session, json!({"op": "key", "key": "Mod-z"}));
+    }
+    assert_eq!(body(&mut session), page);
+}
+
+#[test]
+fn a_picture_stays_one_with_any_alt_text() {
+    for alt in ["a\n\nb", "x\n- y"] {
+        let site = Site::new();
+        let mut session = site.open("- ![a](a.png)\n");
+        let drawn = ask(&mut session, json!({"op": "draw"})).blocks.unwrap();
+        let item = &drawn.with[0].children[0].children;
+        let id = item.iter().find_map(|block| block.id).unwrap();
+        let image = json!({"op": "setImage", "id": id, "src": "a.png", "alt": alt});
+        ask(&mut session, image);
+        let written = body(&mut session);
+        assert_eq!(written.lines().count(), 1, "{written}");
+    }
+}
+
+#[test]
+fn pictures_outside_of_the_site_are_not_shown() {
+    let session = Site::new().open("![a](a.png)\n");
+    assert!(session.image_path("a.png").is_some());
+    assert_eq!(session.image_path("../../../secret.png"), None);
+}
+
+#[test]
+fn values_keep_the_order_they_had() {
+    let site = Site::new();
+    site.write(
+        "src/components/Go.astro",
+        "---\ntype Props = { to: { label: string; href: string; blank?: boolean } };\n---\n",
+    );
+    let mut session = site.open(
+        "import Go from '../components/Go.astro';\n\n<Go to={{ label: \"Go\", href: \"/a\" }} />\n",
+    );
+    let drawn = ask(&mut session, json!({"op": "draw"})).blocks.unwrap();
+    let id = drawn.with[0].id.unwrap();
+    let values = json!({"to": {"blank": true, "href": "/b", "label": "Go"}});
+    ask(
+        &mut session,
+        json!({"op": "setForm", "id": id, "values": values}),
+    );
+    let written = body(&mut session);
+    let at = |key: &str| {
+        let found = written.find(key);
+        found.unwrap_or_else(|| panic!("{written}"))
+    };
+    assert!(at("label") < at("href") && at("href") < at("blank"));
+}
+
+#[test]
+fn a_body_from_elsewhere_has_other_components() {
+    let mut session = Site::new().open("<Card title=\"a\" />\n\n<Card title=\"b\" />\n");
+    let ids = |update: Update| -> Vec<_> {
+        let blocks = update.blocks.unwrap().with;
+        blocks.iter().filter_map(|block| block.id).collect()
+    };
+    let before = ids(ask(&mut session, json!({"op": "draw"})));
+    let theirs = json!({"op": "setBody", "body": "<Card title=\"b\" />\n\n<Card title=\"c\" />\n"});
+    let after = ids(ask(&mut session, theirs));
+    assert!(after.iter().all(|id| !before.contains(id)));
+}

@@ -13,6 +13,7 @@ use crate::component_props::{
 use crate::form::{Control, Form, FormContext};
 use crate::media::files::Reference;
 use crate::media::image_library_assets::load_library;
+use crate::media::mentions::normalized;
 use posto_backend::NativeIo;
 use posto_core::mdx::{import_info, scan_html_element, MdxProp};
 use posto_core::media::sources::is_remote_media_url;
@@ -37,6 +38,7 @@ use std::collections::hash_map::DefaultHasher;
 use std::collections::HashMap;
 use std::hash::{Hash, Hasher};
 use std::ops::Range;
+use std::path::Path;
 use std::sync::Arc;
 
 /// The site and file that a body is of, as the app has them.
@@ -453,6 +455,29 @@ fn written(node: &Node) -> (TagForm, Option<Vec<MdxProp>>, Option<String>) {
     (form.unwrap_or_default(), props, content.map(str::to_string))
 }
 
+/// The values with their keys in the order that `like` has them. Apps can lose it.
+fn ordered(values: Map<String, Value>, like: &Map<String, Value>) -> Map<String, Value> {
+    let order = |(key, value): (String, Value)| {
+        let value = match (value, like.get(&key)) {
+            (Value::Object(value), Some(Value::Object(like))) => ordered(value, like).into(),
+            (Value::Array(items), Some(Value::Array(like))) => {
+                let mut like = like.iter();
+                let items = items.into_iter().map(|item| match (item, like.next()) {
+                    (Value::Object(item), Some(Value::Object(like))) => ordered(item, like).into(),
+                    (item, _) => item,
+                });
+                items.collect()
+            }
+            (value, _) => value,
+        };
+        (key, value)
+    };
+    let place = |key: &String| like.keys().position(|other| other == key);
+    let mut values: Vec<_> = values.into_iter().map(order).collect();
+    values.sort_by_key(|(key, _)| (place(key).unwrap_or(usize::MAX), key.clone()));
+    values.into_iter().collect()
+}
+
 impl BodySession {
     /// Reads the site's shortcodes if it has any. Blocks.
     pub fn new(context: BodyContext, body: &str) -> Self {
@@ -620,6 +645,9 @@ impl BodySession {
             self.slash = None;
             self.composing = None;
             let state = self.state.reset_doc(loaded.doc);
+            // What someone was about to do with a component isn't for one that only
+            // took its place.
+            self.ids.forget();
             self.set_state(state);
         } else {
             self.imports.keep_dropped(before);
@@ -1141,6 +1169,7 @@ impl BodySession {
                 return;
             };
             let before = prop_values(&rows, &props, form);
+            let values = ordered(values, &before);
             let edited = edited_props(&rows, &props, &before, &values, form);
             if edited == props {
                 return;
@@ -1163,6 +1192,7 @@ impl BodySession {
         if let (Some(values), Some(given)) = (values, &props) {
             let rows = prop_rows(self.around.components.get(&block.name), given, tag);
             let before = prop_values(&rows, given, tag);
+            let values = ordered(values, &before);
             props = Some(edited_props(&rows, given, &before, &values, tag));
         }
         let children = match slots {
@@ -1193,7 +1223,9 @@ impl BodySession {
             values: &self.context.values,
             value: src,
         };
-        reference.file()
+        // Nothing else is any of the page's business.
+        let root = normalized(Path::new(&self.context.root));
+        (reference.file()).filter(|file| normalized(Path::new(file)).starts_with(&root))
     }
 
     fn facts(&mut self, node: &Arc<Node>) -> Facts {
@@ -1574,6 +1606,8 @@ impl BodySession {
                 source,
             } => self.set_form(id, values, slots, source),
             Request::SetImage { id, src, alt } => {
+                // Lines would be Markdown of their own.
+                let alt = alt.split_whitespace().collect::<Vec<_>>().join(" ");
                 self.set_attrs(id, vec![("src", src.into()), ("alt", alt.into())]);
             }
             Request::Copy => {

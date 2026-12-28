@@ -102,6 +102,11 @@ impl NodeIds {
         self.nodes = found;
     }
 
+    /// Has the next document's nodes named anew.
+    pub fn forget(&mut self) {
+        self.nodes.clear();
+    }
+
     pub fn at(&self, position: usize) -> Option<NodeId> {
         self.by_position.get(&position).copied()
     }
