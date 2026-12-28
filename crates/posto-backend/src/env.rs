@@ -161,12 +161,21 @@ pub fn check_environment(backend: &Backend, root: String) -> Result<EnvCheck, St
     let node = serving.needs_node.then(|| {
         let packages = dependency_root(path);
         let pm = package_manager(packages);
+        let needs_install = needs_install(&root);
+        // Yarn starts what a site's own settings name, whatever it's asked, and nobody
+        // has agreed to that yet.
+        let own = backend.dirs().data_dir().ok();
+        let own = own.filter(|own| std::fs::create_dir_all(own).is_ok());
+        let folder = match pm == "yarn" && needs_install {
+            true => own.unwrap_or_else(std::env::temp_dir),
+            false => packages.to_path_buf(),
+        };
         NodeCheck {
             version: tool_version(backend, "node", None),
             package_manager: pm.to_string(),
-            package_manager_version: tool_version(backend, pm, Some(packages)),
+            package_manager_version: tool_version(backend, pm, Some(&folder)),
             package_manager_missing: (pm == "bun").then_some(BUN_MISSING),
-            needs_install: needs_install(&root),
+            needs_install,
         }
     });
     let tool = serving.tool.map(|tool| ToolCheck {
