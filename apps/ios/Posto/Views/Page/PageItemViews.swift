@@ -50,7 +50,17 @@ private final class PageTextView: PageItemView {
         guard leaf !== self.leaf || placeholder != self.placeholder else { return }
         self.leaf = leaf
         self.placeholder = placeholder
+        isAccessibilityElement = true
+        accessibilityTraits = leaf.isHeading ? [.staticText, .header] : .staticText
+        accessibilityLabel = leaf.text.length > 0 ? leaf.spoken : placeholder ?? "Empty paragraph"
         setNeedsDisplay()
+    }
+
+    /// VoiceOver's double tap: write here.
+    override func accessibilityActivate() -> Bool {
+        guard let canvas, let section, let leaf else { return false }
+        canvas.write(at: section.start + leaf.at + leaf.size)
+        return true
     }
 
     override func draw(_ rect: CGRect) {
@@ -157,7 +167,7 @@ private final class PageCheckView: PageItemView {
     }
 }
 
-private final class PageFrameView: PageItemView {
+final class PageFrameView: PageItemView {
     private var shape: PageStyle.Frame?
 
     override init(frame: CGRect) {
@@ -458,6 +468,19 @@ private final class PageComponentView: PageItemView {
     private var component: PageComponent?
     private var line: CGFloat = 0
     private let tint = UIView()
+    private lazy var opener = Opener(accessibilityContainer: self)
+
+    /// The component itself, for VoiceOver.
+    private final class Opener: UIAccessibilityElement {
+        weak var canvas: PageCanvas?
+        var node: Int?
+
+        override func accessibilityActivate() -> Bool {
+            guard let canvas, let node else { return false }
+            canvas.delegate?.canvas(canvas, opens: node)
+            return true
+        }
+    }
 
     override init(frame: CGRect) {
         super.init(frame: frame)
@@ -489,6 +512,7 @@ private final class PageComponentView: PageItemView {
             picture.frame = CGRect(x: x, y: 10, width: 72, height: 54)
             x += 84
         }
+        opener.accessibilityFrameInContainerSpace = CGRect(x: 0, y: 0, width: menu.frame.minX, height: max(line + top, 44))
         guard line > 0 else { return }
         let room = menu.frame.minX - x
         let named = !name.isHidden
@@ -564,7 +588,16 @@ private final class PageComponentView: PageItemView {
         tint.layer.borderWidth = isSelected ? 1.5 : 0
         tint.layer.borderColor = style.accent.resolvedColor(with: canvas.traitCollection).cgColor
         menu.menu = Self.menu(id, component, canvas)
-        isAccessibilityElement = false
+        // Its text is in views of its own, over this.
+        title.isAccessibilityElement = false
+        name.isAccessibilityElement = false
+        values.isAccessibilityElement = false
+        opener.canvas = canvas
+        opener.node = component.hasProps ? id : nil
+        opener.accessibilityLabel = [component.title, component.name].reduce(into: [String]()) { if !$0.contains($1) { $0.append($1) } }.joined(separator: ", ")
+        opener.accessibilityValue = component.values
+        opener.accessibilityTraits = component.hasProps ? .button : .staticText
+        accessibilityElements = [opener, menu]
         setNeedsLayout()
     }
 

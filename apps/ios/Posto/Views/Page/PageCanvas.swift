@@ -446,6 +446,21 @@ final class PageCanvas: UIView, UITextInput {
         return hit
     }
 
+    // MARK: VoiceOver
+
+    /// What's on the screen, from top to bottom. A view that takes text would
+    /// otherwise hide what's in it.
+    override var isAccessibilityElement: Bool { get { false } set {} }
+    override var accessibilityElements: [Any]? {
+        get { content.subviews.filter { !($0 is PageFrameView) } }
+        set {}
+    }
+
+    func write(at place: Int) {
+        _ = becomeFirstResponder()
+        ask("select", ["anchor": .number(Double(place)), "head": .number(Double(place))])
+    }
+
     // MARK: Asking
 
     func ask(_ op: String, _ args: [String: JSONValue] = [:]) { delegate?.canvas(self, asks: op, args) }

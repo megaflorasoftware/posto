@@ -11,6 +11,7 @@ final class PageLeaf {
     let size: Int
     let text: NSString
     let isCode: Bool
+    let isHeading: Bool
     let storage: NSTextStorage
     let layout = NSLayoutManager()
     let container: NSTextContainer
@@ -31,6 +32,7 @@ final class PageLeaf {
         at = block.at + 1
         size = block.size - 2
         isCode = block.kind == .code
+        isHeading = block.kind == .heading
         text = string.string as NSString
         storage = NSTextStorage(attributedString: string)
         container = NSTextContainer(size: CGSize(width: width, height: .greatestFiniteMagnitude))
@@ -66,6 +68,18 @@ final class PageLeaf {
             places.append(place)
             self.places = places
         }
+    }
+
+    /// The text with what stands for pictures and chips in words.
+    var spoken: String {
+        var spoken = ""
+        var from = 0
+        for atom in atoms {
+            spoken += text.substring(with: NSRange(location: from, length: atom.offset - from))
+            spoken += atom.run.ends == true ? " " : atom.run.image?.alt ?? atom.run.chip?.label ?? ""
+            from = atom.offset + 1
+        }
+        return spoken + text.substring(from: min(from, text.length))
     }
 
     /// The document's place at a character, from the start of the text.
@@ -168,7 +182,7 @@ extension NSAttributedString.Key {
 /// All that decides how a leaf is set.
 private struct LeafSetting: Hashable {
     let runs: [PageRun]
-    let isCode: Bool
+    let kind: PageBlock.Kind
     let width: CGFloat
     let font: UIFont
     let color: UIColor
@@ -390,7 +404,7 @@ final class PageSection {
             return PageLeaf(block: block, string: result, atoms: atoms, width: width, line: text.line)
         }
         let set = LeafSetting(
-            runs: runs, isCode: block.kind == .code, width: width, font: text.font, color: text.color, align: align.rawValue,
+            runs: runs, kind: block.kind, width: width, font: text.font, color: text.color, align: align.rawValue,
             sizes: runs.compactMap { $0.image.map { $0.path.flatMap(sizes) } }
         )
         let leaf = known[set]?.popLast() ?? make()
