@@ -64,7 +64,12 @@ pub(super) fn install(backend: &Backend) -> Result<(), String> {
             if !unpacked {
                 return Err(failed("unpacked"));
             }
-            std::fs::rename(partial.join("package"), &folder).map_err(|_| failed("saved"))
+            let moved = std::fs::rename(partial.join("package"), &folder);
+            // Another Posto can have been faster.
+            match moved.is_ok() || installed(backend).is_some() {
+                true => Ok(()),
+                false => Err(failed("saved")),
+            }
         });
     let _ = std::fs::remove_dir_all(&partial);
     result

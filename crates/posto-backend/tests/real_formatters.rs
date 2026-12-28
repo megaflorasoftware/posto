@@ -10,7 +10,8 @@
 //! `deno` and `uv` have to be installed as well. Without the folder, this does nothing.
 #![cfg(all(unix, feature = "desktop"))]
 
-use posto_backend::format::{configured, formatted, use_in};
+use posto_backend::format::{configured, use_in};
+use posto_backend::save::formatted;
 use posto_backend::{AppDirs, Backend};
 use posto_core::frontmatter::parse_entry;
 use posto_core::protect::is_kept;
@@ -54,6 +55,25 @@ const PAGES: &[(&str, &str)] = &[
     (
         "src/content/docs/starlight.md",
         "---\ntitle: A\n---\n\n:::note[Title]\n* a\n:::\n\n> [!WARNING]\n> Text\n\n* one\n* two\n",
+    ),
+    (
+        "_posts/attributes.md",
+        "---\ntitle: A\n---\n\n* first\n\n```\n$ run\n```\n{: .nolineno }\n\nThen:\n\n\
+         ```\ndef f():\n    if x:\n        return 1\n# comment\n* a\n```\n\n\
+         | A | B |\n|---|---|\n| 1 | 2 |\n{: .table }\n\n* one\n* two\n{: .list}\n",
+    ),
+    (
+        "_posts/code.md",
+        "---\ntitle: A\n---\n\n* one\n\n{% highlight python %}\ndef f():\n    if x:\n        \
+         return \"a  b\"\n\n# note\n* 1\n{% endhighlight %}\n\n\
+         {% raw %}\n    a   =   1\n      b = 2\n{% endraw %}\n",
+    ),
+    (
+        "content/attributes.md",
+        "---\ntitle: A\n---\n\n| A | B |\n|---|---|\n| 1 | 2 |\n{.table .big}\n\n* one\n* two\n{.list}\n\n\
+         {{< highlight py >}}\ndef f():\n    if x:\n        return \"a  b\"\n* 1\n{{< /highlight >}}\n\n\
+         Some text that goes on for quite a while before \
+         {{< figure src=\"a.jpg\" title=\"A long title with many words in it\" >}} and more after.\n",
     ),
     (
         "content/docs/fumadocs.mdx",
@@ -145,6 +165,15 @@ fn dprint() {
     let config = r#"{"plugins": ["https://plugins.dprint.dev/markdown-0.20.0.wasm"]}"#;
     let same = check("dprint", &[("dprint.json", config)]);
     assert!(same.iter().all(|path| !path.ends_with(".md")), "{same:?}");
+}
+
+/// Wraps lines, as it does by default.
+#[test]
+fn deno_that_wraps() {
+    check("Deno that wraps", &[("deno.json", r#"{"fmt": {}}"#)]);
+    let config = r#"{"markdown": {"textWrap": "always"},
+        "plugins": ["https://plugins.dprint.dev/markdown-0.20.0.wasm"]}"#;
+    check("dprint that wraps", &[("dprint.json", config)]);
 }
 
 #[test]

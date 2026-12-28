@@ -10,6 +10,7 @@ pub(crate) mod jsext;
 pub mod mdx;
 pub mod media;
 pub(crate) mod paths;
+pub mod patterns;
 pub mod posto;
 pub mod project;
 pub mod protect;

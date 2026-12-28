@@ -5,7 +5,10 @@
 
 use super::prettier;
 use crate::env::setup_path;
+use crate::paths::PathExt as _;
 use crate::Backend;
+use posto_core::document::{DocumentFormat, EditableDoc};
+use posto_core::patterns::{finds, is_listed, without_comments};
 use posto_core::project::package_json::PackageJson;
 use posto_core::yaml::parse_value;
 use serde::{Deserialize, Serialize};
@@ -163,19 +166,23 @@ impl Formatter {
         }
     }
 
-    /// What makes it format its input as the file at `path`.
-    pub(super) fn arguments(self, path: &str) -> Vec<String> {
+    /// What makes it format its input as the file at `path`, with these options.
+    pub(super) fn arguments(self, path: &str, options: &[String]) -> Vec<String> {
         let extension = path.rsplit('.').next().unwrap_or("md").to_ascii_lowercase();
         let kind = format!("--ext={extension}");
-        let arguments = match self {
-            Self::Prettier | Self::Oxfmt => vec!["--stdin-filepath", path],
-            Self::VitePlus => vec!["fmt", "--stdin-filepath", path],
-            Self::Biome => vec!["format", "--stdin-file-path", path],
-            Self::Dprint => vec!["fmt", "--stdin", path],
-            Self::Deno => vec!["fmt", &kind, "-"],
+        let command: &[&str] = match self {
+            Self::Biome => &["format"],
+            Self::VitePlus | Self::Dprint | Self::Deno | Self::Rumdl | Self::Taplo => &["fmt"],
+            Self::Prettier | Self::Oxfmt | Self::Mdformat | Self::Eslint => &[],
+        };
+        let input = match self {
+            Self::Prettier | Self::Oxfmt | Self::VitePlus => vec!["--stdin-filepath", path],
+            Self::Biome => vec!["--stdin-file-path", path],
+            Self::Dprint => vec!["--stdin", path],
+            Self::Deno => vec![&kind, "-"],
             Self::Mdformat => vec!["-"],
-            Self::Rumdl => vec!["fmt", "--silent", "--stdin-filename", path, "-"],
-            Self::Taplo => vec!["fmt", "--stdin-filepath", path, "-"],
+            Self::Rumdl => vec!["--silent", "--stdin-filename", path, "-"],
+            Self::Taplo => vec!["--stdin-filepath", path, "-"],
             Self::Eslint => vec![
                 "--stdin",
                 "--stdin-filename",
@@ -187,7 +194,9 @@ impl Formatter {
                 "json",
             ],
         };
-        arguments.into_iter().map(str::to_string).collect()
+        let options = options.iter().map(String::as_str);
+        let all = command.iter().copied().chain(options).chain(input);
+        all.map(str::to_string).collect()
     }
 
     fn is_configured_in(self, folder: &Folder) -> bool {
@@ -195,8 +204,8 @@ impl Formatter {
         configs.iter().any(|name| folder.path.join(name).is_file())
             || folder.hook(self).is_some()
             || match self {
-                Self::Prettier => folder.has_prettier_key,
-                Self::Deno => folder.formats_with_deno,
+                Self::Prettier => folder.prettier_key.is_some(),
+                Self::Deno => folder.formats_with_deno(),
                 Self::Mdformat => folder.python.contains("[tool.mdformat"),
                 Self::Rumdl => folder.python.contains("[tool.rumdl"),
                 _ => false,
@@ -237,36 +246,103 @@ struct Hook {
     revision: String,
     /// Python packages to install with it.
     packages: Vec<String>,
+    /// Options for the formatter.
+    options: Vec<String>,
+    /// Regular expressions for its files, and for those it leaves out.
+    files: Vec<String>,
+    exclude: Vec<String>,
+}
+
+impl Hook {
+    fn takes(&self, path: &str) -> bool {
+        self.files.iter().all(|pattern| finds(pattern, path))
+            && !self.exclude.iter().any(|pattern| finds(pattern, path))
+    }
+
+    /// What to install for it: packages by name and version, and nothing else, as
+    /// others can come from anywhere. `None` if it has others.
+    fn requirements(&self, name: &str) -> Option<Vec<String>> {
+        let is_version = |text: &str| {
+            text.starts_with(|ch: char| ch.is_ascii_digit())
+                && text.contains('.')
+                && text
+                    .chars()
+                    .all(|ch| ch.is_ascii_alphanumeric() || ch == '.')
+        };
+        let is_plain = |text: &String| {
+            text.starts_with(|ch: char| ch.is_ascii_alphanumeric())
+                && text
+                    .chars()
+                    .all(|ch| ch.is_ascii_alphanumeric() || "._-[],=<>!~ ".contains(ch))
+        };
+        let is_known = is_version(&self.revision) && self.packages.iter().all(is_plain);
+        is_known.then(|| {
+            let own = format!("{name}=={}", self.revision);
+            std::iter::once(own).chain(self.packages.clone()).collect()
+        })
+    }
+}
+
+fn texts(value: &Value) -> Vec<String> {
+    let texts = value.as_array().into_iter().flatten();
+    texts
+        .filter_map(Value::as_str)
+        .map(str::to_string)
+        .collect()
+}
+
+/// What only changes how a formatter is run, which Posto does its own way.
+fn is_own_option(option: &str) -> bool {
+    const RUNNING: [&str; 9] = [
+        "--write",
+        "-w",
+        "--check",
+        "--list-different",
+        "-l",
+        "--fix",
+        "--diff",
+        "--staged",
+        "--force",
+    ];
+    RUNNING.contains(&option)
 }
 
 fn hooks(source: &str) -> Vec<Hook> {
     let config = parse_value(source).unwrap_or_default();
     let list = |value: &Value| value.as_array().cloned().unwrap_or_default();
     let text = |value: &Value| value.as_str().unwrap_or_default().to_string();
-    let repositories = list(&config["repos"]).into_iter();
-    let hooks = repositories.flat_map(|repository| {
+    let patterns = |key: &str, hook: &Value| {
+        let patterns = [&config[key], &hook[key]].into_iter();
+        let patterns = patterns.filter_map(Value::as_str);
+        patterns.map(str::to_string).collect()
+    };
+    let mut hooks = Vec::new();
+    for repository in list(&config["repos"]) {
         let revision = text(&repository["rev"]);
-        let hooks = list(&repository["hooks"]).into_iter();
-        hooks.map(move |hook| Hook {
-            id: text(&hook["id"]),
-            revision: revision.trim_start_matches('v').to_string(),
-            packages: list(&hook["additional_dependencies"])
-                .iter()
-                .map(text)
-                .collect(),
-        })
-    });
-    hooks.collect()
+        for hook in list(&repository["hooks"]) {
+            let mut options = texts(&hook["args"]);
+            options.retain(|option| !is_own_option(option));
+            hooks.push(Hook {
+                id: text(&hook["id"]),
+                revision: revision.trim_start_matches('v').to_string(),
+                packages: texts(&hook["additional_dependencies"]),
+                options,
+                files: patterns("files", &hook),
+                exclude: patterns("exclude", &hook),
+            });
+        }
+    }
+    hooks
 }
 
 /// A folder that can say something about how the site is formatted.
 struct Folder {
     path: PathBuf,
     package: Option<PackageJson>,
-    /// Its `package.json` has Prettier's options.
-    has_prettier_key: bool,
-    /// Its Deno configuration has options for formatting, or a task that does it.
-    formats_with_deno: bool,
+    /// Prettier's options in its `package.json`, or the name of a package with them.
+    prettier_key: Option<Value>,
+    /// Its Deno configuration.
+    deno: Value,
     /// Its `pyproject.toml`.
     python: String,
     hooks: Vec<Hook>,
@@ -277,18 +353,22 @@ impl Folder {
         let read = |name: &str| std::fs::read_to_string(path.join(name)).unwrap_or_default();
         let source = read("package.json");
         let options = serde_json::from_str::<Value>(&source).unwrap_or_default();
-        // It can have comments.
-        let deno = read("deno.json") + &read("deno.jsonc");
+        let deno = ["deno.json", "deno.jsonc"].map(read).concat();
         Self {
             path: path.to_path_buf(),
             package: PackageJson::parse(&source).ok(),
-            has_prettier_key: options.get("prettier").is_some(),
-            formats_with_deno: ["\"fmt\"", "deno fmt"]
-                .iter()
-                .any(|word| deno.contains(word)),
+            prettier_key: options.get("prettier").cloned(),
+            deno: parse_value(&without_comments(&deno)).unwrap_or_default(),
             python: read("pyproject.toml"),
             hooks: hooks(&read(".pre-commit-config.yaml")),
         }
+    }
+
+    /// It has options for formatting, or a task that does it.
+    fn formats_with_deno(&self) -> bool {
+        let mut tasks = self.deno["tasks"].as_object().into_iter().flatten();
+        self.deno.get("fmt").is_some()
+            || tasks.any(|(_, task)| task.to_string().contains("deno fmt"))
     }
 
     fn hook(&self, formatter: Formatter) -> Option<&Hook> {
@@ -350,10 +430,26 @@ pub(super) struct Setup {
     pub folder: PathBuf,
     /// The site's packages include it, once they're installed.
     pub is_dependency: bool,
+    /// Its configuration runs code of the site or of its packages.
+    pub runs_code: bool,
+    /// The site has installed packages, which only happens when someone wants that.
+    pub has_packages: bool,
+    /// It has packages to install.
+    pub can_install: bool,
     /// The folders its program can be installed in.
     installs: Vec<PathBuf>,
-    hook: Option<Hook>,
+    /// Its hook, and the folder that's in.
+    hook: Option<(PathBuf, Hook)>,
+    /// Globs of files to format and of those to leave out, which not every formatter
+    /// looks at when it isn't given the file itself.
+    include: Vec<String>,
+    exclude: Vec<String>,
+    /// Its configuration, if that says which files it can format.
+    config: String,
 }
+
+/// A program and its first arguments.
+pub(super) type Program = (PathBuf, Vec<OsString>);
 
 impl Setup {
     pub fn find(root: &str, formatter: Formatter) -> Self {
@@ -365,55 +461,159 @@ impl Setup {
             true => ["node_modules/.bin", ".venv/Scripts", "venv/Scripts"],
             false => ["node_modules/.bin", ".venv/bin", "venv/bin"],
         };
-        Self {
+        let mut setup = Self {
             formatter,
             is_dependency: first(&|folder| formatter.is_dependency_of(folder)).is_some(),
             folder: used.map_or_else(|| PathBuf::from(root), |folder| folder.path.clone()),
-            hook: folders
-                .iter()
-                .find_map(|folder| folder.hook(formatter).cloned()),
+            runs_code: false,
+            has_packages: first(&|folder| folder.path.join("node_modules").is_dir()).is_some(),
+            hook: folders.iter().find_map(|folder| {
+                let hook = folder.hook(formatter)?.clone();
+                Some((folder.path.clone(), hook))
+            }),
+            can_install: first(&|folder| {
+                let package = folder.package.as_ref();
+                package.is_some_and(|package| package.dependencies().next().is_some())
+            })
+            .is_some(),
             installs: folders
                 .iter()
                 .flat_map(|folder| programs.map(|programs| folder.path.join(programs)))
                 .collect(),
+            include: Vec::new(),
+            exclude: Vec::new(),
+            config: String::new(),
+        };
+        if let Some(folder) = used {
+            setup.read_config(folder);
+        }
+        setup
+    }
+
+    fn read_config(&mut self, folder: &Folder) {
+        let configs = self.formatter.configs().iter();
+        let file = configs
+            .map(|name| folder.path.join(name))
+            .find(|file| file.is_file());
+        let read = |file: &PathBuf| std::fs::read_to_string(file).unwrap_or_default();
+        let config = file.as_ref().map(read).unwrap_or_default();
+        match self.formatter {
+            Formatter::Prettier | Formatter::Oxfmt => {
+                let extension = file.as_ref().and_then(|file| file.extension());
+                let extension = extension.and_then(|extension| extension.to_str());
+                let is_script = extension.is_some_and(|extension| {
+                    ["js", "cjs", "mjs", "ts", "cts", "mts"].contains(&extension)
+                });
+                let key = folder.prettier_key.as_ref();
+                let key = key.filter(|_| self.formatter == Formatter::Prettier && file.is_none());
+                self.runs_code = is_script
+                    || config.contains("plugins")
+                    || key.is_some_and(|key| key.is_string() || key.get("plugins").is_some());
+            }
+            Formatter::Eslint | Formatter::VitePlus => self.runs_code = true,
+            Formatter::Dprint => self.config = config,
+            Formatter::Deno => {
+                let deno = &folder.deno;
+                self.include = texts(&deno["fmt"]["include"]);
+                self.exclude = texts(&deno["fmt"]["exclude"]);
+                self.exclude.extend(texts(&deno["exclude"]));
+            }
+            Formatter::Mdformat => {
+                let toml = |text: &str| EditableDoc::parse(text, DocumentFormat::Toml).to_value();
+                self.exclude = texts(&toml(&config)["exclude"]);
+                let python = toml(&folder.python);
+                self.exclude
+                    .extend(texts(&python["tool"]["mdformat"]["exclude"]));
+            }
+            _ => {}
         }
     }
 
-    /// The program to run, and its first arguments. The site's own, one that's
-    /// installed for everything, or else one that can be had without the site: Posto's
-    /// Prettier, and what `uv` runs for pre-commit's Python hooks.
-    pub fn program(&self, backend: &Backend) -> Option<(PathBuf, Vec<OsString>)> {
+    /// Whether the site formats the file at `path` with it.
+    pub fn takes(&self, path: &str) -> bool {
+        let relative = |folder: &Path| {
+            let path = Path::new(path).strip_prefix(folder).ok();
+            path.map(|path| path.to_text())
+        };
+        let own = relative(&self.folder).unwrap_or_else(|| path.to_string());
+        let hook = self.hook.as_ref();
+        self.formatter.takes(path)
+            && self.has_plugin_for(path)
+            && (self.include.is_empty() || is_listed(&self.include, &own))
+            && !is_listed(&self.exclude, &own)
+            && hook
+                .is_none_or(|(folder, hook)| relative(folder).is_none_or(|path| hook.takes(&path)))
+    }
+
+    /// dprint only formats what it has a plugin for, and gives back all else as it is.
+    fn has_plugin_for(&self, path: &str) -> bool {
+        let extension = path.rsplit('.').next().unwrap_or_default();
+        let extension = extension.to_ascii_lowercase();
+        let kind = match extension.as_str() {
+            "md" | "markdown" => "markdown",
+            "json" | "jsonc" => "json",
+            "yaml" | "yml" => "yaml",
+            other => other,
+        };
+        let has = |word: &str| self.config.contains(word);
+        self.formatter != Formatter::Dprint
+            // These can be for anything.
+            || ["prettier", "exec", "extends"].into_iter().any(has)
+            || has(kind)
+    }
+
+    pub fn arguments(&self, path: &str) -> Vec<String> {
+        let options = self.hook.as_ref().map(|(_, hook)| hook.options.as_slice());
+        self.formatter.arguments(path, options.unwrap_or_default())
+    }
+
+    /// The program to run. The site's own, one that's installed for everything, or
+    /// else one that can be had without the site: Posto's Prettier, and what `uv` has
+    /// for pre-commit's Python hooks.
+    pub fn program(&self, backend: &Backend) -> Option<Program> {
         let path = setup_path(backend);
         let everywhere =
             |name: &str| std::env::split_paths(&path).find_map(|folder| program_in(&folder, name));
         let name = self.formatter.program_name();
         let mut installs = self.installs.iter();
-        let own = installs.find_map(|folder| program_in(folder, name));
-        if let Some(program) = own.or_else(|| everywhere(name)) {
+        if let Some(program) = installs.find_map(|folder| program_in(folder, name)) {
             return Some((program, Vec::new()));
         }
+        // It's to be the version that the site asks for.
         if self.is_dependency {
             return None;
         }
-        match self.formatter {
-            Formatter::Prettier => {
-                let script = prettier::installed(backend)?;
-                Some((everywhere("node")?, vec![script.into()]))
-            }
-            Formatter::Mdformat | Formatter::Rumdl => {
-                let hook = self.hook.as_ref()?;
-                let mut arguments = vec!["tool".to_string(), "run".to_string()];
-                let version = format!("{name}=={}", hook.revision);
-                arguments.extend(["--from".to_string(), version]);
-                for package in &hook.packages {
-                    arguments.extend(["--with".to_string(), package.clone()]);
-                }
-                arguments.push(name.to_string());
-                let arguments = arguments.into_iter().map(OsString::from);
-                Some((everywhere("uv")?, arguments.collect()))
-            }
-            _ => None,
+        if let Some(program) = everywhere(name) {
+            return Some((program, Vec::new()));
         }
+        if self.formatter == Formatter::Prettier {
+            let script = prettier::installed(backend)?;
+            return Some((everywhere("node")?, vec![script.into()]));
+        }
+        // Only what's there already. Getting it takes someone's permission.
+        self.with_uv(backend, &["--offline"])
+    }
+
+    /// The Python packages it's made of, if that's how to get it.
+    pub fn requirements(&self) -> Option<Vec<String>> {
+        let is_python = matches!(self.formatter, Formatter::Mdformat | Formatter::Rumdl);
+        let (_, hook) = self.hook.as_ref().filter(|_| is_python)?;
+        hook.requirements(self.formatter.program_name())
+    }
+
+    /// The same as `uv` runs it.
+    pub fn with_uv(&self, backend: &Backend, options: &[&str]) -> Option<Program> {
+        let mut requirements = self.requirements()?.into_iter();
+        let path = setup_path(backend);
+        let uv = std::env::split_paths(&path).find_map(|folder| program_in(&folder, "uv"))?;
+        let mut arguments: Vec<OsString> = ["tool", "run"].map(OsString::from).to_vec();
+        arguments.extend(options.iter().map(OsString::from));
+        arguments.extend(["--from".into(), requirements.next()?.into()]);
+        for package in requirements {
+            arguments.extend(["--with".into(), package.into()]);
+        }
+        arguments.push(self.formatter.program_name().into());
+        Some((uv, arguments))
     }
 }
 

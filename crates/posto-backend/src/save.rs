@@ -173,7 +173,12 @@ pub fn save_with(
     saving: Saving,
     merge: Merge,
 ) -> Result<SaveOutcome, String> {
-    let format = |text: &str| saving.format.then(|| try_format(path, text)).flatten();
+    // For all of it, however often something is formatted.
+    let deadline = Deadline::new();
+    let format = |text: &str| {
+        let format = || deadline.try_format(path, text);
+        saving.format.then(format).flatten()
+    };
     // Before looking at the file, as it can take a while.
     let formatted = format(content);
     let ours = formatted.as_deref().unwrap_or(content);
@@ -239,16 +244,34 @@ pub fn tidy_while(path: &str, goes_on: &dyn Fn() -> bool) {
     }
 }
 
-/// `content` as the site has files at `path` formatted. `None` if it has no formatter
-/// or that failed, and on phones, which can't run one. Blocks.
-pub fn try_format(path: &str, content: &str) -> Option<String> {
-    #[cfg(feature = "desktop")]
-    return crate::format::try_format(path, content);
-    #[cfg(not(feature = "desktop"))]
-    {
-        let _ = (path, content);
-        None
+/// How long a save waits for formatters.
+struct Deadline(#[cfg(feature = "desktop")] std::time::Instant);
+
+impl Deadline {
+    fn new() -> Self {
+        Self(
+            #[cfg(feature = "desktop")]
+            crate::format::deadline(),
+        )
     }
+
+    /// `None` if the site has no formatter or that failed, and on phones, which can't
+    /// run one.
+    fn try_format(&self, path: &str, content: &str) -> Option<String> {
+        #[cfg(feature = "desktop")]
+        return crate::format::try_format(path, content, self.0);
+        #[cfg(not(feature = "desktop"))]
+        {
+            let _ = (path, content);
+            None
+        }
+    }
+}
+
+/// `content` as the site has files at `path` formatted. `None` if it has no formatter
+/// or that failed. Blocks.
+pub fn try_format(path: &str, content: &str) -> Option<String> {
+    Deadline::new().try_format(path, content)
 }
 
 /// The same, or `content` as it is. Blocks.

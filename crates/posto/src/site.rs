@@ -4,10 +4,11 @@ use crate::backend::run;
 use crate::file_session::FileSession;
 use crate::media::MediaIndex;
 use gpui_kit::{prelude::*, *};
+use posto_backend::format::{self, Trouble};
 use posto_backend::pages::list_pages;
 use posto_backend::paths::PathExt as _;
 use posto_backend::watch::WatchSession;
-use posto_backend::{format, NativeIo};
+use posto_backend::NativeIo;
 use posto_core::project::adapter::{IgnoreRule, InvalidationScope};
 use posto_core::project::described::without_described;
 use posto_core::project::detect::{detect_project, ProjectInfo};
@@ -275,6 +276,8 @@ pub enum SiteEvent {
     Missing,
     /// The site is another kind of project now and has to be opened again.
     Reopen,
+    /// The site's formatter doesn't work.
+    Formatter(Trouble),
     Error(String),
 }
 
@@ -518,9 +521,9 @@ fn prepare_formatter(root: String, cx: &mut Context<SiteSession>) {
         format::check(&backend, &root)
     });
     cx.spawn(async move |this, cx| {
-        if let Err(error) = ready.await {
-            this.update(cx, |_, cx| cx.emit(SiteEvent::Error(error)))
-                .ok();
+        if let Err(trouble) = ready.await {
+            let event = SiteEvent::Formatter(trouble);
+            this.update(cx, |_, cx| cx.emit(event)).ok();
         }
     })
     .detach();

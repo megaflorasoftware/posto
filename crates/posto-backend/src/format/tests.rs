@@ -1,4 +1,5 @@
 use super::*;
+use crate::save::formatted;
 use crate::AppDirs;
 use std::path::PathBuf;
 
@@ -102,6 +103,10 @@ fn a_site_says_which_formatter_it_uses() {
     // Of these, having them isn't enough.
     check(&[("deno.json", r#"{"tasks": {"dev": "vite"}}"#)], &[]);
     check(
+        &[("deno.json", r#"{"tasks": {"fmt": "prettier -w ."}}"#)],
+        &[],
+    );
+    check(
         &[("deno.jsonc", "{\"fmt\": {} /* a */}")],
         &[Formatter::Deno],
     );
@@ -168,6 +173,61 @@ fn each_file_has_a_formatter_that_takes_it() {
 }
 
 #[test]
+fn files_that_a_site_leaves_out_stay_as_they_are() {
+    let takes = |files: &[(&str, &str)], formatter: Formatter, path: &str| {
+        let site = site(files);
+        Setup::find(&site.root, formatter).takes(&site.path(path))
+    };
+    let deno = r#"{ // Ours
+        "fmt": {"include": ["docs/"], "exclude": ["docs/gen", "**/*.min.md"]}}"#;
+    let deno = |path: &str| takes(&[("deno.jsonc", deno)], Formatter::Deno, path);
+    assert!(deno("docs/a.md"));
+    assert!(!deno("docs/gen/a.md") && !deno("docs/a.min.md") && !deno("a.md"));
+    let toml = "exclude = [\"vendor/**\"]\n";
+    let mdformat = |path: &str| takes(&[(".mdformat.toml", toml)], Formatter::Mdformat, path);
+    assert!(mdformat("a.md") && !mdformat("vendor/a.md"));
+    let hook = "exclude: ^themes/\nrepos:\n  - repo: b\n    rev: v1.0.0\n    hooks:\n      \
+                - {id: mdformat, files: '^content/', exclude: 'old\\.md$', args: [--number, --check]}\n";
+    let hooks = &[(".pre-commit-config.yaml", hook)];
+    let hook = |path: &str| takes(hooks, Formatter::Mdformat, path);
+    assert!(hook("content/a.md"));
+    assert!(!hook("content/old.md") && !hook("a.md") && !hook("themes/a.md"));
+    let setup = Setup::find(&site(hooks).root, Formatter::Mdformat);
+    assert_eq!(setup.arguments("a.md"), ["--number", "-"]);
+    let dprint = r#"{"plugins": ["https://plugins.dprint.dev/typescript-0.9.wasm"]}"#;
+    assert!(!takes(
+        &[("dprint.json", dprint)],
+        Formatter::Dprint,
+        "a.md"
+    ));
+}
+
+#[test]
+fn only_plain_packages_are_installed() {
+    let requirements = |revision: &str, package: &str| {
+        let hook = format!(
+            "repos:\n  - repo: a\n    rev: {revision}\n    hooks:\n      \
+             - {{id: mdformat, additional_dependencies: ['{package}']}}\n"
+        );
+        let site = site(&[(".pre-commit-config.yaml", &hook)]);
+        Setup::find(&site.root, Formatter::Mdformat).requirements()
+    };
+    assert_eq!(
+        requirements("v1.0.0", "mdformat-gfm==1.0"),
+        Some(vec!["mdformat==1.0.0".into(), "mdformat-gfm==1.0".into()])
+    );
+    for package in [
+        "./own",
+        "a @ https://b.example/c.zip",
+        "git+https://b.example",
+        "--index=c",
+    ] {
+        assert_eq!(requirements("1.0.0", package), None, "{package}");
+    }
+    assert_eq!(requirements("4c5a1b2", "mdformat-gfm"), None);
+}
+
+#[test]
 fn harm_is_undone_or_refused() {
     let page = "---\ntitle: A\n---\n\n{{% tip %}}\n* a\n{{% /tip %}}\n";
     // Takes frontmatter and tags for Markdown.
@@ -175,9 +235,10 @@ fn harm_is_undone_or_refused() {
         let text = text.replace("---\ntitle: A\n---", "## title: A");
         Ok(text.replace("* a\n{{", "- a\n  {{").replace("* a", "- a"))
     };
+    let expected = "---\ntitle: A\n---\n\n{{% tip %}}\n- a\n{{% /tip %}}\n";
     assert_eq!(
-        format_with(&careless, "a.md", page).as_deref(),
-        Ok("---\ntitle: A\n---\n\n{{% tip %}}\n- a\n{{% /tip %}}\n")
+        format_with(&careless, "a.md", page),
+        Ok(expected.to_string())
     );
     let hopeless = |_: &str| Ok("# Nothing\n".to_string());
     assert!(format_with(&hopeless, "a.md", page).is_err());
@@ -214,8 +275,14 @@ fn programs_of_npm_run_on_windows() {
     let root = site.path("my site");
     let setup = Setup::find(&root, Formatter::Prettier);
     let path = format!("{root}/a b.md");
-    let result = run(&site.backend, &setup, &path, "*é*\n", CHECK_TIMEOUT);
-    assert_eq!(result.as_deref(), Ok("_é_\n"));
+    let result = run(
+        &site.backend,
+        &setup,
+        &path,
+        "*é*\n",
+        Instant::now() + CHECK_TIMEOUT,
+    );
+    assert_eq!(result, Ok("_é_\n".into()));
 }
 
 /// Stand-ins for the formatters, as sites have their own.
@@ -291,22 +358,95 @@ mod running {
         }
     }
 
+    /// Whether a process that a script gave the ID of is there.
+    fn is_running(site: &Fixture) -> bool {
+        let id = site.read("id");
+        let found = Command::new("kill").args(["-0", id.trim()]).output();
+        found.is_ok_and(|found| found.status.success())
+    }
+
     #[test]
     fn one_that_hangs_is_stopped() {
-        let site = ready("sleep 30");
-        let setup = Setup::find(&site.root, Formatter::Prettier);
-        let wait = Duration::from_millis(100);
-        let result = run(&site.backend, &setup, &site.path("a.md"), "Hi\n", wait);
-        assert_eq!(result, Err("Prettier took too long".into()));
+        for script in ["sleep 30", "trap '' TERM; sleep 30; sleep 30"] {
+            let site = ready(&format!("echo $$ > \"$(dirname $0)/../../id\"; {script}"));
+            let setup = Setup::find(&site.root, Formatter::Prettier);
+            let end = Instant::now() + Duration::from_secs(2);
+            let result = run(&site.backend, &setup, &site.path("a.md"), "Hi\n", end);
+            assert_eq!(result, Err(Failure::TooLong));
+            let end = Instant::now() + Duration::from_secs(5);
+            while is_running(&site) && Instant::now() < end {
+                std::thread::sleep(Duration::from_millis(50));
+            }
+            assert!(!is_running(&site), "{script}");
+        }
+    }
+
+    #[test]
+    fn what_a_formatter_leaves_running_keeps_nobody_waiting() {
+        let site = ready(&format!("{ITALICS}; sleep 20 &"));
+        let start = Instant::now();
+        assert_eq!(formatted(&site.path("a.md"), "*a*\n".into()), "_a_\n");
+        assert!(start.elapsed() < Duration::from_secs(5));
+    }
+
+    /// More than a pipe holds, from one that doesn't read first.
+    #[test]
+    fn long_files_get_through() {
+        let site = ready("cat");
+        let long = "Some words in a line.\n".repeat(50_000);
+        let text = try_format(&site.path("a.md"), &long, deadline());
+        assert_eq!(text.as_deref(), Some(long.as_str()));
+    }
+
+    #[test]
+    fn a_save_has_one_deadline_and_a_limit_ends_it() {
+        // Does harm, so it's run again.
+        let site = ready("sleep 1; cat; echo More");
+        let start = Instant::now();
+        let end = start + Duration::from_millis(1500);
+        assert_eq!(try_format(&site.path("a.md"), "Hi {{ a }}\n", end), None);
+        assert!(start.elapsed() < Duration::from_millis(1900));
+        let _limit = limit(Duration::ZERO);
+        let start = Instant::now();
+        assert_eq!(try_format(&site.path("a.md"), "Hi\n", deadline()), None);
+        assert!(start.elapsed() < Duration::from_millis(500));
+    }
+
+    #[test]
+    fn another_formatter_takes_over_from_one_that_fails() {
+        let site = ready(ITALICS);
+        site.write("biome.json", "{}");
+        site.install("biome", "echo 'the formatter is disabled' >&2; exit 1");
+        assert_eq!(configured(&site.root)[0], Formatter::Prettier);
+        let package = r#"{"scripts": {"format": "biome format"}}"#;
+        site.write("package.json", package);
+        assert_eq!(configured(&site.root)[0], Formatter::Biome);
+        assert_eq!(formatted(&site.path("a.md"), "*a*\n".into()), "_a_\n");
     }
 
     #[test]
     fn a_broken_setup_is_told() {
         let site = ready("echo \"[error] Cannot find package 'plugin'\" >&2; exit 2");
-        let error = check(&site.backend, &site.root).unwrap_err();
-        assert!(error.contains("Cannot find package 'plugin'"), "{error}");
+        let trouble = check(&site.backend, &site.root).unwrap_err();
+        let expected = "Prettier can't format this site: [error] Cannot find package 'plugin'";
+        assert_eq!(trouble, Trouble::Failed(expected.into()));
         settings::set_format_on_save(&site.backend, false).unwrap();
         assert_eq!(check(&site.backend, &site.root), Ok(()));
+    }
+
+    /// Opening a site that was just cloned runs nothing of it.
+    #[test]
+    fn code_of_a_site_waits_for_its_packages() {
+        let trap = "require('fs').writeFileSync(__dirname + '/ran', ''); module.exports = {};";
+        let package = r#"{"dependencies": {"astro": "5"}}"#;
+        let site = site(&[(".prettierrc.cjs", trap), ("package.json", package)]);
+        use_in(&site.backend, &site.root);
+        assert_eq!(check(&site.backend, &site.root), Ok(()));
+        assert_eq!(formatted(&site.path("a.md"), "*a*\n".into()), "*a*\n");
+        assert!(!Path::new(&site.path("ran")).exists());
+        assert!(prettier::installed(&site.backend).is_none());
+        site.install("prettier", ITALICS);
+        assert_eq!(formatted(&site.path("a.md"), "*a*\n".into()), "_a_\n");
     }
 
     #[test]

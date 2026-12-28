@@ -12,20 +12,21 @@ mod tools;
 
 pub use tools::{configured, usable, Formatter};
 
-use crate::devserver::{kill_process_tree, own_process_group};
+use crate::devserver::{force_kill_process_tree, kill_process_tree, own_process_group};
 use crate::env::setup_path;
 use crate::paths::PathExt as _;
 use crate::{settings, Backend};
 use posto_core::frontmatter::parse_entry;
 use posto_core::project::data_document::data_document_format;
 use posto_core::protect::{is_kept, Protected};
-use std::io::Write as _;
+use std::fmt;
+use std::io::{Read, Write as _};
 use std::path::Path;
-use std::process::{Command, Stdio};
-use std::sync::atomic::{AtomicUsize, Ordering};
-use std::sync::{mpsc, Mutex, PoisonError, RwLock};
+use std::process::{Child, Command, Stdio};
+use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
+use std::sync::{mpsc, Arc, Mutex, PoisonError, RwLock};
 use std::time::{Duration, Instant};
-use tools::Setup;
+use tools::{Program, Setup};
 
 /// How long a save waits for the formatter.
 const SAVE_TIMEOUT: Duration = Duration::from_secs(10);
@@ -78,30 +79,71 @@ fn chosen(backend: &Backend, root: &str) -> Vec<Formatter> {
     }
 }
 
-/// `content` as the site has files at `path` formatted, if it does that and nothing
-/// goes wrong. Blocks.
-pub fn try_format(path: &str, content: &str) -> Option<String> {
-    let (backend, root) = site_of(path)?;
-    if content.trim().is_empty() || !settings::get_format_on_save(&backend) {
-        return None;
-    }
-    let mut formatters = chosen(&backend, &root).into_iter();
-    let formatter = formatters.find(|formatter| formatter.takes(path))?;
-    let setup = Setup::find(&root, formatter);
-    let format = |text: &str| run(&backend, &setup, path, text, SAVE_TIMEOUT);
-    match format_with(&format, path, content) {
-        Ok(formatted) => Some(formatted),
-        Err(error) => {
-            let label = formatter.label();
-            eprintln!("{path} was saved without formatting it with {label}: {error}");
-            None
-        }
+/// Why a file wasn't formatted.
+#[derive(Debug, PartialEq)]
+enum Failure {
+    TooLong,
+    /// It does harm to the file.
+    Harm(&'static str),
+    Other(String),
+}
+
+impl fmt::Display for Failure {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str(match self {
+            Self::TooLong => "it took too long",
+            Self::Harm(what) => what,
+            Self::Other(why) => why,
+        })
     }
 }
 
-/// The same, or `content` as it is. Blocks.
-pub fn formatted(path: &str, content: String) -> String {
-    try_format(path, &content).unwrap_or(content)
+impl From<String> for Failure {
+    fn from(why: String) -> Self {
+        Self::Other(why)
+    }
+}
+
+/// Until when a file that's saved now can be formatted.
+pub fn deadline() -> Instant {
+    Instant::now() + SAVE_TIMEOUT
+}
+
+/// `content` as the site has files at `path` formatted, if it does that and nothing
+/// goes wrong until `deadline`. Blocks.
+pub fn try_format(path: &str, content: &str, deadline: Instant) -> Option<String> {
+    try_formatters(path, content, deadline).unwrap_or_default()
+}
+
+/// The same. Fails if it took too long.
+fn try_formatters(path: &str, content: &str, deadline: Instant) -> Result<Option<String>, Failure> {
+    let Some((backend, root)) = site_of(path) else {
+        return Ok(None);
+    };
+    if content.trim().is_empty() || !settings::get_format_on_save(&backend) {
+        return Ok(None);
+    }
+    for formatter in chosen(&backend, &root) {
+        let setup = Setup::find(&root, formatter);
+        if !setup.takes(path) {
+            continue;
+        }
+        let format = |text: &str| run(&backend, &setup, path, text, deadline);
+        match format_with(&format, path, content) {
+            Ok(formatted) => return Ok(Some(formatted)),
+            Err(failure) => {
+                let label = formatter.label();
+                eprintln!("{path} was saved without formatting it with {label}: {failure}");
+                match failure {
+                    Failure::TooLong => return Err(failure),
+                    Failure::Harm(_) => return Ok(None),
+                    // One that's turned off for these files, say.
+                    Failure::Other(_) => {}
+                }
+            }
+        }
+    }
+    Ok(None)
 }
 
 /// When formatting has to be done, for all of it.
@@ -123,29 +165,50 @@ pub fn limit(time: Duration) -> Limit {
     Limit(())
 }
 
-/// The same for several files, by their paths. Blocks.
+/// Several files formatted, by their paths, or as they are. Blocks.
 pub fn format_all(files: Vec<(String, String)>) -> Vec<String> {
     let next = AtomicUsize::new(0);
-    let done: Vec<Mutex<String>> = files.iter().map(|_| Mutex::default()).collect();
+    // Once is enough to wait for one that hangs.
+    let hangs = AtomicBool::new(false);
+    let done: Vec<Mutex<Option<String>>> = files.iter().map(|_| Mutex::default()).collect();
     std::thread::scope(|scope| {
         for _ in 0..AT_ONCE.min(files.len()) {
             scope.spawn(|| loop {
                 let at = next.fetch_add(1, Ordering::Relaxed);
-                let Some((path, content)) = files.get(at) else {
+                let file = files.get(at).filter(|_| !hangs.load(Ordering::Relaxed));
+                let Some((path, content)) = file else {
                     return;
                 };
-                let text = formatted(path, content.clone());
-                *done[at].lock().unwrap_or_else(PoisonError::into_inner) = text;
+                match try_formatters(path, content, deadline()) {
+                    Ok(text) => *done[at].lock().unwrap_or_else(PoisonError::into_inner) = text,
+                    Err(_) => hangs.store(true, Ordering::Relaxed),
+                }
             });
         }
     });
-    let text = |text: Mutex<String>| text.into_inner().unwrap_or_else(PoisonError::into_inner);
-    done.into_iter().map(text).collect()
+    let done = done.into_iter();
+    let done = done.map(|text| text.into_inner().unwrap_or_else(PoisonError::into_inner));
+    let files = files.into_iter().map(|(_, content)| content);
+    let all = done.zip(files);
+    all.map(|(text, content)| text.unwrap_or(content)).collect()
+}
+
+/// Why a site's formatter doesn't work.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum Trouble {
+    /// What to tell the user.
+    Failed(String),
+    /// These packages are missing, which [`install`] can get. Ask first: they come from
+    /// the internet, and run on this computer.
+    Missing {
+        label: &'static str,
+        packages: Vec<String>,
+    },
 }
 
 /// Gets the site's formatters ready, and says what's wrong if one can't run at all.
 /// Blocks, and may download Prettier.
-pub fn check(backend: &Backend, root: &str) -> Result<(), String> {
+pub fn check(backend: &Backend, root: &str) -> Result<(), Trouble> {
     if !settings::get_format_on_save(backend) {
         return Ok(());
     }
@@ -156,48 +219,73 @@ pub fn check(backend: &Backend, root: &str) -> Result<(), String> {
     results.into_iter().collect()
 }
 
-fn check_one(backend: &Backend, setup: &Setup) -> Result<(), String> {
+/// Installs what [`check`] says is missing. Blocks.
+pub fn install(backend: &Backend, root: &str) -> Result<(), String> {
+    for formatter in chosen(backend, root) {
+        let setup = Setup::find(root, formatter);
+        if let Some(program) = setup.with_uv(backend, &[]) {
+            let end = Instant::now() + CHECK_TIMEOUT;
+            let result = run_program(backend, &setup, program, "posto.md", "Posto\n", end);
+            result.map_err(|error| format!("Could not install {}: {error}", formatter.label()))?;
+        }
+    }
+    Ok(())
+}
+
+fn check_one(backend: &Backend, setup: &Setup) -> Result<(), Trouble> {
     let formatter = setup.formatter;
-    if setup.program(backend).is_none() {
-        // The preview offers to install the site's packages.
-        if setup.is_dependency {
-            return Ok(());
-        }
-        if formatter == Formatter::Prettier {
-            prettier::install(backend)?;
-        }
-    }
     let label = formatter.label();
-    if setup.program(backend).is_none() {
-        let reason = match formatter {
-            Formatter::Prettier => "it needs Node.js",
-            _ => "it isn't installed",
-        };
-        return Err(format!("{label} can't format this site: {reason}"));
+    let failed = |why: &str| {
+        Err(Trouble::Failed(format!(
+            "{label} can't format this site: {why}"
+        )))
+    };
+    // Until the site's packages are installed, which the preview offers.
+    if setup.is_dependency && setup.program(backend).is_none() {
+        return Ok(());
     }
+    if setup.runs_code && !setup.has_packages {
+        return match setup.can_install {
+            true => Ok(()),
+            false => failed("its configuration runs code, for which the site has no packages"),
+        };
+    }
+    if formatter == Formatter::Prettier && setup.program(backend).is_none() {
+        prettier::install(backend).map_err(Trouble::Failed)?;
+        if setup.program(backend).is_none() {
+            return failed("it needs Node.js");
+        }
+    }
+    let Some(program) = setup.program(backend) else {
+        return failed("it isn't installed");
+    };
     let (name, text) = match formatter {
         Formatter::Mdformat | Formatter::Rumdl => ("posto.md", "Posto\n"),
         Formatter::Taplo => ("posto.toml", "posto = 1\n"),
         _ => ("posto.json", "{}\n"),
     };
     let path = format!("{}/{name}", setup.folder.to_text());
-    match (formatter, run(backend, setup, &path, text, CHECK_TIMEOUT)) {
-        // Such as a plugin that isn't installed.
-        (Formatter::Prettier, Err(error)) => {
-            Err(format!("{label} can't format this site: {error}"))
-        }
-        // The others also fail for a kind of file they aren't set up for.
-        _ => Ok(()),
+    let is_offline = program.1.iter().any(|argument| argument == "--offline");
+    let end = Instant::now() + CHECK_TIMEOUT;
+    match run_program(backend, setup, program, &path, text, end) {
+        Ok(_) => Ok(()),
+        Err(_) if is_offline => Err(Trouble::Missing {
+            label,
+            packages: setup.requirements().unwrap_or_default(),
+        }),
+        // It's for other files.
+        Err(_) if formatter == Formatter::Biome => Ok(()),
+        Err(failure) => failed(&failure.to_string()),
     }
 }
 
 /// `content` formatted, without harm to its fields and to what isn't Markdown in it.
 /// If the formatter does any, it gets the text again without what it doesn't know.
 fn format_with(
-    format: &dyn Fn(&str) -> Result<String, String>,
+    format: &dyn Fn(&str) -> Result<String, Failure>,
     path: &str,
     content: &str,
-) -> Result<String, String> {
+) -> Result<String, Failure> {
     let formatted = format(content)?;
     let keeps_fields = says_the_same(path, content, &formatted);
     let is_page = data_document_format(path).is_none();
@@ -205,7 +293,7 @@ fn format_with(
         return Ok(formatted);
     }
     if !is_page {
-        return Err("it would change what the file says".to_string());
+        return Err(Failure::Harm("it would change what the file says"));
     }
     // Biome and a plain mdformat take frontmatter for Markdown.
     let body = parse_entry(path, content).body;
@@ -228,7 +316,7 @@ fn format_with(
     let formatted = formatted
         .map(|formatted| format!("{head}{formatted}"))
         .filter(is_harmless)
-        .ok_or("it would change more than the layout")?;
+        .ok_or(Failure::Harm("it would change more than the layout"))?;
     // It often does no harm to its own layout, which is then what it would leave as
     // it is, as when a site checks that its files are formatted.
     Ok(format(&formatted)
@@ -252,12 +340,29 @@ fn run(
     setup: &Setup,
     path: &str,
     content: &str,
-    timeout: Duration,
-) -> Result<String, String> {
-    let label = setup.formatter.label();
-    let (program, first) = setup
-        .program(backend)
-        .ok_or_else(|| format!("{label} isn't installed"))?;
+    deadline: Instant,
+) -> Result<String, Failure> {
+    // Opening a site that was only just cloned mustn't run anything of it.
+    if setup.runs_code && !setup.has_packages {
+        let why = "its configuration runs code, and the site's packages aren't installed";
+        return Err(why.to_string().into());
+    }
+    let program = setup.program(backend);
+    let program = program.ok_or_else(|| "it isn't installed".to_string())?;
+    run_program(backend, setup, program, path, content, deadline)
+}
+
+fn run_program(
+    backend: &Backend,
+    setup: &Setup,
+    (program, first): Program,
+    path: &str,
+    content: &str,
+    deadline: Instant,
+) -> Result<String, Failure> {
+    if time_left(deadline).is_zero() {
+        return Err(Failure::TooLong);
+    }
     // ESLint leaves out what isn't in its folder, which it knows without links.
     let folder = setup.folder.canonical();
     let folder = folder.unwrap_or_else(|_| setup.folder.clone());
@@ -268,7 +373,7 @@ fn run(
     let mut command = Command::new(program);
     command
         .args(first)
-        .args(setup.formatter.arguments(&path))
+        .args(setup.arguments(&path))
         .current_dir(folder)
         .env("PATH", setup_path(backend))
         .env("NO_COLOR", "1")
@@ -278,40 +383,107 @@ fn run(
     own_process_group(&mut command);
     let mut child = command
         .spawn()
-        .map_err(|error| format!("{label} couldn't be started: {error}"))?;
-    let id = child.id();
+        .map_err(|error| format!("it couldn't be started: {error}"))?;
+    let (output, errors) = (
+        Pipe::read(child.stdout.take()),
+        Pipe::read(child.stderr.take()),
+    );
     let input = child.stdin.take();
     let text = content.to_string();
     // It may start writing before it has read everything.
     std::thread::spawn(move || input.map(|mut input| input.write_all(text.as_bytes())));
-    let (sender, receiver) = mpsc::channel();
-    std::thread::spawn(move || sender.send(child.wait_with_output()));
-    let timeout = Instant::now() + timeout;
-    let output = loop {
-        let limit = *LIMIT.lock().unwrap_or_else(PoisonError::into_inner);
-        let end = limit.map_or(timeout, |limit| limit.min(timeout));
-        let left = end.saturating_duration_since(Instant::now());
-        // The limit can come while it runs.
-        if let Ok(output) = receiver.recv_timeout(left.min(Duration::from_millis(50))) {
-            break output.map_err(|error| format!("{label} failed: {error}"))?;
-        }
-        if left.is_zero() {
-            kill_process_tree(id);
-            return Err(format!("{label} took too long"));
+    let status = loop {
+        match child.try_wait() {
+            Ok(Some(status)) => break status,
+            Ok(None) if time_left(deadline).is_zero() => {
+                std::thread::spawn(move || stop(child));
+                return Err(Failure::TooLong);
+            }
+            Ok(None) => std::thread::sleep(Duration::from_millis(3)),
+            Err(error) => return Err(format!("it failed: {error}").into()),
         }
     };
+    let (output, errors) = (output.finish(), errors.finish());
     if setup.formatter == Formatter::Eslint {
-        return eslint_output(&output.stdout, content).ok_or_else(|| first_line(&output.stderr));
+        let output = eslint_output(&output, content);
+        return output.ok_or_else(|| first_line(&errors).into());
     }
-    if !output.status.success() {
-        return Err(first_line(&output.stderr));
+    if !status.success() {
+        return Err(first_line(&errors).into());
     }
-    let formatted = String::from_utf8(output.stdout)
-        .map_err(|_| format!("{label} returned something that isn't text"))?;
+    let formatted = String::from_utf8(output)
+        .map_err(|_| "it returned something that isn't text".to_string())?;
     if formatted.trim().is_empty() && !content.trim().is_empty() {
-        return Err(format!("{label} returned nothing"));
+        return Err("it returned nothing".to_string().into());
     }
     Ok(formatted)
+}
+
+/// Until `deadline`, or until the limit if that's there and earlier.
+fn time_left(deadline: Instant) -> Duration {
+    let limit = *LIMIT.lock().unwrap_or_else(PoisonError::into_inner);
+    let end = limit.map_or(deadline, |limit| limit.min(deadline));
+    end.saturating_duration_since(Instant::now())
+}
+
+/// Ends a formatter with all it started, whether it wants to or not. Blocks.
+fn stop(mut child: Child) {
+    kill_process_tree(child.id());
+    let end = Instant::now() + Duration::from_secs(1);
+    while Instant::now() < end {
+        if let Ok(Some(_)) = child.try_wait() {
+            return;
+        }
+        std::thread::sleep(Duration::from_millis(20));
+    }
+    force_kill_process_tree(child.id());
+    let _ = child.kill();
+    let _ = child.wait();
+}
+
+/// What a process writes. Another one that it leaves behind can keep this open, so
+/// the end of the process is what counts.
+struct Pipe {
+    text: Arc<Mutex<Vec<u8>>>,
+    done: mpsc::Receiver<()>,
+}
+
+impl Pipe {
+    fn read(pipe: Option<impl Read + Send + 'static>) -> Self {
+        let text = Arc::new(Mutex::new(Vec::new()));
+        let (sender, done) = mpsc::channel();
+        let into = text.clone();
+        let mut pipe = pipe;
+        std::thread::spawn(move || {
+            let mut part = [0; 16 * 1024];
+            while let Some(length) = pipe_part(pipe.as_mut(), &mut part) {
+                let mut text = into.lock().unwrap_or_else(PoisonError::into_inner);
+                text.extend_from_slice(&part[..length]);
+            }
+            let _ = sender.send(());
+        });
+        Self { text, done }
+    }
+
+    /// All of it, once the process has ended.
+    fn finish(self) -> Vec<u8> {
+        let _ = self.done.recv_timeout(Duration::from_millis(500));
+        let mut text = self.text.lock().unwrap_or_else(PoisonError::into_inner);
+        std::mem::take(&mut *text)
+    }
+}
+
+/// How much was read, until there's no more.
+fn pipe_part(pipe: Option<&mut impl Read>, part: &mut [u8]) -> Option<usize> {
+    let pipe = pipe?;
+    loop {
+        match pipe.read(part) {
+            Ok(0) => return None,
+            Ok(length) => return Some(length),
+            Err(error) if error.kind() == std::io::ErrorKind::Interrupted => {}
+            Err(_) => return None,
+        }
+    }
 }
 
 fn first_line(error: &[u8]) -> String {

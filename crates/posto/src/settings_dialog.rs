@@ -1,6 +1,7 @@
 //! The Settings dialog. Ported from the `Modal` at the end of `App.tsx`.
 
 use crate::backend::run;
+use crate::formatting::tell;
 use crate::preferences::{self, Preferences};
 use crate::ui::{notify_error, ThemedField as _};
 use gpui_kit::component::searchable_list::{SearchableListItem, SearchableVec};
@@ -8,7 +9,7 @@ use gpui_kit::component::select::{Select, SelectEvent, SelectState};
 use gpui_kit::component::switch::Switch;
 use gpui_kit::component::{h_flex, v_flex, WindowExt as _};
 use gpui_kit::{prelude::*, *};
-use posto_backend::format::{self, Formatter};
+use posto_backend::format::{self, Formatter, Trouble};
 use posto_backend::settings;
 
 /// `root` is the open site's, if there is one.
@@ -119,16 +120,46 @@ impl SettingsView {
         let Some(root) = self.root.clone() else {
             return;
         };
-        let saved = run(cx, move |backend| {
-            settings::set_formatter(&backend, &root, formatter).map_err(not_saved)?;
-            format::check(&backend, &root)
+        let saved = run(cx, {
+            let root = root.clone();
+            move |backend| settings::set_formatter(&backend, &root, formatter)
         });
-        report(saved, window, cx);
+        save_and_check(saved, Some(root), window, cx);
     }
 }
 
 fn not_saved(error: String) -> String {
     format!("Could not save settings: {error}")
+}
+
+/// Says so if the setting couldn't be saved, or if the site's formatter doesn't work
+/// with it.
+fn save_and_check(
+    saved: Task<Result<(), String>>,
+    root: Option<String>,
+    window: &mut Window,
+    cx: &mut App,
+) {
+    window
+        .spawn(cx, async move |cx| {
+            let trouble = match (saved.await, root.clone()) {
+                (Err(error), _) => Some(Trouble::Failed(not_saved(error))),
+                (Ok(()), None) => None,
+                (Ok(()), Some(root)) => {
+                    let check = move |backend| format::check(&backend, &root).err();
+                    let Ok(checked) = cx.update(|_, cx| run(cx, check)) else {
+                        return;
+                    };
+                    checked.await
+                }
+            };
+            if let Some(trouble) = trouble {
+                let root = root.unwrap_or_default();
+                cx.update(|window, cx| tell(&trouble, root, window, cx))
+                    .ok();
+            }
+        })
+        .detach();
 }
 
 /// Says so if a change didn't work out.
@@ -160,14 +191,7 @@ impl Render for SettingsView {
                             .checked(formats)
                             .on_change(move |enabled, window, cx| {
                                 let saved = preferences::set_format_on_save(*enabled, cx);
-                                let root = root.clone();
-                                let done = cx.spawn(async move |cx| {
-                                    saved.await.map_err(not_saved)?;
-                                    let Some(root) = root else { return Ok(()) };
-                                    let check = move |backend| format::check(&backend, &root);
-                                    cx.update(|cx| run(cx, check)).await
-                                });
-                                report(done, window, cx);
+                                save_and_check(saved, root.clone(), window, cx);
                             }),
                     )
                     .when(formats && self.root.is_some(), |row| {

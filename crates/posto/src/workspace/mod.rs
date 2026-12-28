@@ -557,6 +557,11 @@ impl Workspace {
                 };
                 self.leave_site(leave, window, cx);
             }
+            SiteEvent::Formatter(trouble) => {
+                if let Some(site) = &self.site {
+                    crate::formatting::tell(trouble, site.read(cx).root(), window, cx);
+                }
+            }
             SiteEvent::Error(error) => notify_error(error.clone(), window, cx),
         }
     }
