@@ -222,7 +222,7 @@ fn programs_of_npm_run_on_windows() {
 #[cfg(unix)]
 mod running {
     use super::*;
-    use crate::save::{save_formatted, save_over, SaveOutcome};
+    use crate::save::{save_formatted, Base, SaveOutcome};
 
     const ITALICS: &str = "sed 's/\\*\\([A-Za-z]*\\)\\*/_\\1_/g'";
 
@@ -236,17 +236,21 @@ mod running {
     #[test]
     fn what_is_saved_is_formatted() {
         let site = ready(ITALICS);
-        let saved = save_formatted(&site.path("a.md"), "Hi\n", "Hi *you*\n");
+        let saved = save_formatted(&site.path("a.md"), &"Hi\n".into(), "Hi *you*\n");
         assert_eq!(saved, Ok(SaveOutcome::Formatted("Hi _you_\n".into())));
         assert_eq!(site.read("a.md"), "Hi _you_\n");
         // The next save starts from there.
-        let saved = save_formatted(&site.path("a.md"), "Hi _you_\n", "Hi *all*\n");
+        let saved = save_formatted(&site.path("a.md"), &"Hi _you_\n".into(), "Hi *all*\n");
         assert_eq!(saved, Ok(SaveOutcome::Formatted("Hi _all_\n".into())));
         // With a change from elsewhere.
         site.write("a.md", "New\n\nHi _all_\n");
-        let base = "Hi _all_\n";
-        let saved = save_over(&site.path("a.md"), base, "Hi _all_\n\n*Bye*\n");
-        assert_eq!(saved, Ok("New\n\nHi _all_\n\n_Bye_\n".into()));
+        let base = Base::from("Hi _all_\n");
+        let saved = save_formatted(&site.path("a.md"), &base, "Hi _all_\n\n*Bye*\n");
+        let merged = SaveOutcome::Merged {
+            text: "New\n\nHi _all_\n\n_Bye_\n".into(),
+            ours: "Hi _all_\n\n_Bye_\n".into(),
+        };
+        assert_eq!(saved, Ok(merged));
     }
 
     #[test]
@@ -281,7 +285,7 @@ mod running {
         ] {
             let site = ready(script);
             let page = "---\ntitle: A\n---\n\n*Hi*\n";
-            let saved = save_formatted(&site.path("a.md"), "Hi\n", page);
+            let saved = save_formatted(&site.path("a.md"), &"Hi\n".into(), page);
             assert_eq!(saved, Ok(SaveOutcome::Saved), "{script}");
             assert_eq!(site.read("a.md"), page, "{script}");
         }

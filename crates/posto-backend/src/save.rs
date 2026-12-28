@@ -1,8 +1,57 @@
 //! Saving a document someone else may have changed since it was read: a pull,
 //! a branch switch, another window or another editor.
+//!
+//! What's written can be another text than the one that was edited, as the site's
+//! formatter makes it. Compared to a formatted file, every line that the formatter
+//! changes looks edited. So a [`Base`] has both texts, and what changed is told from
+//! two that are formatted, or from two that aren't.
 
 use crate::fs::{read_text_file_optional, write_text_file};
 use git2::{merge_file, FileFavor, MergeFileInput, MergeFileOptions};
+use std::sync::{Mutex, PoisonError};
+
+/// What an edited text was made from.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct Base {
+    /// The text before the edits.
+    pub text: String,
+    /// What the file had for it: the same, unless that was formatted.
+    pub disk: String,
+}
+
+impl Base {
+    fn is_formatted(&self) -> bool {
+        self.text != self.disk
+    }
+}
+
+impl<T: Into<String>> From<T> for Base {
+    fn from(text: T) -> Self {
+        let text = text.into();
+        Self {
+            disk: text.clone(),
+            text,
+        }
+    }
+}
+
+/// Three versions of a file to merge.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Versions {
+    pub base: String,
+    pub ours: String,
+    pub theirs: String,
+}
+
+impl Versions {
+    fn merge(&self) -> Option<String> {
+        merge(&self.base, &self.ours, &self.theirs)
+    }
+
+    pub fn merge_over(&self) -> String {
+        merge_over(&self.base, &self.ours, &self.theirs)
+    }
+}
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum SaveOutcome {
@@ -11,83 +60,200 @@ pub enum SaveOutcome {
     /// The file holds this text: what was saved, as the site formats it.
     Formatted(String),
     /// The file had changed elsewhere, in other lines. It now holds both
-    /// changes: this text.
-    Merged(String),
-    /// The same lines changed elsewhere. Nothing was written; the file holds
-    /// this text.
-    Conflict(String),
+    /// changes.
+    Merged {
+        text: String,
+        /// What it would hold without the other change.
+        ours: String,
+    },
+    /// The same lines changed elsewhere. Nothing was written.
+    Conflict {
+        /// What the file holds.
+        disk: String,
+        /// All versions as the site formats them, if it does.
+        formatted: Option<Box<Versions>>,
+    },
+}
+
+impl SaveOutcome {
+    /// What the next edits are made from, if `content` was saved and is still what's
+    /// being edited.
+    pub fn next_base(self, content: &str) -> Base {
+        let disk = match self {
+            Self::Formatted(disk) | Self::Merged { ours: disk, .. } => disk,
+            Self::Saved | Self::Conflict { .. } => return content.into(),
+        };
+        Base {
+            text: content.to_string(),
+            disk,
+        }
+    }
+}
+
+/// What to do when the same lines changed in two places.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum OnConflict {
+    /// Write nothing, for the user to be asked.
+    Ask,
+    /// Take ours for those lines.
+    KeepOurs,
+}
+
+/// How to save.
+#[derive(Clone, Copy, Debug)]
+pub struct Saving {
+    pub on_conflict: OnConflict,
+    /// Whether to format it as the site does, which takes a while.
+    pub format: bool,
+}
+
+/// Held from looking at a file until it's written, by whatever saves one.
+static WRITING: Mutex<()> = Mutex::new(());
+
+/// How often to start over when others keep changing the file.
+const TRIES: usize = 5;
+
+/// Writes `content` if the file still has `disk`. Blocks.
+fn write_over(path: &str, disk: Option<&str>, content: &str) -> Result<bool, String> {
+    let _one = WRITING.lock().unwrap_or_else(PoisonError::into_inner);
+    let now = read_text_file_optional(path.to_string())?;
+    if now.as_deref() != disk {
+        return Ok(false);
+    }
+    if disk != Some(content) {
+        write_text_file(path.to_string(), content.to_string())?;
+    }
+    Ok(true)
 }
 
 /// Writes `content`, which was made by editing `base`. Fails without writing
 /// if what's in the file now can't be read. Blocks.
 pub fn save_text_file(path: &str, base: &str, content: &str) -> Result<SaveOutcome, String> {
-    // A file that is gone is written again, as it always was.
-    let disk = read_text_file_optional(path.to_string())
-        .map_err(|error| format!("{error} It wasn't saved."))?;
-    match disk {
-        Some(disk) if disk == content => Ok(SaveOutcome::Saved),
-        Some(disk) if disk != base => match merge(base, content, &disk) {
-            Some(merged) => {
-                if merged != disk {
-                    write_text_file(path.to_string(), merged.clone())?;
-                }
-                Ok(SaveOutcome::Merged(merged))
-            }
-            None => Ok(SaveOutcome::Conflict(disk)),
-        },
-        _ => write_text_file(path.to_string(), content.to_string()).map(|()| SaveOutcome::Saved),
-    }
+    let saving = Saving {
+        on_conflict: OnConflict::Ask,
+        format: false,
+    };
+    save(path, &base.into(), content, saving)
 }
 
 /// The same with `content` formatted, if the site formats what's saved. Blocks.
-pub fn save_formatted(path: &str, base: &str, content: &str) -> Result<SaveOutcome, String> {
-    let formatted = formatted(path, content.to_string());
-    if formatted == content {
-        return save_text_file(path, base, content);
-    }
-    match save_text_file(path, base, &formatted)? {
-        SaveOutcome::Saved => return Ok(SaveOutcome::Formatted(formatted)),
-        SaveOutcome::Conflict(_) => {}
-        outcome => return Ok(outcome),
-    }
-    // Formatting changes more lines than the edit did, which may be all there is to
-    // the conflict.
-    match save_text_file(path, base, content)? {
-        SaveOutcome::Merged(merged) => {
-            let text = self::formatted(path, merged.clone());
-            if text != merged {
-                write_text_file(path.to_string(), text.clone())?;
+pub fn save_formatted(path: &str, base: &Base, content: &str) -> Result<SaveOutcome, String> {
+    let saving = Saving {
+        on_conflict: OnConflict::Ask,
+        format: true,
+    };
+    save(path, base, content, saving)
+}
+
+/// Saves text. Blocks.
+pub fn save(path: &str, base: &Base, content: &str, saving: Saving) -> Result<SaveOutcome, String> {
+    save_with(path, base, content, saving, &|disk, formatted| {
+        let versions = Versions {
+            base: base.text.clone(),
+            ours: content.to_string(),
+            theirs: disk.to_string(),
+        };
+        let clean = formatted.and_then(Versions::merge);
+        clean.or_else(|| versions.merge()).or_else(|| {
+            let keeps = saving.on_conflict == OnConflict::KeepOurs;
+            keeps.then(|| formatted.unwrap_or(&versions).merge_over())
+        })
+    })
+}
+
+/// How to put edits in what the file has now, which is the first argument. The other
+/// has all versions formatted, if the site does that. `None` for a conflict.
+pub type Merge<'a> = &'a dyn Fn(&str, Option<&Versions>) -> Option<String>;
+
+/// Saves what `merge` can merge. Blocks.
+pub fn save_with(
+    path: &str,
+    base: &Base,
+    content: &str,
+    saving: Saving,
+    merge: Merge,
+) -> Result<SaveOutcome, String> {
+    let format = |text: &str| saving.format.then(|| try_format(path, text)).flatten();
+    // Before looking at the file, as it can take a while.
+    let formatted = format(content);
+    let ours = formatted.as_deref().unwrap_or(content);
+    for _ in 0..TRIES {
+        // A file that is gone is written again, as it always was.
+        let disk = read_text_file_optional(path.to_string())
+            .map_err(|error| format!("{error} It wasn't saved."))?;
+        let known = [&base.disk, content, ours];
+        let Some(disk) = disk.as_deref().filter(|disk| !known.contains(disk)) else {
+            if write_over(path, disk.as_deref(), ours)? {
+                return Ok(match formatted {
+                    Some(text) if text != content => SaveOutcome::Formatted(text),
+                    _ => SaveOutcome::Saved,
+                });
             }
-            Ok(SaveOutcome::Merged(text))
+            continue;
+        };
+        let versions = formatted.as_ref().and_then(|ours| {
+            Some(Versions {
+                base: match base.is_formatted() {
+                    true => base.disk.clone(),
+                    false => format(&base.disk)?,
+                },
+                ours: ours.clone(),
+                theirs: format(disk)?,
+            })
+        });
+        let Some(merged) = merge(disk, versions.as_ref()) else {
+            return Ok(SaveOutcome::Conflict {
+                disk: disk.to_string(),
+                formatted: versions.map(Box::new),
+            });
+        };
+        let text = format(&merged).unwrap_or(merged);
+        if write_over(path, Some(disk), &text)? {
+            return Ok(SaveOutcome::Merged {
+                text,
+                ours: ours.to_string(),
+            });
         }
-        outcome => Ok(outcome),
+    }
+    Err(format!("{path} keeps changing, so it wasn't saved."))
+}
+
+/// Formats a file that was saved without that, unless it changes meanwhile. For when
+/// saving can't wait. Blocks.
+pub fn tidy(path: &str) {
+    tidy_while(path, &|| true);
+}
+
+/// The same, as long as `goes_on` says so. Blocks.
+pub fn tidy_while(path: &str, goes_on: &dyn Fn() -> bool) {
+    let Ok(Some(disk)) = read_text_file_optional(path.to_string()) else {
+        return;
+    };
+    if let Some(text) = try_format(path, &disk).filter(|text| *text != disk) {
+        if !goes_on() {
+            return;
+        }
+        if let Err(error) = write_over(path, Some(&disk), &text) {
+            eprintln!("could not format {path}: {error}");
+        }
     }
 }
 
-/// The same, when there's no one to ask: where both changed the same lines,
-/// `content` has them. Returns what the file has now.
-pub fn save_over(path: &str, base: &str, content: &str) -> Result<String, String> {
-    match save_formatted(path, base, content)? {
-        SaveOutcome::Saved => Ok(content.to_string()),
-        SaveOutcome::Formatted(text) | SaveOutcome::Merged(text) => Ok(text),
-        SaveOutcome::Conflict(disk) => {
-            let merged = formatted(path, merge_over(base, content, &disk));
-            write_text_file(path.to_string(), merged.clone())?;
-            Ok(merged)
-        }
-    }
-}
-
-/// `content` as the site has files at `path` formatted. Phones can't run a
-/// formatter. Blocks.
-pub fn formatted(path: &str, content: String) -> String {
+/// `content` as the site has files at `path` formatted. `None` if it has no formatter
+/// or that failed, and on phones, which can't run one. Blocks.
+pub fn try_format(path: &str, content: &str) -> Option<String> {
     #[cfg(feature = "desktop")]
-    return crate::format::formatted(path, content);
+    return crate::format::try_format(path, content);
     #[cfg(not(feature = "desktop"))]
     {
-        let _ = path;
-        content
+        let _ = (path, content);
+        None
     }
+}
+
+/// The same, or `content` as it is. Blocks.
+pub fn formatted(path: &str, content: String) -> String {
+    try_format(path, &content).unwrap_or(content)
 }
 
 /// The same for several files, by their paths. Blocks.
@@ -172,7 +338,13 @@ mod tests {
         let ours = BASE.replace("title: One", "title: Two");
         let both = ours.replace("Third.", "Third, pulled.");
         let saved = save_text_file(&path, BASE, &ours).unwrap();
-        assert_eq!(saved, SaveOutcome::Merged(both.clone()));
+        assert_eq!(
+            saved,
+            SaveOutcome::Merged {
+                text: both.clone(),
+                ours
+            }
+        );
         assert_eq!(std::fs::read_to_string(&path).unwrap(), both);
     }
 
@@ -181,7 +353,13 @@ mod tests {
         let theirs = BASE.replace("First.", "Theirs.");
         let (_dir, path) = file(&theirs);
         let saved = save_text_file(&path, BASE, &BASE.replace("First.", "Ours.")).unwrap();
-        assert_eq!(saved, SaveOutcome::Conflict(theirs.clone()));
+        assert_eq!(
+            saved,
+            SaveOutcome::Conflict {
+                disk: theirs.clone(),
+                formatted: None
+            }
+        );
         assert_eq!(std::fs::read_to_string(&path).unwrap(), theirs);
     }
 
@@ -191,7 +369,12 @@ mod tests {
             .replace("First.", "Theirs.")
             .replace("Third.", "Third, pulled.");
         let (_dir, path) = file(&theirs);
-        save_over(&path, BASE, &BASE.replace("First.", "Ours.")).unwrap();
+        let saving = Saving {
+            on_conflict: OnConflict::KeepOurs,
+            format: false,
+        };
+        let ours = BASE.replace("First.", "Ours.");
+        save(&path, &BASE.into(), &ours, saving).unwrap();
         assert_eq!(
             std::fs::read_to_string(&path).unwrap(),
             theirs.replace("Theirs.", "Ours.")

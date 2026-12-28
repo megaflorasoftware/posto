@@ -43,13 +43,13 @@
 
 use crate::data_entries::{
     delete_data_document_entry, gone_message, merge_data_documents, save_data_document,
-    save_data_document_over, whole_entry, MergedDocument,
+    whole_entry, MergedDocument,
 };
 use crate::entry_files::{moves_with, rename_entry};
 use crate::file_paths::{is_at_or_below, move_entry, moved_key, moved_path};
 use crate::form::FormChange;
 use entry::{OpenEntry, Trail};
-use posto_backend::save::{merge_over, save_formatted, SaveOutcome};
+use posto_backend::save::{merge_over, Base, OnConflict, SaveOutcome, Saving, Versions};
 use posto_core::project::entry_identity::EntryProblem;
 use posto_core::project::entry_merge::Both;
 use posto_core::{DataEntryRef, FileEntry};
@@ -130,8 +130,8 @@ pub enum StepKind {
     Write {
         path: String,
         content: String,
-        /// The text on disk that `content` was made from.
-        base: Option<String>,
+        /// What `content` was made from.
+        base: Option<Base>,
         /// The entry that was edited, if the file is a data document.
         entry: Option<DataEntryRef>,
     },
@@ -174,12 +174,19 @@ pub enum StepOutput {
     Text(String),
     /// The write was formatted, and this is what the file holds.
     Formatted(String),
-    /// The file had changed elsewhere; a write kept that change too, and this
-    /// is what the file holds.
-    Merged(String),
-    /// The file had changed elsewhere in the same lines, to this. Nothing was
+    /// The file had changed elsewhere; a write kept that change too, and `text`
+    /// is what the file holds. It would hold `ours` without the change.
+    Merged {
+        text: String,
+        ours: String,
+    },
+    /// The file had changed elsewhere in the same lines, to `disk`. Nothing was
     /// written.
-    Conflict(String),
+    Conflict {
+        disk: String,
+        /// All versions as the site formats them, if it does.
+        formatted: Option<Box<Versions>>,
+    },
     /// What exclusive work moved and removed.
     Changed(FileChanges),
 }
@@ -200,8 +207,10 @@ impl Step {
             } => save(path, base, content, entry.as_ref()).map(|outcome| match outcome {
                 SaveOutcome::Saved => StepOutput::Done,
                 SaveOutcome::Formatted(text) => StepOutput::Formatted(text),
-                SaveOutcome::Merged(merged) => StepOutput::Merged(merged),
-                SaveOutcome::Conflict(disk) => StepOutput::Conflict(disk),
+                SaveOutcome::Merged { text, ours } => StepOutput::Merged { text, ours },
+                SaveOutcome::Conflict { disk, formatted } => {
+                    StepOutput::Conflict { disk, formatted }
+                }
             }),
             StepKind::Write { path, content, .. } => {
                 fs::write_text_file(path.clone(), content.clone()).map(|()| StepOutput::Done)
@@ -222,32 +231,50 @@ impl Step {
 /// Writes `content`, which was made by editing `base`. Blocks.
 pub fn save(
     path: &str,
-    base: &str,
+    base: &Base,
     content: &str,
     entry: Option<&DataEntryRef>,
 ) -> Result<SaveOutcome, String> {
-    let whole = whole_entry(path, [base, content]);
-    match entry.or(whole.as_ref()) {
-        Some(entry) => save_data_document(path, base, content, entry),
-        None => save_formatted(path, base, content),
+    let saving = Saving {
+        on_conflict: OnConflict::Ask,
+        format: true,
+    };
+    save_any(path, base, content, entry, saving).map(|(outcome, _)| outcome)
+}
+
+/// The same at once, when there's no one to ask: where both changed the same,
+/// `content` has it. It isn't formatted, which can take too long. Returns what the
+/// next edits are made from. Blocks.
+pub fn save_over(
+    path: &str,
+    base: &Base,
+    content: &str,
+    entry: Option<&DataEntryRef>,
+) -> Result<Base, String> {
+    let saving = Saving {
+        on_conflict: OnConflict::KeepOurs,
+        format: false,
+    };
+    match save_any(path, base, content, entry, saving)? {
+        (_, true) => Err(gone_message(path)),
+        (outcome, false) => Ok(outcome.next_base(content)),
     }
 }
 
-/// The same, when there's no one to ask: where both changed the same,
-/// `content` has it. Returns what the file has now. Blocks.
-pub fn save_over(
+fn save_any(
     path: &str,
-    base: &str,
+    base: &Base,
     content: &str,
     entry: Option<&DataEntryRef>,
-) -> Result<String, String> {
-    let whole = whole_entry(path, [base, content]);
+    saving: Saving,
+) -> Result<(SaveOutcome, bool), String> {
+    let whole = whole_entry(path, [&base.text, content]);
     match entry.or(whole.as_ref()) {
-        Some(entry) => match save_data_document_over(path, base, content, entry)? {
-            Some(merged) if merged.gone => Err(gone_message(path)),
-            merged => Ok(merged.map_or_else(|| content.to_string(), |merged| merged.text)),
-        },
-        None => posto_backend::save::save_over(path, base, content),
+        Some(entry) => save_data_document(path, base, content, entry, saving),
+        None => {
+            let outcome = posto_backend::save::save(path, base, content, saving)?;
+            Ok((outcome, false))
+        }
     }
 }
 
@@ -359,6 +386,7 @@ enum Op {
 struct Conflict {
     ours: String,
     disk: String,
+    formatted: Option<Box<Versions>>,
     entry: Option<DataEntryRef>,
 }
 
@@ -367,7 +395,7 @@ struct Conflict {
 pub struct Unwritten {
     pub path: String,
     pub content: String,
-    pub base: Option<String>,
+    pub base: Option<Base>,
     pub entry: Option<DataEntryRef>,
 }
 
@@ -383,9 +411,9 @@ pub struct CurrentFile {
     /// The open file's content as last read from or written to disk. Content
     /// still differing after a flush couldn't be saved.
     saved_content: String,
-    /// By path, the text on disk that the latest content was made from, for
-    /// the open file and any still being saved.
-    bases: BTreeMap<String, String>,
+    /// By path, what the latest content was made from, for the open file and any
+    /// still being saved.
+    bases: BTreeMap<String, Base>,
     conflicts: BTreeMap<String, Conflict>,
     save_failed: bool,
     autosave: Option<AutosaveToken>,
@@ -587,7 +615,7 @@ impl CurrentFile {
         let mut writes: Vec<_> = writes
             .into_iter()
             .map(|(path, content, entry)| Unwritten {
-                base: bases.insert(path.clone(), content.clone()),
+                base: bases.insert(path.clone(), content.clone().into()),
                 path,
                 content,
                 entry,
@@ -641,7 +669,8 @@ impl CurrentFile {
             return false;
         }
         let wanted = self.trail.latest(&file.path, wanted);
-        open.is(&wanted, self.bases.get(&file.path))
+        let base = self.bases.get(&file.path).map(|base| &base.disk);
+        open.is(&wanted, base)
     }
 
     fn is_target_open(&self, target: &OpenTarget) -> bool {
@@ -686,13 +715,20 @@ impl CurrentFile {
     /// Settles a [`FileEvent::SaveConflict`]: writes the user's version of the
     /// lines that both changed, or gives up all their edits for what's on disk.
     pub fn resolve_conflict(&mut self, path: &str, keep_ours: bool) {
-        let Some(Conflict { ours, disk, entry }) = self.conflicts.remove(path) else {
+        let Some(conflict) = self.conflicts.remove(path) else {
             return;
         };
+        let Conflict {
+            ours,
+            disk,
+            formatted,
+            entry,
+        } = conflict;
         let current = self.file_path.as_deref() == Some(path);
         match (keep_ours, current) {
             (true, _) => {
                 // Edits may have gone on while the question was open.
+                let formatted = formatted.filter(|_| !current || self.content == ours);
                 let ours = match current {
                     true => self.content.clone(),
                     false => ours,
@@ -701,16 +737,20 @@ impl CurrentFile {
                     true => self.data_entry().cloned(),
                     false => entry,
                 };
-                let base = self.bases.insert(path.to_string(), disk.clone());
-                let base = base.unwrap_or_default();
-                let whole = whole_entry(path, [&base, &ours]);
+                let was = self.bases.insert(path.to_string(), disk.clone().into());
+                let was = was.unwrap_or_default();
+                let base = &was.text;
+                let whole = whole_entry(path, [base, &ours]);
                 let merged = match entry.as_ref().or(whole.as_ref()) {
                     Some(entry) => {
                         let both = Both::KeepOurs;
-                        merge_data_documents(&base, &ours, &disk, entry, both)
+                        merge_data_documents(base, &ours, &disk, entry, both)
                     }
                     None => Some(MergedDocument {
-                        text: merge_over(&base, &ours, &disk),
+                        text: match &formatted {
+                            Some(formatted) => formatted.merge_over(),
+                            None => merge_over(base, &ours, &disk),
+                        },
                         gone: false,
                     }),
                 };
@@ -723,12 +763,12 @@ impl CurrentFile {
                     gone,
                 }) = merged
                 else {
-                    self.bases.insert(path.to_string(), base);
+                    self.bases.insert(path.to_string(), was);
                     let error = format!("{path} can't take these edits.");
                     return self.events.push(failed(error));
                 };
                 let kept = |mut open: OpenEntry| {
-                    open.kept(&base, &disk, &content);
+                    open.kept(base, &disk, &content);
                     open
                 };
                 let mut entry = entry;
@@ -787,9 +827,9 @@ impl CurrentFile {
             return;
         };
         self.conflicts.remove(&path);
-        let base = self.bases.insert(path.clone(), content.clone());
+        let base = self.bases.insert(path.clone(), content.clone().into());
         if let Some(open) = &mut self.entry {
-            open.replaced(base.as_deref(), &content);
+            open.replaced(base.as_ref().map(|base| base.text.as_str()), &content);
         }
         self.follow_key();
         self.saved_content = content.clone();
@@ -1034,21 +1074,26 @@ impl CurrentFile {
         let current = self.file_path.as_deref() == Some(path.as_str());
         if let (Some(entry), Some(base), Ok(output)) = (&entry, self.bases.get(&path), &result) {
             match output {
-                StepOutput::Conflict(_) => {}
-                StepOutput::Merged(merged) => {
-                    self.trail.saved(&path, base, &content, Some(merged), entry)
+                StepOutput::Conflict { .. } => {}
+                StepOutput::Merged { text, .. } => {
+                    let trail = &mut self.trail;
+                    trail.saved(&path, &base.text, &content, Some(text), entry)
                 }
-                _ => self.trail.saved(&path, base, &content, None, entry),
+                _ => {
+                    let trail = &mut self.trail;
+                    trail.saved(&path, &base.text, &content, None, entry)
+                }
             }
         }
         match result {
-            Ok(StepOutput::Conflict(disk)) => {
+            Ok(StepOutput::Conflict { disk, formatted }) => {
                 if current {
                     self.save_failed = true;
                 }
                 let conflict = Conflict {
                     ours: content,
                     disk,
+                    formatted,
                     entry,
                 };
                 // Asked once, however often the save is tried meanwhile.
@@ -1056,7 +1101,7 @@ impl CurrentFile {
                     self.events.push(FileEvent::SaveConflict { path });
                 }
             }
-            Ok(StepOutput::Merged(merged)) => {
+            Ok(StepOutput::Merged { text: merged, ours }) => {
                 self.conflicts.remove(&path);
                 let edited = current && self.content != content;
                 if edited || self.has_queued_save(&path) {
@@ -1066,9 +1111,13 @@ impl CurrentFile {
                         self.saved_content = content.clone();
                         self.save_failed = false;
                     }
-                    self.bases.insert(path.clone(), content);
+                    let base = Base {
+                        text: content,
+                        disk: ours,
+                    };
+                    self.bases.insert(path.clone(), base);
                 } else if current {
-                    self.bases.insert(path.clone(), content);
+                    self.bases.insert(path.clone(), content.into());
                     self.set_content_from_disk(merged.clone());
                 }
                 self.events.push(FileEvent::Saved {
@@ -1083,7 +1132,11 @@ impl CurrentFile {
                     StepOutput::Formatted(text) => text,
                     _ => content.clone(),
                 };
-                self.bases.insert(path.clone(), written.clone());
+                let base = Base {
+                    text: content.clone(),
+                    disk: written.clone(),
+                };
+                self.bases.insert(path.clone(), base);
                 if current {
                     self.saved_content = content;
                     self.save_failed = false;
@@ -1237,7 +1290,8 @@ impl CurrentFile {
         if self.file_path.as_ref() != Some(&target.path) || self.content != content {
             // Typed into the previous file while this one was read.
             self.flush_timer();
-            self.bases.insert(target.path.clone(), content.clone());
+            self.bases
+                .insert(target.path.clone(), content.clone().into());
             self.saved_content = content.clone();
             self.save_failed = false;
             self.edits += 1;
@@ -1267,9 +1321,17 @@ impl CurrentFile {
             return;
         };
         let current = self.file_path.as_deref() == Some(path.as_str());
+        if !current || edits != self.edits || self.reload_blocked() {
+            return;
+        }
         // What the last save left there is no outside change.
-        let known = self.content == content || self.bases.get(&path) == Some(&content);
-        if current && edits == self.edits && !self.reload_blocked() && !known {
+        let is_known = self
+            .bases
+            .get(&path)
+            .is_some_and(|base| base.disk == content);
+        if self.content == content {
+            self.bases.insert(path, content.into());
+        } else if !is_known {
             self.set_content_from_disk(content);
         }
     }

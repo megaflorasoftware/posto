@@ -24,7 +24,7 @@ use std::path::Path;
 use std::process::{Command, Stdio};
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::{mpsc, Mutex, PoisonError, RwLock};
-use std::time::Duration;
+use std::time::{Duration, Instant};
 use tools::Setup;
 
 /// How long a save waits for the formatter.
@@ -78,28 +78,49 @@ fn chosen(backend: &Backend, root: &str) -> Vec<Formatter> {
     }
 }
 
-/// `content` as the site has files at `path` formatted. Blocks.
-pub fn formatted(path: &str, content: String) -> String {
-    let Some((backend, root)) = site_of(path) else {
-        return content;
-    };
+/// `content` as the site has files at `path` formatted, if it does that and nothing
+/// goes wrong. Blocks.
+pub fn try_format(path: &str, content: &str) -> Option<String> {
+    let (backend, root) = site_of(path)?;
     if content.trim().is_empty() || !settings::get_format_on_save(&backend) {
-        return content;
+        return None;
     }
     let mut formatters = chosen(&backend, &root).into_iter();
-    let Some(formatter) = formatters.find(|formatter| formatter.takes(path)) else {
-        return content;
-    };
+    let formatter = formatters.find(|formatter| formatter.takes(path))?;
     let setup = Setup::find(&root, formatter);
     let format = |text: &str| run(&backend, &setup, path, text, SAVE_TIMEOUT);
-    match format_with(&format, path, &content) {
-        Ok(formatted) => formatted,
+    match format_with(&format, path, content) {
+        Ok(formatted) => Some(formatted),
         Err(error) => {
             let label = formatter.label();
             eprintln!("{path} was saved without formatting it with {label}: {error}");
-            content
+            None
         }
     }
+}
+
+/// The same, or `content` as it is. Blocks.
+pub fn formatted(path: &str, content: String) -> String {
+    try_format(path, &content).unwrap_or(content)
+}
+
+/// When formatting has to be done, for all of it.
+static LIMIT: Mutex<Option<Instant>> = Mutex::new(None);
+
+/// While this is there, formatters are stopped at the time it was made with.
+pub struct Limit(());
+
+impl Drop for Limit {
+    fn drop(&mut self) {
+        *LIMIT.lock().unwrap_or_else(PoisonError::into_inner) = None;
+    }
+}
+
+/// Stops formatters after `time`, those that are running included. For when something
+/// can't wait longer, such as quitting.
+pub fn limit(time: Duration) -> Limit {
+    *LIMIT.lock().unwrap_or_else(PoisonError::into_inner) = Some(Instant::now() + time);
+    Limit(())
 }
 
 /// The same for several files, by their paths. Blocks.
@@ -265,9 +286,16 @@ fn run(
     std::thread::spawn(move || input.map(|mut input| input.write_all(text.as_bytes())));
     let (sender, receiver) = mpsc::channel();
     std::thread::spawn(move || sender.send(child.wait_with_output()));
-    let output = match receiver.recv_timeout(timeout) {
-        Ok(output) => output.map_err(|error| format!("{label} failed: {error}"))?,
-        Err(_) => {
+    let timeout = Instant::now() + timeout;
+    let output = loop {
+        let limit = *LIMIT.lock().unwrap_or_else(PoisonError::into_inner);
+        let end = limit.map_or(timeout, |limit| limit.min(timeout));
+        let left = end.saturating_duration_since(Instant::now());
+        // The limit can come while it runs.
+        if let Ok(output) = receiver.recv_timeout(left.min(Duration::from_millis(50))) {
+            break output.map_err(|error| format!("{label} failed: {error}"))?;
+        }
+        if left.is_zero() {
             kill_process_tree(id);
             return Err(format!("{label} took too long"));
         }

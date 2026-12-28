@@ -3,14 +3,19 @@
 use crate::backend::run;
 use gpui_kit::{Context, EventEmitter, Task};
 use posto_backend::fs::write_text_file;
+use posto_backend::save::{tidy, Base};
 use posto_backend::Backend;
 use posto_engine::current_file::{
     save_over, AutosaveToken, CurrentFile, FileChanges, FileEvent, RequestId, Step, StepKind,
     StepOutput, StepResult, Unwritten, AUTOSAVE_DELAY,
 };
 use posto_engine::form::FormChange;
-use std::collections::HashMap;
+use std::collections::BTreeMap;
 use std::sync::{Arc, Mutex, PoisonError};
+use std::time::Duration;
+
+/// How long formatting may take when the window or the app closes.
+const LAST_FORMATTING: Duration = Duration::from_secs(2);
 
 type Work = Box<dyn FnOnce(Backend) -> FileChanges + Send>;
 
@@ -212,6 +217,8 @@ impl FileSession {
     /// later to save it in.
     fn save_now(&mut self) {
         self.autosave = None;
+        // A save that's running has to be done before anything else can be written.
+        let _limit = posto_backend::format::limit(LAST_FORMATTING);
         let mut disk = self.disk.lock().unwrap_or_else(PoisonError::into_inner);
         if !std::mem::replace(&mut disk.open, false) {
             return;
@@ -220,9 +227,8 @@ impl FileSession {
         if let Some((id, result)) = disk.done.take() {
             self.file.finish(id, result);
         }
-        // What each file has by then, as formatting can make it something else than
-        // what the next write takes it for.
-        let mut written: HashMap<String, String> = HashMap::new();
+        // What the next write to the same file is made from.
+        let mut written: BTreeMap<String, Base> = BTreeMap::new();
         for write in self.file.unwritten() {
             let Unwritten {
                 path,
@@ -235,12 +241,16 @@ impl FileSession {
             let base = written.remove(&path).or(base);
             let saved = match &base {
                 Some(base) => save_over(&path, base, &content, entry.as_ref()),
-                None => write_text_file(path.clone(), content.clone()).map(|()| content),
+                None => write_text_file(path.clone(), content.clone()).map(|()| content.into()),
             };
             match saved {
-                Ok(text) => drop(written.insert(path, text)),
+                Ok(base) => drop(written.insert(path, base)),
                 Err(error) => log::error!("could not save {path}: {error}"),
             }
+        }
+        // Now that nothing can be lost any more.
+        for path in written.keys() {
+            tidy(path);
         }
     }
 }

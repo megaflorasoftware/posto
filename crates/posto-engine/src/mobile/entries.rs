@@ -4,7 +4,7 @@
 use super::EntryPlace;
 use crate::data_entries::{
     create_data_document_entry, delete_data_document_entry, document_format, gone_message,
-    save_data_document_over, whole_entry, MergedDocument,
+    save_data_document, whole_entry,
 };
 use crate::entry_files::{self, deletion, rename_entries, translation_renames};
 use crate::file_actions::{
@@ -18,7 +18,7 @@ use crate::new_file::{
     NewFile, NewFileSite,
 };
 use crate::page_links::{broken_links_text, linked_from, plan_link_updates, LinkPlan, LinkedSite};
-use posto_backend::save::{merge_over, save_text_file, SaveOutcome};
+use posto_backend::save::{save, Base, OnConflict, SaveOutcome, Saving};
 use posto_backend::{fs, NativeIo};
 use posto_core::project::data_document::parse_data_document;
 use posto_core::project::detect::detect_project;
@@ -115,18 +115,25 @@ pub fn form_fields(
 /// page, but the user's edit wins in the lines that both changed. Returns what
 /// the file has now.
 pub fn save_file(path: String, base: String, content: String) -> Result<String, String> {
-    if let Some(whole) = whole_entry(&path, [&base, &content]) {
-        let merged = save_data_document_over(&path, &base, &content, &whole)?;
-        return Ok(merged.map_or(content, |merged| merged.text));
-    }
-    match save_text_file(&path, &base, &content)? {
-        SaveOutcome::Saved => Ok(content),
-        SaveOutcome::Formatted(text) | SaveOutcome::Merged(text) => Ok(text),
-        SaveOutcome::Conflict(disk) => {
-            let merged = merge_over(&base, &content, &disk);
-            fs::write_text_file(path, merged.clone())?;
-            Ok(merged)
-        }
+    let whole = whole_entry(&path, [&base, &content]);
+    let outcome = match whole {
+        Some(whole) => save_data_document(&path, &base.into(), &content, &whole, SAVING)?.0,
+        None => save(&path, &base.into(), &content, SAVING)?,
+    };
+    Ok(text_of(outcome, content))
+}
+
+/// There's no one to ask on phones, and nothing to format with.
+const SAVING: Saving = Saving {
+    on_conflict: OnConflict::KeepOurs,
+    format: false,
+};
+
+/// What the file has after `content` was saved.
+fn text_of(outcome: SaveOutcome, content: String) -> String {
+    match outcome {
+        SaveOutcome::Formatted(text) | SaveOutcome::Merged { text, .. } => text,
+        SaveOutcome::Saved | SaveOutcome::Conflict { .. } => content,
     }
 }
 
@@ -159,12 +166,14 @@ pub fn save_data_entry(
         text: Some(text.to_string()),
         edited,
     };
-    let saved = save_data_document_over(&path, &base, &content, &entry)?;
-    let mut found = known(entry, &base, true).find(&path, &content);
+    let base = Base::from(base);
+    let (saved, gone) = save_data_document(&path, &base, &content, &entry, SAVING)?;
+    let mut found = known(entry, &base.text, true).find(&path, &content);
     let given_entry = found.clone().ok();
     let content = match saved {
-        None => content,
-        Some(MergedDocument { text, gone }) => {
+        SaveOutcome::Saved => content,
+        saved => {
+            let text = text_of(saved, content.clone());
             found = match gone {
                 true => Err(gone_message(&path)),
                 false => found.and_then(|entry| known(entry, &content, false).find(&path, &text)),

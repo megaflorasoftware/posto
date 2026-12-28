@@ -7,7 +7,9 @@
 
 use crate::date_values::js_trim;
 use crate::form_model::writable;
-use posto_backend::save::{formatted, merge, merge_over, save_formatted, SaveOutcome};
+use posto_backend::save::{
+    formatted, merge, merge_over, save_with, Base, OnConflict, SaveOutcome, Saving, Versions,
+};
 use posto_core::document::EditableDoc;
 use posto_core::js::scalar_string;
 use posto_core::project::data_document::{
@@ -20,6 +22,7 @@ use posto_core::project::entry_merge::{entry_edits, Both};
 use posto_core::schema::filename::new_entry_values;
 use posto_core::{Collection, DataEntryRef, DataFormat, Field, FileEntry, PathSegment};
 use serde_json::{Map, Value};
+use std::cell::Cell;
 use std::collections::HashSet;
 
 /// The data-document parser's name for a collection's format.
@@ -436,47 +439,33 @@ pub(crate) fn whole_entry(path: &str, versions: [&str; 2]) -> Option<DataEntryRe
     })
 }
 
-/// Saves a data document edited from `base`, as [`save_formatted`] does. Blocks.
+/// Saves a data document edited from `base`, by what it says. Also tells whether an
+/// entry that was edited is gone. Blocks.
 pub fn save_data_document(
     path: &str,
-    base: &str,
+    base: &Base,
     content: &str,
     entry: &DataEntryRef,
-) -> Result<SaveOutcome, String> {
-    let disk = match posto_backend::fs::read_text_file(path.to_string()) {
-        Ok(disk) if disk != base && disk != content => disk,
-        _ => return save_formatted(path, base, content),
+    saving: Saving,
+) -> Result<(SaveOutcome, bool), String> {
+    let gone = Cell::new(false);
+    let both = match saving.on_conflict {
+        OnConflict::Ask => Both::Ask,
+        OnConflict::KeepOurs => Both::KeepOurs,
     };
-    match merge_data_documents(base, content, &disk, entry, Both::Ask) {
-        Some(MergedDocument { text, .. }) => {
-            let text = formatted(path, text);
-            replace_document(path, &disk, &text)?;
-            Ok(SaveOutcome::Merged(text))
+    // Values are the same however they're formatted, so that isn't needed here.
+    let merge = |disk: &str, _: Option<&Versions>| {
+        let merged = merge_data_documents(&base.text, content, disk, entry, both)?;
+        gone.set(merged.gone);
+        Some(merged.text)
+    };
+    let outcome = save_with(path, base, content, saving, &merge)?;
+    if saving.on_conflict == OnConflict::KeepOurs {
+        if let SaveOutcome::Conflict { .. } = outcome {
+            return Err(format!("{path} can't take these edits."));
         }
-        None => Ok(SaveOutcome::Conflict(disk)),
     }
-}
-
-/// The same, when there's no one to ask. Returns what the file has now, unless
-/// that's exactly `content`. Blocks.
-pub fn save_data_document_over(
-    path: &str,
-    base: &str,
-    content: &str,
-    entry: &DataEntryRef,
-) -> Result<Option<MergedDocument>, String> {
-    let disk = match save_data_document(path, base, content, entry)? {
-        SaveOutcome::Saved => return Ok(None),
-        SaveOutcome::Formatted(text) | SaveOutcome::Merged(text) => {
-            return Ok(Some(MergedDocument { text, gone: false }))
-        }
-        SaveOutcome::Conflict(disk) => disk,
-    };
-    let mut merged = merge_data_documents(base, content, &disk, entry, Both::KeepOurs)
-        .ok_or_else(|| format!("{path} can't take these edits."))?;
-    merged.text = formatted(path, merged.text);
-    replace_document(path, &disk, &merged.text)?;
-    Ok(Some(merged))
+    Ok((outcome, gone.get()))
 }
 
 pub(crate) fn gone_message(path: &str) -> String {

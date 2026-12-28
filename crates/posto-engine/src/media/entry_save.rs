@@ -4,7 +4,7 @@
 
 use super::image_library_metadata::{edit_value_at_path, metadata_extension, value_at_path};
 use posto_backend::fs::read_text_file_optional;
-use posto_backend::save::{save_formatted, SaveOutcome};
+use posto_backend::save::{save_text_file, SaveOutcome};
 use posto_core::document::EditableDoc;
 use posto_core::frontmatter::SetOptions;
 use posto_core::project::data_document::{
@@ -111,7 +111,8 @@ pub fn edited_entry(
 }
 
 /// Saves an entry whose values were `base` before they were edited. Fails
-/// without writing if its file can't be read or written. Blocks.
+/// without writing if its file can't be read or written. Blocks, but not for long: it
+/// isn't formatted, which is for [`posto_backend::save::tidy`] to do afterwards.
 pub fn save_entry(
     path: &str,
     base: &Map<String, Value>,
@@ -127,8 +128,8 @@ pub fn save_entry(
     if text == disk {
         return Ok(EntrySaved::Saved);
     }
-    Ok(match save_formatted(path, &disk, &text)? {
-        SaveOutcome::Conflict(_) => EntrySaved::Conflict,
+    Ok(match save_text_file(path, &disk, &text)? {
+        SaveOutcome::Conflict { .. } => EntrySaved::Conflict,
         _ => EntrySaved::Saved,
     })
 }

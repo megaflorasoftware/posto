@@ -44,13 +44,19 @@ impl Disk {
             } => {
                 match (self.files.get(path), base) {
                     (None, _) => self.resurrections.push(path.clone()),
-                    (Some(disk), Some(base)) if disk != base && disk != content => {
-                        return Ok(match merge(base, content, disk) {
+                    (Some(disk), Some(base)) if *disk != base.disk && disk != content => {
+                        return Ok(match merge(&base.text, content, disk) {
                             Some(merged) => {
                                 self.files.insert(path.clone(), merged.clone());
-                                StepOutput::Merged(merged)
+                                StepOutput::Merged {
+                                    text: merged,
+                                    ours: content.clone(),
+                                }
                             }
-                            None => StepOutput::Conflict(disk.clone()),
+                            None => StepOutput::Conflict {
+                                disk: disk.clone(),
+                                formatted: None,
+                            },
                         });
                     }
                     _ => {}
@@ -929,7 +935,10 @@ fn quitting_saves_over_the_text_each_edit_was_made_from() {
     let writes = file.unwritten();
     let bases: Vec<_> = writes
         .iter()
-        .map(|write| (write.base.as_deref(), write.content.as_str()))
+        .map(|write| {
+            let base = write.base.as_ref().map(|base| base.text.as_str());
+            (base, write.content.as_str())
+        })
         .collect();
     assert_eq!(bases, [(Some("0"), "1"), (Some("1"), "2")]);
 }

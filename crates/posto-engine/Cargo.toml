@@ -17,5 +17,7 @@ url = "2"
 chrono = { version = "0.4", default-features = false, features = ["clock", "std"] }
 
 [dev-dependencies]
+posto-backend = { workspace = true, features = ["desktop"] }
+tokio = { version = "1", features = ["macros", "rt-multi-thread"] }
 tempfile.workspace = true
 git2 = "0.21.0"
