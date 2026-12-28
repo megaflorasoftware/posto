@@ -43,7 +43,7 @@ pub fn own_meaning(text: &str) -> Option<Vec<String>> {
     static EXTENSIONS: LazyLock<Regex> =
         LazyLock::new(|| Regex::new(r"\{::[^}]*[^}/]\}[\s\S]*?\{:/[^}]*\}").expect("a pattern"));
     static RULE: LazyLock<Regex> = LazyLock::new(|| {
-        Regex::new(r"^ {0,3}(?:(?:\*[ \t]*){3,}|(?:-[ \t]*){3,}|(?:_[ \t]*){3,})$")
+        Regex::new(r"^(?:[ \t]*>)* {0,3}(?:(?:\*[ \t]*){3,}|(?:-[ \t]*){3,}|(?:_[ \t]*){3,})$")
             .expect("a pattern")
     });
     let (text, mut found) = without_code(text);
@@ -60,7 +60,12 @@ pub fn own_meaning(text: &str) -> Option<Vec<String>> {
                 && !pair[0].trim().is_empty()
                 && !pair[0].contains('|')
     });
-    if is_mixed || OTHERS.is_match(text) {
+    let is_inside = |line: &str| line.starts_with("    ") || line.starts_with('\t');
+    // It's code there, and text to others.
+    let is_defined = lines.windows(2).any(|pair| {
+        DEFINITIONS.is_match(pair[0]) && is_inside(pair[1]) && !pair[1].trim().is_empty()
+    });
+    if is_mixed || is_defined || OTHERS.is_match(text) {
         return None;
     }
     let extensions = EXTENSIONS.find_iter(text);
@@ -68,21 +73,21 @@ pub fn own_meaning(text: &str) -> Option<Vec<String>> {
     // What's right below these is part of them there.
     let is_quote = |line: &str| line.trim_start().starts_with('>');
     let is_item = |line: &str| NUMBERED.is_match(line) || DOTTED.is_match(line);
-    let is_inside = |line: &str| line.starts_with("    ") || line.starts_with('\t');
     let is_block = |line: &str| line.starts_with("```") || line.starts_with(['~', '#', '<', '>']);
     let joined = lines.windows(2).filter(|pair| {
         let (above, line) = (pair[0], pair[1]);
         let is_text = !above.trim().is_empty() && !line.trim().is_empty();
         let is_code = is_inside(above) && !is_inside(line);
+        let is_below_text = !above.trim_matches([' ', '\t', '>']).is_empty();
         is_text
-            && (RULE.is_match(line)
+            && (RULE.is_match(line) && is_below_text
                 || is_quote(above) && !is_quote(line)
                 || is_code && !is_item(above) && !is_item(line)
                 || is_block(line) && (is_item(above) || above.starts_with([' ', ':']))
                 || is_item(line) && above.starts_with(':'))
     });
     found.push(joined.count().to_string());
-    // A comment in a text is part of it, with what's below.
+    // A comment in a text is part of it, with what's below. So is one that a text starts with.
     found.extend(COMMENTS.find_iter(text).map(|comment| {
         let above = text[..comment.start()].trim_end_matches([' ', '\t']);
         let above = above.strip_suffix('\n').unwrap_or(above);
@@ -97,7 +102,15 @@ pub fn own_meaning(text: &str) -> Option<Vec<String>> {
             .next()
             .is_some_and(|line| !line.trim().is_empty());
         let is_inside = has_above && !above.ends_with('\n') && has_below;
-        is_inside.to_string()
+        let mut rest = text[comment.end()..]
+            .lines()
+            .map(|line| !line.trim().is_empty());
+        let is_first = text[..comment.start()]
+            .rsplit('\n')
+            .next()
+            .is_some_and(|line| line.trim().is_empty());
+        let goes_on = is_first && rest.next() == Some(true) && rest.next() == Some(true);
+        format!("{is_inside} {goes_on}")
     }));
     found.push(DEFINITIONS.find_iter(text).count().to_string());
     // HTML at the start of a line isn't in the text above it.

@@ -104,6 +104,10 @@ impl Reader<'_> {
         } else if rest.starts_with("//") {
             length = line;
             self.add(rest[..line].trim_end(), false, true);
+            // All that comes after it in its line is part of it.
+            if line < rest.len() {
+                self.meaning.push(ENDS);
+            }
             self.has_break = true;
         } else if let Some(end) = rest
             .strip_prefix("/*")
@@ -217,6 +221,8 @@ mod tests {
             ("a._b", "a.\\_b"),
             ("const b = 2\n  return a\n}", "const b = 2 return a }"),
             ("a // b\nc", "a // b c"),
+            ("a // b\n", "a // b"),
+            ("// a\n// b", "// a // b"),
             ("`\n* a\n`", "`\n- a\n`"),
             ("'a  b'", "'a b'"),
             ("a * b * c", "a _ b _ c"),

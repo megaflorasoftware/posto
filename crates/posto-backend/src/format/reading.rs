@@ -75,6 +75,8 @@ pub struct Dialect {
     /// Jekyll's. It takes some for the same that others tell apart, and the other way
     /// around.
     pub is_kramdown: bool,
+    /// Hugo's. Before 0.150, the signs in a heading are part of its address.
+    pub is_hugo: bool,
 }
 
 /// Signs that are written as `&#8217;`, which are part of the address of a heading.
@@ -236,9 +238,10 @@ fn meaning_of_code(language: &str, meta: &str, code: &str) -> String {
 
 /// With space as something else, so that all of it counts.
 fn exactly(text: &str) -> String {
-    text.replace(' ', "\u{4}")
-        .replace('\n', "\u{5}")
-        .replace('\t', "\u{6}")
+    // Not the signs that are between the parts of code.
+    text.replace(' ', "\u{6}")
+        .replace('\n', "\u{7}")
+        .replace('\t', "\u{8}")
 }
 
 /// With one space wherever there is any.
@@ -255,6 +258,10 @@ fn outline(node: &Node, source: &str, dialect: Dialect) -> (String, Vec<String>)
     outline.definitions.sort_unstable();
     outline.definitions.append(&mut outline.notes);
     outline.definitions.push(outline.code);
+    // What isn't a break to this parser can be one to others, as after an address.
+    let slashes = source.lines().filter(|line| line.ends_with('\\')).count();
+    let others = slashes.saturating_sub(outline.breaks);
+    outline.definitions.push(others.to_string());
     (spaced(&outline.text), outline.definitions)
 }
 
@@ -262,6 +269,10 @@ struct Outline<'a> {
     source: &'a str,
     is_mdc: bool,
     is_kramdown: bool,
+    is_hugo: bool,
+    is_in_heading: bool,
+    /// How many lines end with a `\` that breaks them.
+    breaks: usize,
     /// Whether each item of a list can have paragraphs or not, by itself. So it is in
     /// Jekyll, and in Hugo next to a list of definitions.
     is_by_item: bool,
@@ -341,6 +352,9 @@ impl<'a> Outline<'a> {
             source,
             is_mdc: dialect.is_mdc,
             is_kramdown,
+            is_hugo: dialect.is_hugo,
+            is_in_heading: false,
+            breaks: 0,
             is_by_item: is_kramdown || DEFINITIONS.is_match(source),
             text: String::new(),
             definitions: Vec::new(),
@@ -357,9 +371,12 @@ impl<'a> Outline<'a> {
     }
 
     /// The sign of a marked text where that counts: Jekyll doesn't take `_` for one inside a
-    /// word, and turns quotes by what's next to them.
+    /// word, and turns quotes by what's next to them. For Hugo, see [`Dialect`].
     fn own_sign(&self, node: &Node) -> &'a str {
         let written = self.written(node);
+        if self.is_hugo && self.is_in_heading {
+            return written.get(..1).unwrap_or_default();
+        }
         let Some(place) = node.position().filter(|_| self.is_kramdown) else {
             return "";
         };
@@ -439,7 +456,8 @@ impl<'a> Outline<'a> {
         match code.trim() {
             // Prettier writes a space at the end of a line as `{" "}`.
             "" | "\" \"" | "' '" => self.text.push(' '),
-            code => {
+            // A comment can need the line that ends after it.
+            _ => {
                 let code = exactly(&meaning(code));
                 self.text += &format!("\u{1}{{\u{2}{code}\u{3}");
             }
@@ -506,10 +524,12 @@ impl<'a> Outline<'a> {
                 }
                 // So does how a sign is written.
                 let signs = ENTITIES.find_iter(self.written(node)).count();
+                self.is_in_heading = true;
                 self.block(
                     &format!("h{}{is_long}{signs}", heading.depth),
                     &heading.children,
                 );
+                self.is_in_heading = false;
             }
             Node::Blockquote(quote) => self.block("quote", &quote.children),
             Node::List(list) => {
@@ -595,8 +615,10 @@ impl<'a> Outline<'a> {
             }
             Node::Text(text) => self.text += &text.value,
             Node::Break(_) => {
-                let is_slash = self.is_kramdown && self.written(node).starts_with('\\');
-                self.leaf(if is_slash { "slash" } else { "break" }, "");
+                let is_slash = self.written(node).starts_with('\\');
+                self.breaks += usize::from(is_slash);
+                let is_own = is_slash && self.is_kramdown;
+                self.leaf(if is_own { "slash" } else { "break" }, "");
             }
             Node::InlineCode(code) => {
                 // A line that ends in it is a space.
@@ -672,9 +694,11 @@ impl<'a> Outline<'a> {
                         is_mdx: false,
                         is_mdc: self.is_mdc,
                         is_kramdown: self.is_kramdown,
+                        is_hugo: self.is_hugo,
                     },
                 );
                 inside.all(&note.children);
+                self.breaks += inside.breaks;
                 let text = format!("{} {}", label(&note.label), spaced(&inside.text));
                 self.notes.push(text);
                 self.notes.append(&mut inside.notes);
@@ -695,6 +719,7 @@ mod tests {
         is_mdx: false,
         is_mdc: false,
         is_kramdown: false,
+        is_hugo: false,
     };
 
     fn is_same(before: &str, after: &str, is_mdx: bool) -> bool {
@@ -753,6 +778,8 @@ mod tests {
             ("a\n\nb\n", "a b\n"),
             ("- a\n  {% b %}\n", "-    a\n  {% b %}\n"),
             ("a  \nb\n", "a\nb\n"),
+            ("https://a.b/c\\\nd\n", "https://a.b/c\\ d\n"),
+            ("a\\\\\nb\n", "a\\\\ b\n"),
             ("* a\n* b\n", "* a\n\n* b\n"),
             ("- a\n- b\n\n- c\n\n::d\n", "- a\n- b\n- c\n\n::d\n"),
             ("- a\n\n  b\n- c\n", "- a\n  b\n- c\n"),
@@ -891,6 +918,34 @@ mod tests {
     }
 
     #[test]
+    fn a_comment_ends_with_its_line() {
+        for (before, after) in [
+            ("{\n  // a\n}\n", "{ // a }\n"),
+            ("a {b // c\n} d\n", "a {b // c} d\n"),
+            ("<A b={c // d\n} />\n", "<A b={c // d} />\n"),
+        ] {
+            assert!(!is_same(before, after, true), "{after}");
+        }
+        assert!(is_same("{\n// a\n}\n", "{\n  // a\n}\n", true));
+    }
+
+    #[test]
+    fn hugo_has_the_signs_of_headings_in_their_addresses() {
+        let hugo = Dialect {
+            is_hugo: true,
+            ..MARKDOWN
+        };
+        for (before, after) in [
+            ("## *a* b\n", "## _a_ b\n"),
+            ("## __a__ b\n", "## **a** b\n"),
+        ] {
+            assert!(super::is_same(before, after, MARKDOWN), "{after}");
+            assert!(!super::is_same(before, after, hugo), "{after}");
+        }
+        assert!(super::is_same("## a\n\n*b*\n", "## a\n\n_b_\n", hugo));
+    }
+
+    #[test]
     fn jekyll_reads_some_of_it_in_another_way() {
         let kramdown = Dialect {
             is_kramdown: true,
@@ -933,6 +988,9 @@ mod tests {
                 "{::comment}\na _b_\n{:/comment}\n",
             ),
             ("a  \nb\n", "a\\\nb\n"),
+            ("<!-- a --> b\nc\n", "<!-- a --> b\n\nc\n"),
+            ("[a]: /b\n    *c*\n", "[a]: /b\n\n_c_\n"),
+            ("> a\n> ***\n", "> a\n>\n> ---\n"),
         ] {
             assert!(super::is_same(before, after, MARKDOWN), "{after}");
             assert!(!super::is_same(before, after, kramdown), "{after}");

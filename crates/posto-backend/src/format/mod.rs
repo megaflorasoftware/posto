@@ -381,10 +381,22 @@ fn is_the_same_page(path: &str, before: &str, after: &str) -> bool {
         folders.any(|folder| folder.join(name).exists())
     };
     let nuxt = ["nuxt.config.ts", "nuxt.config.js", "nuxt.config.mjs"];
+    // Zola's configuration has one of these names, too. There, it's stricter than it has to be.
+    let hugo = [
+        "hugo.toml",
+        "hugo.yaml",
+        "hugo.yml",
+        "hugo.json",
+        "config.toml",
+        "config.yaml",
+        "config.yml",
+        "config/_default",
+    ];
     let dialect = Dialect {
         is_mdx: is_mdx(path),
         is_mdc: nuxt.into_iter().any(has),
         is_kramdown: jekyll::CONFIGS.into_iter().any(has),
+        is_hugo: hugo.into_iter().any(has),
     };
     is_kept(&was, &is) && reading::is_same(&was, &is, dialect)
 }
