@@ -14,6 +14,9 @@ use std::path::{Component, Path, PathBuf};
 use super::site_text::list_site;
 use posto_backend::paths::PathExt as _;
 
+/// In how many places before an image's name to look for the start of its address.
+const STARTS: usize = 12;
+
 /// An image, by everything that can refer to it.
 #[derive(Clone, Debug, Default)]
 pub struct MentionedImage {
@@ -50,11 +53,18 @@ impl MentionedImage {
                 .next()
                 .is_none_or(|next| next.is_whitespace() || "\"'`)>?#,]".contains(next));
             let before = &text[..start];
-            let from = before
+            let line = before.rfind('\n').map_or(0, |at| at + 1);
+            // Folders can have such characters in their names too, so it can start at
+            // any of them.
+            let starts = before[line..]
                 .char_indices()
-                .rfind(|(_, c)| c.is_whitespace() || "\"'`(<,[".contains(*c))
-                .map_or(0, |(index, c)| index + c.len_utf8());
-            ends && self.is_at(document, &format!("{}{name}", &before[from..]))
+                .rev()
+                .filter(|(_, c)| c.is_whitespace() || "\"'`(<,[".contains(*c))
+                .map(|(index, c)| line + index + c.len_utf8());
+            let starts = starts.chain([line]).take(STARTS);
+            ends && starts
+                .into_iter()
+                .any(|from| self.is_at(document, &format!("{}{name}", &before[from..])))
         })
     }
 
@@ -140,7 +150,7 @@ fn holds(value: &Value, text: &str) -> bool {
     }
 }
 
-fn normalized(path: &Path) -> PathBuf {
+pub(crate) fn normalized(path: &Path) -> PathBuf {
     let mut whole = PathBuf::new();
     for part in path.components() {
         match part {
