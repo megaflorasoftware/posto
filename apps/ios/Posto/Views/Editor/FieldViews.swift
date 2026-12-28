@@ -917,7 +917,7 @@ struct FieldTemplateSheet: View {
                             await save(fieldName == "filename" || current?.rows != nil
                                 ? schema(template: nil) : nil)
                         } label: {
-                            Text("Remove Template")
+                            Text("Remove Template").foregroundStyle(.red)
                         }
                     }
                 }

@@ -40,7 +40,7 @@ packages/, apps/ios, apps/mobile
   form, because JavaScript has to wait for them.
 - **Some logic exists twice**, in Rust for desktop and in TypeScript for mobile:
   the form, listing and importing into image libraries, the steps of a publish
-  and the Markdown body. Mobile's form follows desktop's rules for what an edit
+  and, for Android only, the Markdown body. Mobile's form follows desktop's rules for what an edit
   writes, but Rust gives it its fields: fitted to the values of the one file,
   with what that inherits (`mobile::form_fields`). It checks values itself, because an edit has to know at
   once whether the file can take one, and an answer from Rust comes later.
@@ -118,20 +118,33 @@ While a block with components in it is merged, a character stands in for each of
 those that weren't edited (`markdown/stand_ins.rs`). The merge can't change them
 then, so moving one only changes where it is.
 
+## The body on iOS
+
+iOS edits the same document. `posto_engine::body::session` keeps an open body and
+does everything to it: typing with its input rules, keys, commands, undo, the "/"
+menu, adding and moving components, forms for their props, and the text to save.
+The app sends it a `Request` and draws the blocks that each `Update` brings, which
+are only those that changed. Places are the document's own, so nothing is worked
+out twice.
+
+What both apps need of components is in `posto_engine::body`: which hold others,
+what a row says, where one can go and what usually goes in it. `rich_text` and
+`editor` on the desktop call that, and `Views/Page` on iOS gets it with the blocks.
+
 ## Components in the body
 
 `rich_text/components` draws every component as a row, and those that another
 holds as a list of rows. What a row says may only come from what's known of any
 component, never from what its props are called or how its site is styled:
 
-- Its label is the first required prop declared as plain text (`editor/facts.rs`).
+- Its label is the first required prop declared as plain text (`body/facts.rs` in posto-engine).
   Other props are shown by name. A picture comes from a prop that takes images.
 - It's drawn as a container if it holds components, or if it's empty and holds
-  some elsewhere on the site. `editor/usage.rs` counts that in the site's MDX,
+  some elsewhere on the site. `body/usage.rs` counts that in the site's MDX,
   which is also where the suggestions for what to add in it come from.
 
 "/" in the text opens a menu of blocks and components (`rich_text/view/slash.rs`,
-with its items from `editor/slash.rs`). Typing never replaces a selected
+with its items from `body/slash.rs`). Typing never replaces a selected
 component. A component that's moved keeps its `NodeId`, and with that its form
 and whether it's open.
 

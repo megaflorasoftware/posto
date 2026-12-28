@@ -205,7 +205,7 @@ struct AssetEditorSheet: View {
                         }
                     }
                     Section {
-                        Button("Delete Image", role: .destructive) { confirmingDelete = true }
+                        Button("Delete Image", role: .destructive) { confirmingDelete = true }.foregroundStyle(.red)
                     }
                 }
             }
@@ -318,7 +318,7 @@ struct PublicFileSheet: View {
                     Text("Renaming updates everything on the site that uses this file.")
                 }
                 Section {
-                    Button("Delete File", role: .destructive) { confirmingDelete = true }
+                    Button("Delete File", role: .destructive) { confirmingDelete = true }.foregroundStyle(.red)
                 }
             }
             .navigationTitle("Edit \(item.name)")

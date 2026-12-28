@@ -13,7 +13,7 @@ struct PageScreen: View {
 
     var body: some View {
         PageView(model: model, style: style)
-            .ignoresSafeArea()
+            .ignoresSafeArea(edges: .vertical)
             .overlay { if !model.isOpen, model.problem == nil { ProgressView() } }
             .overlay(alignment: .bottom) {
                 if let slash = model.slash, !slash.isEmpty, model.isEditing {
