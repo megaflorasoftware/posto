@@ -931,6 +931,28 @@ fn disputed() -> (Disk, CurrentFile) {
 }
 
 #[test]
+fn a_question_can_be_answered_after_a_rename() {
+    for keep_ours in [true, false] {
+        let (mut disk, mut file) = disputed();
+        file.rename_open_file("/s/post.md", "/s/new.md");
+        let asked = FileEvent::SaveConflict {
+            path: "/s/post.md".into(),
+        };
+        assert!(settle(&mut file, &mut disk).contains(&asked));
+        assert_eq!(file.file_path(), Some("/s/new.md"));
+        let theirs = disk.files["/s/new.md"].clone();
+        file.resolve_conflict("/s/post.md", keep_ours);
+        settle(&mut file, &mut disk);
+        let chosen = match keep_ours {
+            true => POST.replace("One", "Ours"),
+            false => theirs,
+        };
+        assert_eq!(disk.files["/s/new.md"], chosen);
+        assert_eq!(file.save_state(), SaveState::Saved);
+    }
+}
+
+#[test]
 fn an_answer_while_a_newer_save_runs_is_for_that() {
     let (mut disk, mut file) = disputed();
     let first = hold(&mut file);

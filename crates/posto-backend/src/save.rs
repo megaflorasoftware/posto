@@ -394,6 +394,15 @@ mod tests {
     }
 
     #[test]
+    fn a_name_can_be_as_long_as_names_get() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join(format!("{}.md", "a".repeat(252)));
+        std::fs::write(&path, BASE).unwrap();
+        save_text_file(path.to_str().unwrap(), BASE, "new\n").unwrap();
+        assert_eq!(std::fs::read_to_string(&path).unwrap(), "new\n");
+    }
+
+    #[test]
     fn leaves_the_file_alone_when_the_same_line_changed() {
         let theirs = BASE.replace("First.", "Theirs.");
         let (_dir, path) = file(&theirs);

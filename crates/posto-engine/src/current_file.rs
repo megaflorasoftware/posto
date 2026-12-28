@@ -419,6 +419,8 @@ struct Conflict {
     entry: Option<DataEntryRef>,
     /// What `ours` was made from.
     base: Option<Base>,
+    /// Where the file was when the user was asked. It can have been renamed since.
+    asked_at: String,
 }
 
 /// A write for an app that is quitting.
@@ -842,10 +844,17 @@ impl CurrentFile {
 
     /// Settles a [`FileEvent::SaveConflict`]: writes the user's version of the
     /// lines that both changed, or gives up all their edits for what's on disk.
+    /// `path` is that of the event.
     pub fn resolve_conflict(&mut self, path: &str, keep_ours: bool) {
-        let Some(conflict) = self.conflicts.remove(path) else {
+        let asked = |at: &&String| self.conflicts[*at].asked_at == path;
+        // The last that was asked is answered first.
+        let here = self.conflicts.get_key_value(path).map(|(at, _)| at);
+        let at = here.filter(asked).or(self.conflicts.keys().find(asked));
+        let Some((path, conflict)) = at.cloned().and_then(|at| self.conflicts.remove_entry(&at))
+        else {
             return;
         };
+        let path = path.as_str();
         let Conflict {
             ours, disk, entry, ..
         } = conflict;
@@ -1278,6 +1287,10 @@ impl CurrentFile {
                     disk,
                     entry,
                     base: self.bases.get(&path).cloned(),
+                    asked_at: match self.conflicts.get(&path) {
+                        Some(conflict) => conflict.asked_at.clone(),
+                        None => path.clone(),
+                    },
                 };
                 // Asked once, however often the save is tried meanwhile.
                 self.unsaved.remove(&path);
@@ -1352,6 +1365,7 @@ impl CurrentFile {
                         disk: String::new(),
                         entry,
                         base: self.bases.get(&path).cloned(),
+                        asked_at: path.clone(),
                     };
                     self.unsaved.insert(path.clone(), edits);
                 }

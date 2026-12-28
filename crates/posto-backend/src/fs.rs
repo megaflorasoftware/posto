@@ -651,7 +651,8 @@ fn temporary(target: &Path, name: &str) -> std::io::Result<(PathBuf, std::fs::Fi
     for _ in 0..TRIES {
         // Each of these starts with other keys.
         let random = RandomState::new().hash_one(name);
-        let path = target.with_file_name(format!(".{name}.{random:x}.posto-tmp"));
+        // Without the name, which can be as long as names can get.
+        let path = target.with_file_name(format!(".{random:x}.posto-tmp"));
         let mut options = std::fs::OpenOptions::new();
         result = options
             .write(true)
