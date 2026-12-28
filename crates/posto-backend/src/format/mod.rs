@@ -297,8 +297,9 @@ fn check_one(backend: &Backend, setup: &Setup) -> Result<(), Trouble> {
         )))
     };
     // Until the site's packages are installed, which the preview offers.
+    let waits = || setup.why_not.map_or(Ok(()), failed);
     if setup.is_dependency && setup.program(backend).is_none() {
-        return Ok(());
+        return waits();
     }
     let (name, text) = match formatter {
         Formatter::Mdformat | Formatter::Rumdl => ("posto.md", "Posto\n"),
@@ -308,7 +309,7 @@ fn check_one(backend: &Backend, setup: &Setup) -> Result<(), Trouble> {
     let path = format!("{}/{name}", setup.folder.to_text());
     if setup.arguments(&path).is_none() {
         return match setup.can_install {
-            true => Ok(()),
+            true => waits(),
             false => failed("its configuration could run code, and the site has no packages"),
         };
     }

@@ -4,6 +4,7 @@
 //! `.pre-commit-config.yaml`, which sites without Node.js often have instead.
 
 use super::{prettier, trust};
+use crate::devserver::own_process_group;
 use crate::env::setup_path;
 use crate::paths::PathExt as _;
 use crate::Backend;
@@ -15,9 +16,11 @@ use serde::{Deserialize, Serialize};
 use serde_json::Value;
 use std::collections::BTreeMap;
 use std::ffi::OsString;
+use std::io::Read as _;
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
 use std::sync::{Mutex, PoisonError};
+use std::time::{Duration, Instant};
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "kebab-case")]
@@ -490,6 +493,8 @@ pub(super) struct Setup {
     pub has_packages: bool,
     /// It has packages to install.
     pub can_install: bool,
+    /// Why its packages aren't used, though they're there.
+    pub why_not: Option<&'static str>,
     /// The folders its program can be installed in.
     installs: Vec<PathBuf>,
     /// The folder that all of the site's configuration is in.
@@ -539,6 +544,15 @@ impl Setup {
             hook: folders.iter().find_map(|folder| {
                 let hook = folder.hook(formatter)?.clone();
                 Some((folder.path.clone(), hook))
+            }),
+            why_not: folders.iter().find_map(|folder| {
+                let has = |name: &str| folder.path.join(name).exists();
+                let is_there = has("node_modules");
+                match is_there && !trust::is_installed(&folder.path, "node_modules") {
+                    true => Some("its packages could have come with the repository"),
+                    false => (!is_there && has(".pnp.cjs"))
+                        .then_some("Posto can't use packages that Yarn keeps with Plug'n'Play"),
+                }
             }),
             can_install: first(&|folder| {
                 let package = folder.package.as_ref();
@@ -724,11 +738,22 @@ impl Setup {
 
 /// The Node.js that `node` runs in Posto's own folder.
 fn itself(backend: &Backend, node: &Path, path: &str) -> Option<PathBuf> {
-    static KNOWN: Mutex<BTreeMap<PathBuf, PathBuf>> = Mutex::new(BTreeMap::new());
-    let known = |known: &BTreeMap<PathBuf, PathBuf>| known.get(node).cloned();
-    if let Some(node) = known(&KNOWN.lock().unwrap_or_else(PoisonError::into_inner)) {
-        return Some(node);
+    /// One that can't be had isn't asked for again right away.
+    const AGAIN: Duration = Duration::from_secs(60);
+    type Known = BTreeMap<PathBuf, (Option<PathBuf>, Instant)>;
+    static KNOWN: Mutex<Known> = Mutex::new(BTreeMap::new());
+    let all = || KNOWN.lock().unwrap_or_else(PoisonError::into_inner);
+    let known = all().get(node).cloned();
+    if let Some((node, _)) = known.filter(|(node, at)| node.is_some() || at.elapsed() < AGAIN) {
+        return node;
     }
+    let real = where_it_is(backend, node, path);
+    all().insert(node.to_path_buf(), (real.clone(), Instant::now()));
+    real
+}
+
+fn where_it_is(backend: &Backend, node: &Path, path: &str) -> Option<PathBuf> {
+    const LONGEST: Duration = Duration::from_secs(5);
     let folder = backend.dirs().data_dir().ok()?;
     std::fs::create_dir_all(&folder).ok()?;
     let mut command = Command::new(node);
@@ -737,16 +762,26 @@ fn itself(backend: &Backend, node: &Path, path: &str) -> Option<PathBuf> {
         .current_dir(folder)
         .env("PATH", path)
         .stdin(Stdio::null())
+        .stdout(Stdio::piped())
         .stderr(Stdio::null());
-    let output = command
-        .output()
-        .ok()
-        .filter(|output| output.status.success())?;
-    let real = PathBuf::from(String::from_utf8(output.stdout).ok()?.trim());
-    let real = Some(real).filter(|node| node.is_file())?;
-    let mut known = KNOWN.lock().unwrap_or_else(PoisonError::into_inner);
-    known.insert(node.to_path_buf(), real.clone());
-    Some(real)
+    own_process_group(&mut command);
+    let mut child = command.spawn().ok()?;
+    let end = Instant::now() + LONGEST;
+    let status = loop {
+        match child.try_wait().ok()? {
+            Some(status) => break status,
+            None if Instant::now() > end => {
+                super::kill(&mut child);
+                return None;
+            }
+            None => std::thread::sleep(Duration::from_millis(5)),
+        }
+    };
+    // It's one line, which fits in the pipe.
+    let mut output = String::new();
+    child.stdout.take()?.read_to_string(&mut output).ok()?;
+    let real = PathBuf::from(output.trim());
+    (status.success() && real.is_file()).then_some(real)
 }
 
 fn program_in(folder: &Path, name: &str) -> Option<PathBuf> {
@@ -759,4 +794,38 @@ fn program_in(folder: &Path, name: &str) -> Option<PathBuf> {
         .iter()
         .map(|ending| folder.join(format!("{name}{ending}")))
         .find(|program| program.is_file())
+}
+
+#[cfg(all(test, unix))]
+mod tests {
+    use super::*;
+    use crate::AppDirs;
+    use std::os::unix::fs::PermissionsExt as _;
+
+    /// A program that chooses Node.js by the folder it's run in, as those of mise do.
+    #[test]
+    fn node_is_the_one_for_everything() {
+        let dir = tempfile::tempdir().unwrap();
+        let backend = Backend::new(AppDirs::in_root(&dir.path().join("app")));
+        let add = |name: &str, script: &str| {
+            let path = dir.path().join(name);
+            std::fs::write(&path, format!("#!/bin/sh\n{script}\n")).unwrap();
+            let mode = std::fs::Permissions::from_mode(0o755);
+            std::fs::set_permissions(&path, mode).unwrap();
+            path
+        };
+        let path = std::env::var("PATH").unwrap();
+        let real = add("real", "");
+        let node = add("node", &format!("echo '{}'", real.display()));
+        for _ in 0..2 {
+            assert_eq!(itself(&backend, &node, &path), Some(real.clone()));
+        }
+        assert_eq!(itself(&backend, &add("fails", "exit 1"), &path), None);
+        let hangs = add("hangs", "sleep 60");
+        let start = Instant::now();
+        for _ in 0..2 {
+            assert_eq!(itself(&backend, &hangs, &path), None);
+        }
+        assert!(start.elapsed() < Duration::from_secs(8), "it's asked once");
+    }
 }

@@ -6,12 +6,13 @@
 //! known to be data, option by option. Nobody can list all that's dangerous.
 
 use crate::paths::PathExt as _;
-use git2::{Repository, RepositoryOpenFlags};
+use git2::{Config, Repository, RepositoryOpenFlags};
 use posto_core::document::{DocumentFormat, EditableDoc};
 use posto_core::patterns::without_comments;
 use posto_core::yaml::parse_value;
 use regex::Regex;
 use serde_json::Value;
+use std::collections::BTreeSet;
 use std::path::Path;
 use std::sync::LazyLock;
 
@@ -33,26 +34,75 @@ pub(super) fn is_installed(folder: &Path, name: &str) -> bool {
     let flags = RepositoryOpenFlags::NO_SEARCH | RepositoryOpenFlags::NO_DOTGIT;
     let nowhere: [&Path; 0] = [];
     let repository = Repository::open_ext(root.join(".git"), flags, nowhere);
-    let index = repository.and_then(|repository| repository.index());
     // One that can't be read could have it.
-    let (Ok(root), Ok(index)) = (root.canonical(), index) else {
+    let (Ok(root), Ok(repository)) = (root.canonical(), repository) else {
         return false;
     };
-    // Whatever a disk takes for the same name, and wherever it is: a link can lead there.
-    let has_name = |path: &str| path.split('/').any(|part| is_same_name(part, name));
-    let mut paths = index
+    let modules = repository.commondir().join("modules");
+    let Ok(index) = repository.index() else {
+        return false;
+    };
+    let Ok(real) = path.canonical() else {
+        return false;
+    };
+    // Git leaves the files of a submodule that's taken out of the repository.
+    let is_module = |folder: &Path| folder.join(".git").symlink_metadata().is_ok();
+    let folders = ["", ".bin", "bin", "Scripts"].map(|name| path.join(name));
+    if folders.iter().any(|folder| is_module(folder)) || was_module(&modules, &real, DEEPEST) {
+        return false;
+    }
+    let paths = index
         .iter()
         .map(|entry| String::from_utf8_lossy(&entry.path).into_owned());
-    let Some(real) = path.canonical().ok() else {
-        return false;
-    };
-    let real = real
+    // Each folder of that name is looked for as the disk has it, which can take another
+    // spelling for the same.
+    let mut known = BTreeSet::new();
+    let own = real
         .strip_prefix(&root)
         .map(|path| plain_name(&path.to_text()) + "/");
-    !paths.any(|path| {
-        let is_real = |real: &String| plain_name(&path).starts_with(real.as_str());
-        has_name(&path) || real.as_ref().is_ok_and(is_real)
-    })
+    for path in paths {
+        if own
+            .as_ref()
+            .is_ok_and(|own| plain_name(&path).starts_with(own.as_str()))
+        {
+            return false;
+        }
+        let mut start = 0;
+        for part in path.split('/') {
+            let end = start + part.len();
+            if is_same_name(part, name) && known.insert(path[..end].to_string()) {
+                let tracked = root.join(&path[..end]).canonical();
+                if tracked.is_ok_and(|tracked| tracked == real) {
+                    return false;
+                }
+            }
+            start = end + 1;
+        }
+    }
+    true
+}
+
+/// How many folders Git's own ones for submodules are looked for in.
+const DEEPEST: usize = 8;
+
+/// Whether a repository that Git has in `modules` is, or was, checked out in `folder`.
+fn was_module(modules: &Path, folder: &Path, depth: usize) -> bool {
+    let config = Config::open(&modules.join("config"));
+    let tree = config.and_then(|config| config.get_string("core.worktree"));
+    if let Ok(tree) = tree {
+        return modules
+            .join(tree)
+            .canonical()
+            .is_ok_and(|tree| tree.starts_with(folder));
+    }
+    let entries = std::fs::read_dir(modules).into_iter().flatten().flatten();
+    let folders = entries
+        .map(|entry| entry.path())
+        .filter(|path| path.is_dir());
+    depth > 0
+        && folders
+            .into_iter()
+            .any(|path| was_module(&path, folder, depth - 1))
 }
 
 /// A name as disks compare them, which goes without case, and without some characters
@@ -70,7 +120,9 @@ fn is_same_name(name: &str, other: &str) -> bool {
 /// A program that's for any site, and not one that picks its version, or another program
 /// altogether, by what's in the site's folder. Tools like mise and asdf have those.
 pub(super) fn is_program_itself(program: &Path, name: &str) -> bool {
-    let is_shim = |path: &Path| path.components().any(|part| part.as_os_str() == "shims");
+    // Those of Scoop, on Windows, always start the same.
+    let has = |path: &Path, name: &str| path.components().any(|part| part.as_os_str() == name);
+    let is_shim = |path: &Path| has(path, "shims") && !has(path, "scoop");
     program.canonical().is_ok_and(|real| {
         let is_named = real.file_stem().is_some_and(|stem| stem == name);
         is_named && !is_shim(program) && !is_shim(&real)
@@ -622,6 +674,45 @@ mod tests {
         assert!(!is_installed(&dir.path().join("Docs"), ".venv"));
         assert!(is_same_name("Node_Module\u{17f}", "node_modules"));
         assert!(is_same_name("node\u{200c}_modules", "node_modules"));
+    }
+
+    #[test]
+    fn what_is_left_of_a_submodule_is_not_installed() {
+        let dir = tempfile::tempdir().unwrap();
+        Repository::init(dir.path()).unwrap();
+        let at = |path: &str| dir.path().join(path);
+        for folder in [
+            "node_modules/.bin",
+            ".venv/bin",
+            "a/node_modules",
+            ".git/modules/x/y",
+        ] {
+            std::fs::create_dir_all(at(folder)).unwrap();
+        }
+        assert!(is_installed(dir.path(), "node_modules"));
+        let config = "[core]\n\tworktree = ../../../../node_modules/.bin\n";
+        std::fs::write(at(".git/modules/x/y/config"), config).unwrap();
+        assert!(!is_installed(dir.path(), "node_modules"));
+        assert!(is_installed(&at("a"), "node_modules"));
+        std::fs::write(at(".venv/.git"), "gitdir: ../.git/modules/z\n").unwrap();
+        assert!(!is_installed(dir.path(), ".venv"));
+    }
+
+    /// As in what tests are made with.
+    #[test]
+    fn packages_elsewhere_in_the_repository_do_not_matter() {
+        let dir = tempfile::tempdir().unwrap();
+        let repository = Repository::init(dir.path()).unwrap();
+        for file in ["tests/node_modules/a", "node_modules/a"] {
+            let file = dir.path().join(file);
+            std::fs::create_dir_all(file.parent().unwrap()).unwrap();
+            std::fs::write(file, "").unwrap();
+        }
+        let mut index = repository.index().unwrap();
+        index.add_path(Path::new("tests/node_modules/a")).unwrap();
+        index.write().unwrap();
+        assert!(is_installed(dir.path(), "node_modules"));
+        assert!(!is_installed(&dir.path().join("tests"), "node_modules"));
     }
 
     #[cfg(unix)]
