@@ -177,8 +177,8 @@ export interface EditedFile {
 export interface SavedFile {
   /** What was saved, with changes from elsewhere if there were any. */
   content: string;
-  /** What the file has for the content that was given: the same, unless the site
-   * formats it. */
+  /** What the file has for the content that was given, or would have without those
+   * changes. */
   disk: string;
 }
 

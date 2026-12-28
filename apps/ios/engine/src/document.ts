@@ -57,6 +57,7 @@ import {
   importedComponents,
   placeOf,
   referenceChoices,
+  formatSavedFile,
   saveFormattedFile,
   type LoadedProject,
 } from "../../../../packages/editor/src/project";
@@ -93,6 +94,8 @@ export interface DocumentHost {
   /** Runs after every successful write (sidebar titles, invalidations,
    * template-driven renames). */
   afterSave(path: string, content: string): void;
+  /** The file has another layout now. */
+  afterFormat(): void;
   /** The document's visible state changed. */
   changed(): void;
 }
@@ -123,6 +126,8 @@ export interface DocumentView {
   saveState: SaveState;
   /** Bumped whenever the form is rebuilt from content (external changes). */
   revision: number;
+  /** The revision whose text this one was made from. */
+  textRevision: number;
   collectionLabel: string | null;
   filename: {
     value: string;
@@ -178,8 +183,17 @@ export class DocumentSession {
   private imports: ManagedImport[] = [];
   private revision = 0;
   private bodyText = "";
+  /** The last revision whose text the editor's was made from. Text that's typed can come
+   * after others were put in its place. */
+  private textRevision = 0;
+  /** What texts were made from that others took the place of, by their revision. */
+  private readonly replaced = new Map<number, EditedFile>();
   private saveTimer: ReturnType<typeof setTimeout> | undefined;
   private activeSave: Promise<void> | null = null;
+  /** A save that hasn't begun. It takes the newest text then. */
+  private queuedSave: Promise<void> | null = null;
+  private formatting: Promise<void> | null = null;
+  private unformatted = false;
   closed = false;
   /** Its file was deleted, which a save would bring back. */
   removed = false;
@@ -315,7 +329,7 @@ export class DocumentSession {
   }
 
   private build(fields: FormFields): void {
-    this.revision += 1;
+    this.textRevision = this.revision += 1;
     this.incomplete = false;
     this.schema = this.currentSchema();
     const entry = this.entry;
@@ -408,6 +422,7 @@ export class DocumentSession {
       tab,
       saveState: this.saveState,
       revision: this.revision,
+      textRevision: this.textRevision,
       collectionLabel: entry ? (entry.label ?? entry.name) : null,
       filename: {
         value: this.name,
@@ -458,7 +473,7 @@ export class DocumentSession {
     clearTimeout(this.saveTimer);
     this.saveTimer = setTimeout(() => {
       this.saveTimer = undefined;
-      void this.saveNow(this.path, content);
+      void this.save();
     }, AUTOSAVE_DELAY_MS);
   }
 
@@ -490,38 +505,67 @@ export class DocumentSession {
     this.onFormEdit(this.requireForm().listMove(path, from, to));
   }
 
-  setBody(text: string): void {
+  /** Text that was typed in another than the one that's here now is an edit of that one.
+   * Its save brings in what the other had. */
+  private takeUp(revision: number | undefined): void {
+    const base = revision === undefined ? undefined : this.replaced.get(revision);
+    if (base === undefined || revision === undefined) return;
+    // The editor can still get the text that's here now.
+    this.replaced.delete(revision);
+    this.replaced.set(this.textRevision, this.saved);
+    this.saved = base;
+    this.textRevision = revision;
+    // Views from before this are out of date.
+    this.revision += 1;
+  }
+
+  /** Puts a text in the place of the one that's edited. */
+  private replace(content: string): void {
+    // More than a few can't be on their way.
+    for (const revision of [...this.replaced.keys()].slice(0, -3)) this.replaced.delete(revision);
+    this.replaced.set(this.textRevision, this.saved);
+    this.content = content;
+    this.saved = { text: content, disk: content };
+  }
+
+  /** `revision` is that of the text it was typed in. */
+  setBody(text: string, revision?: number): void {
     const form = this.form;
     if (!(form instanceof FrontmatterForm)) throw new Error("This file has no body");
+    this.takeUp(revision);
     this.bodyText = text;
     this.onFormEdit(form.setBody(this.composeBody(text)));
   }
 
-  setRaw(content: string): void {
+  setRaw(content: string, revision?: number): void {
+    this.takeUp(revision);
     this.onEdit(content);
   }
 
   // --- Saving ------------------------------------------------------------
 
-  private saveNow(path: string, content: string): Promise<void> {
+  /** Writes the text as it is once the saves before it are done. */
+  private save(): Promise<void> {
     this.state = "saving";
     this.host.changed();
-    const previous = this.activeSave ?? Promise.resolve();
-    // The target resolves when the write runs: a rename queued ahead of it
-    // may have moved the file, and writing the old path would resurrect it.
-    let target = path;
-    const task = previous
+    if (this.queuedSave) return this.queuedSave;
+    // The path is that of when it's written: a rename queued ahead may have moved the
+    // file, and writing the old path would resurrect it.
+    let path = this.path;
+    const task = (this.activeSave ?? Promise.resolve())
       .then(() => {
+        this.queuedSave = null;
         if (this.removed) throw new Error("The file was deleted.");
-        if (!this.closed) target = this.path;
-        const { openEntry } = this;
+        path = this.path;
+        const { openEntry, content } = this;
         return openEntry
-          ? this.saveEntry(openEntry, target, content).then(() => content)
-          : this.saveText(target, content);
+          ? this.saveEntry(openEntry, path, content).then(() => content)
+          : this.saveText(path, content);
       })
       .then((saved) => {
-        if (this.saveTimer === undefined) this.state = "saved";
-        this.host.afterSave(target, saved);
+        if (this.saveTimer === undefined && !this.queuedSave) this.state = "saved";
+        this.host.afterSave(path, saved);
+        this.format();
       })
       .catch((error) => {
         console.error("Save failed", errorMessage(error));
@@ -531,34 +575,73 @@ export class DocumentSession {
         if (this.activeSave === task) this.activeSave = null;
         this.host.changed();
       });
-    this.activeSave = task;
+    this.activeSave = this.queuedSave = task;
     return task;
   }
 
+  /** Formats the file as the site has them. It can take a while, and nothing that's typed
+   * waits for it. How it's formatted stays out of the editor, where the cursor is somewhere
+   * in the text. */
+  private format(): void {
+    this.unformatted = true;
+    this.formatting ??= (async () => {
+      while (this.unformatted) {
+        this.unformatted = false;
+        const { path } = this;
+        const file = this.openEntry ?? this.saved;
+        const { disk } = file;
+        const text = await formatSavedFile(path, disk).catch(() => null);
+        if (text === null) {
+          // It was renamed meanwhile.
+          this.unformatted ||= path !== this.path && !this.closed;
+          continue;
+        }
+        if (file.disk === disk) file.disk = text;
+        this.host.afterFormat();
+      }
+      this.formatting = null;
+    })();
+  }
+
   /** The file can have more than the edit afterwards, such as links that
-   * followed a rename. How it's formatted stays out of the editor, where the
-   * cursor is somewhere in the text. */
+   * followed a rename. */
   private async saveText(path: string, content: string): Promise<string> {
-    const saved = await saveFormattedFile(path, this.saved, content);
+    const base = this.saved;
+    const saved = await saveFormattedFile(path, base, content);
+    // What's edited now was made from another text.
+    if (this.saved !== base) return saved.content;
     // Later edits don't have the rest yet, so their save adds it again.
     this.saved = { text: content, disk: saved.disk };
-    if (saved.content === content) return saved.disk;
-    if (this.content === content && !this.incomplete && !this.closed) {
-      this.content = saved.content;
-      this.saved = { text: saved.content, disk: saved.content };
-      await this.rebuild();
-    }
+    if (saved.content !== content) await this.show(saved.content, content);
     return saved.content;
+  }
+
+  /** Shows a text in the place of `content`, unless that was edited meanwhile. */
+  private async show(text: string, content: string): Promise<void> {
+    for (;;) {
+      const schema = this.currentSchema();
+      const fields = await this.fieldsFor(text);
+      if (this.content !== content || this.incomplete || this.closed) return;
+      if (schema !== this.currentSchema()) continue;
+      this.replace(text);
+      this.build(fields);
+      return;
+    }
   }
 
   /** The file can have more than the edit afterwards. */
   private async saveEntry(entry: OpenEntry, path: string, content: string): Promise<void> {
     const saved = await entry.save(path, content);
     if (saved.content !== content && this.content === content) {
+      const { dataEntry } = saved;
+      const fields = dataEntry && (await this.fieldsFor(saved.content, dataEntry));
+      // An edit that was made meanwhile isn't one of that text.
+      if (this.content !== content) return this.followEntry();
       entry.accept(saved);
       this.content = saved.content;
-      if (!this.closed) await this.rebuild();
-    } else if (entry.missing) this.lose(entry.missing);
+      if (fields && entry.missing === null && !this.closed) this.build(fields);
+    }
+    if (entry.missing !== null) this.lose(entry.missing);
     this.followEntry();
   }
 
@@ -584,7 +667,7 @@ export class DocumentSession {
   private async followFile(path: string): Promise<void> {
     if (path !== this.path) this.path = this.key = path;
     this.followEntry();
-    if (!this.incomplete) await this.reloadFromDisk();
+    if (!this.incomplete) await this.readFromDisk();
   }
 
   /** Renames the open file. */
@@ -611,6 +694,7 @@ export class DocumentSession {
   changeFiles<T extends FileChanges>(work: () => Promise<T>): Promise<T> {
     void this.flushPendingSave();
     return this.inSaveQueue(async () => {
+      await this.formatting;
       const changes = await work();
       if (isRemoved(this.path, changes)) {
         this.clearPendingSave();
@@ -620,14 +704,14 @@ export class DocumentSession {
     });
   }
 
+  /** Saves what's pending, and waits until the file is formatted, too. */
   async flushPendingSave(): Promise<void> {
     if (this.saveTimer !== undefined) {
-      clearTimeout(this.saveTimer);
-      this.saveTimer = undefined;
-      await this.saveNow(this.path, this.content);
-      return;
+      this.clearPendingSave();
+      void this.save();
     }
-    if (this.activeSave) await this.activeSave;
+    await this.activeSave;
+    await this.formatting;
   }
 
   clearPendingSave(): void {
@@ -642,31 +726,39 @@ export class DocumentSession {
   /** Re-reads the file after an external change, unless an edit is pending or
    * couldn't be saved. */
   async reloadFromDisk(discardUnsaved = false): Promise<boolean> {
+    await this.activeSave;
+    await this.formatting;
+    return this.readFromDisk(discardUnsaved);
+  }
+
+  private async readFromDisk(discardUnsaved = false): Promise<boolean> {
     if (this.saveTimer !== undefined) return false;
-    const isUnsaved = !this.openEntry && this.content !== this.saved.text;
+    const { path, openEntry, content: before } = this;
+    const { disk } = openEntry ?? this.saved;
+    const isUnsaved = before !== (openEntry ? openEntry.base : this.saved.text);
     if (isUnsaved && !discardUnsaved) return false;
-    const path = this.path;
     let content: string;
     try {
       content = await invoke<string>("read_text_file", { path });
     } catch {
       return false;
     }
-    const before = this.content;
-    const { openEntry } = this;
-    // The file has this for what's shown, if that was formatted.
-    const disk = openEntry ? openEntry.disk : this.saved.disk;
-    if (content === before || (content === disk && !discardUnsaved)) return false;
-    const found = await openEntry?.found(path, content);
     const isSame = () =>
-      this.path === path && this.saveTimer === undefined && this.content === before;
+      this.path === path &&
+      this.saveTimer === undefined &&
+      this.queuedSave === null &&
+      this.content === before;
+    // The file has `disk` for what's shown, if it was formatted.
+    if (!isSame() || content === before || (content === disk && !discardUnsaved)) return false;
+    const found = await openEntry?.found(path, content);
     // The form and what it's for change at once, so no edit is of the old text.
     const fields = found?.missing ? null : await this.fieldsFor(content, found?.dataEntry);
     if (!isSame()) return false;
     if (found) openEntry?.reloaded(content, found);
     this.followEntry();
-    this.content = content;
-    this.saved = { text: content, disk: content };
+    this.replace(content);
+    // What was typed since isn't wanted either.
+    if (discardUnsaved) this.replaced.clear();
     this.state = "saved";
     if (fields && !openEntry?.missing) this.build(fields);
     else this.lose(openEntry?.missing ?? "");

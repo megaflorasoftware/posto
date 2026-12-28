@@ -121,7 +121,7 @@ mod ios {
     use posto_backend::format::{host, use_in};
     pub use posto_backend::settings::{get_format_on_save, set_format_on_save};
     use posto_backend::Backend;
-    pub use posto_engine::mobile::save_formatted_file;
+    pub use posto_engine::mobile::{format_saved_file, save_formatted_file};
 
     /// From now on, the host formats.
     pub fn offer_formatter(app: &'static Bridge) {
@@ -307,6 +307,7 @@ commands! {
     sync ios::answer_formatter(id, text, error);
     sync ios::format_in(backend, root);
     sync ios::save_formatted_file(path, base, disk, content);
+    sync ios::format_saved_file(path, disk);
 }
 
 /// Runs `command` and returns the response JSON for the host:

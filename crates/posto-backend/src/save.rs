@@ -113,8 +113,8 @@ static WRITING: Mutex<()> = Mutex::new(());
 /// How often to start over when others keep changing the file.
 const TRIES: usize = 5;
 
-/// Writes `content` if the file still has `disk`. Blocks.
-fn write_over(path: &str, disk: Option<&str>, content: &str) -> Result<bool, String> {
+/// Writes `content` if the file still has `disk`, and says whether it did. Blocks.
+pub fn write_over(path: &str, disk: Option<&str>, content: &str) -> Result<bool, String> {
     let _one = WRITING.lock().unwrap_or_else(PoisonError::into_inner);
     let now = read_text_file_optional(path.to_string())?;
     if now.as_deref() != disk {
@@ -258,23 +258,22 @@ pub fn save_with(
 }
 
 /// Formats a file that was saved without that, unless it changes meanwhile. For when
-/// saving can't wait. Returns what it wrote. Blocks.
-pub fn tidy(path: &str) -> Option<String> {
-    tidy_while(path, &|| true)
+/// saving can't wait. Blocks.
+pub fn tidy(path: &str) {
+    tidy_while(path, &|| true);
 }
 
 /// The same, as long as `goes_on` says so. Blocks.
-pub fn tidy_while(path: &str, goes_on: &dyn Fn() -> bool) -> Option<String> {
-    let disk = read_text_file_optional(path.to_string()).ok()??;
-    let text = try_format(path, &disk).filter(|text| *text != disk)?;
-    if !goes_on() {
-        return None;
-    }
-    match write_over(path, Some(&disk), &text) {
-        Ok(is_written) => is_written.then_some(text),
-        Err(error) => {
+pub fn tidy_while(path: &str, goes_on: &dyn Fn() -> bool) {
+    let Ok(Some(disk)) = read_text_file_optional(path.to_string()) else {
+        return;
+    };
+    if let Some(text) = try_format(path, &disk).filter(|text| *text != disk) {
+        if !goes_on() {
+            return;
+        }
+        if let Err(error) = write_over(path, Some(&disk), &text) {
             eprintln!("could not format {path}: {error}");
-            None
         }
     }
 }

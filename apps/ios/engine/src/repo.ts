@@ -483,6 +483,7 @@ export class RepoSession {
       groups: () => this.files.groups,
       developerMode: () => this.developerMode,
       afterSave: (path, content) => this.afterSave(path, content),
+      afterFormat: () => void this.git.refreshLocalChanges(this.root),
       changed: () => this.documentChanged(),
     };
   }

@@ -84,7 +84,7 @@ fn write_all(file: &mut CurrentFile) -> BTreeMap<String, Base> {
 }
 
 fn quit(file: &mut CurrentFile) {
-    write_all(file).keys().for_each(|path| drop(tidy(path)));
+    write_all(file).keys().for_each(|path| tidy(path));
 }
 
 const LIST: &str = "- a *a*\n- b *b*\n- c *c*\n- d *d*\n- e *e*\n";

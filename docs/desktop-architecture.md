@@ -137,9 +137,13 @@ use it (`format/host.rs`). It has no way to look for its configuration there, so
 that say what to ignore. Swift runs it in a JavaScript engine of its own
 (`Formatter.swift` and `engine/src/formatter.ts` in `apps/ios`). A site with another
 formatter, with plugins, or with a configuration that's a script isn't formatted there.
-All else below is the same. Text is written first and formatted afterwards, as an app
-can be gone any moment (`mobile::save_formatted_file`), and iOS's `document.ts` keeps
-what the file has apart from what's edited.
+The checks below are the same. Saving there only writes, as an app can be gone any
+moment (`mobile::save_formatted_file`), and formatting comes afterwards without holding
+up the next save (`format_saved_file`). iOS's `document.ts` keeps what the file has apart
+from what's edited. When a save brings in changes from elsewhere, text that was typed
+meanwhile says which text it was typed in (`textRevision`), and is merged with the rest.
+The text view shows the new text once nobody is in it. `slow-saves.test.ts` plays all of
+this at random.
 
 - `format/programs.rs` runs the programs, and is all that's only for desktop. Cargo's
   feature `format` has the rest.

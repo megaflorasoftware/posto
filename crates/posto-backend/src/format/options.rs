@@ -14,6 +14,9 @@ use std::path::Path;
 /// The first version of Prettier that formats as the app's own does.
 const OLDEST: u32 = 3;
 
+/// The most spaces that a tab can be.
+const WIDEST: u64 = 64;
+
 type Options = Map<String, Value>;
 
 /// The options for the file at `path`. `None` for one that the site has Prettier ignore.
@@ -47,6 +50,11 @@ pub(super) fn find(setup: &Setup, path: &str) -> Result<Option<Options>, Failure
                 options.extend(own.unwrap_or_default());
             }
         }
+    }
+    // Prettier runs in the app, which would be out of memory.
+    let is_sane = |width: &Value| width.as_u64().is_some_and(|width| width <= WIDEST);
+    if !options.get("tabWidth").is_none_or(is_sane) {
+        return Err(other("its tabs are too wide"));
     }
     Ok(Some(options))
 }

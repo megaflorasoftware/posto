@@ -576,6 +576,8 @@ export function mockProjectCommand(command: string, args: Json, files: MockFiles
     case "save_formatted_file":
       files.write(args.path as string, args.content as string);
       return { content: args.content, disk: args.content };
+    case "format_saved_file":
+      return null;
     case "save_data_entry":
       return saveDataEntry(args, files);
     case "create_file": {

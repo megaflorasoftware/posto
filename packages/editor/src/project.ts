@@ -107,13 +107,20 @@ export function saveFile(path: string, base: string, content: string): Promise<s
   return invoke("save_file", { path, base, content });
 }
 
-/** The same, with the file formatted as the site has them. */
+/** The same for a site whose files can be formatted. That's for {@link formatSavedFile}
+ * afterwards. */
 export function saveFormattedFile(
   path: string,
   base: EditedFile,
   content: string,
 ): Promise<SavedFile> {
   return invoke("save_formatted_file", { path, base: base.text, disk: base.disk, content });
+}
+
+/** Formats a file as the site has them, if it still has `disk`. Resolves to what it has
+ * then, or null if it stays as it is. */
+export function formatSavedFile(path: string, disk: string): Promise<string | null> {
+  return invoke("format_saved_file", { path, disk });
 }
 
 /** Saves a data file with an edit of an entry. What changed elsewhere stays, but

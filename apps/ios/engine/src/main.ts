@@ -265,12 +265,12 @@ const methods: Record<string, Method> = {
   },
   "doc.setBody": (args) => {
     const document = requireOpen(args.session);
-    document.setBody(args.text as string);
+    document.setBody(args.text as string, args.textRevision as number | undefined);
     return { saveState: document.saveState };
   },
   "doc.setRaw": (args) => {
     const document = requireOpen(args.session);
-    document.setRaw(args.text as string);
+    document.setRaw(args.text as string, args.textRevision as number | undefined);
     return { saveState: document.saveState };
   },
   "doc.rename": async (args) => ({
