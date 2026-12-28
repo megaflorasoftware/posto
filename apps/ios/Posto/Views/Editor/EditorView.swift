@@ -114,6 +114,7 @@ struct RawTextView: UIViewRepresentable {
     let onChange: (String) -> Void
     /// Someone goes into the text, or leaves it.
     let onEditing: (Bool) -> Void
+    @Environment(\.pageStyle) private var style
 
     func makeCoordinator() -> Coordinator { Coordinator() }
 
@@ -138,6 +139,8 @@ struct RawTextView: UIViewRepresentable {
     func updateUIView(_ view: UITextView, context: Context) {
         context.coordinator.onChange = onChange
         context.coordinator.onEditing = onEditing
+        view.backgroundColor = style.background
+        view.textColor = style.body.color
         guard view.text != text, view.markedTextRange == nil else { return }
         let selection = view.selectedRange
         view.text = text
