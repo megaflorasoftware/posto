@@ -44,10 +44,6 @@ impl Versions {
     fn merge(&self) -> Option<String> {
         merge(&self.base, &self.ours, &self.theirs)
     }
-
-    fn combine(&self) -> String {
-        combine(&self.base, &self.ours, &self.theirs)
-    }
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -103,8 +99,7 @@ pub struct Saving {
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Formatting {
     Always,
-    /// Only if the file changed elsewhere after it was formatted, to tell the changes
-    /// apart.
+    /// Only if the file changed elsewhere, as that can be another layout.
     ToMerge,
     Never,
 }
@@ -151,21 +146,40 @@ pub fn save_formatted(path: &str, base: &Base, content: &str) -> Result<SaveOutc
 pub fn save(path: &str, base: &Base, content: &str, saving: Saving) -> Result<SaveOutcome, String> {
     let keeps = saving.on_conflict == OnConflict::KeepOurs;
     save_with(path, base, content, saving, &|disk, formatted| {
-        // What only seems to be the same line in both would end up twice, or not at all.
-        let is_sure = formatted.is_none() || base.text == base.disk;
-        let ours = is_sure.then(|| carry(&base.text, content, &base.disk));
-        let own = ours.flatten().map(|ours| Versions {
-            base: base.disk.clone(),
-            ours,
-            theirs: disk.to_string(),
-        });
-        let mut versions = formatted.into_iter().chain(&own);
-        let clean = versions.clone().find_map(Versions::merge);
+        // Without a formatter, only if they're sure to be the same edits.
+        let carried = || {
+            let ours = carry(&base.text, content, &base.disk);
+            let ours = ours.filter(|ours| reads_the_same(path, content, ours))?;
+            Some(Versions {
+                base: base.disk.clone(),
+                ours,
+                theirs: disk.to_string(),
+            })
+        };
+        let carried = match formatted.is_none() || base.text == base.disk {
+            true => carried(),
+            false => None,
+        };
+        let clean = formatted.into_iter().chain(&carried);
+        let clean = clean.map(Versions::merge).find(Option::is_some).flatten();
         clean.or_else(|| {
-            let ours = versions.next().map(Versions::combine);
-            keeps.then(|| ours.unwrap_or_else(|| content.to_string()))
+            keeps.then(|| match formatted {
+                Some(versions) => combine(&versions.base, &versions.ours, &versions.theirs),
+                None => combine(&base.text, content, disk),
+            })
         })
     })
+}
+
+/// Whether a page says the same in both. Phones have no formatter to change it.
+fn reads_the_same(path: &str, before: &str, after: &str) -> bool {
+    #[cfg(feature = "desktop")]
+    return before == after || crate::format::reads_the_same(path, before, after);
+    #[cfg(not(feature = "desktop"))]
+    {
+        let _ = path;
+        before == after
+    }
 }
 
 /// How to put edits in what the file has now, which is the first argument. The other
@@ -204,7 +218,7 @@ pub fn save_with(
             }
             continue;
         };
-        if saving.format == Formatting::ToMerge && !formats && base.text != base.disk {
+        if saving.format == Formatting::ToMerge && !formats {
             formats = true;
             formatted = format(content, formats);
         }

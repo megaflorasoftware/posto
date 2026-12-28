@@ -1,11 +1,16 @@
 //! Putting two people's changes to a text together, line by line.
 //!
 //! [`merge`] is git's, and leaves it to someone to choose when both changed the same.
-//! [`merge_over`] and [`combine`] choose ours. [`carry`] is for a text that was formatted
-//! after it was edited: it has the next edits made in the formatted one.
+//! [`merge_over`] chooses ours. So does [`combine`], which goes by paragraphs, items and
+//! headings, and finds them by their words: wrapping a text again moves words from one line
+//! to the next, and formatting can change every line. [`carry`] is for a text that was
+//! formatted after it was edited: it has the next edits made in the formatted one.
 
 use git2::{merge_file, FileFavor, MergeFileInput, MergeFileOptions};
+use regex::Regex;
 use similar::{capture_diff_slices, Algorithm};
+use std::ops::Range;
+use std::sync::LazyLock;
 
 /// Both sides' changes to `base`, unless they touch the same lines.
 pub fn merge(base: &str, ours: &str, theirs: &str) -> Option<String> {
@@ -53,18 +58,19 @@ fn merge_files(base: &str, ours: &str, theirs: &str, ours_wins: bool) -> Option<
     String::from_utf8(merged.content().to_vec()).ok()
 }
 
-/// `base` with the changes of both. Lines that both changed are as in `ours`, and what
-/// both added in one place is all there.
+/// `base` with the changes of both. A paragraph that both changed is as in `ours`, and
+/// what both added in one place is all there.
 pub fn combine(base: &str, ours: &str, theirs: &str) -> String {
     let (base, own, other) = (lines(base), lines(ours), lines(theirs));
-    let keys = without_endings(&base);
-    let own = Side::new(&keys, &without_endings(&own), own);
-    let other = Side::new(&keys, &without_endings(&other), other);
-    // What was typed exists nowhere else, so nothing of it may be missing.
-    let added = own.new_lines(&base);
+    let (own, other) = (Side::new(&base, own), Side::new(&base, other));
     let combined = join(&base, &own, &other);
+    // What was typed exists nowhere else, so nothing of it may be missing.
     let mut left = lines(&combined).into_iter().map(without_ending);
-    match added.iter().all(|line| left.any(|other| other == *line)) {
+    let is_whole = own
+        .new_lines(&base)
+        .iter()
+        .all(|line| left.any(|other| other == *line));
+    match is_whole {
         true => combined,
         false => ours.to_string(),
     }
@@ -76,11 +82,7 @@ pub fn carry(text: &str, content: &str, formatted: &str) -> Option<String> {
     if text == formatted {
         return Some(content.to_string());
     }
-    let (base, own, other) = (lines(text), lines(content), lines(formatted));
-    let own = Side::new(&without_endings(&base), &without_endings(&own), own);
-    // Every line can look different, so they're found by their words.
-    let other = Side::new(&keys(&base), &keys(&other), other);
-    let carried = join(&base, &own, &other);
+    let carried = combine(text, content, formatted);
     let ((was, breaks), (is, now)) = (words(content), words(&carried));
     let is_whole = was == is && breaks.iter().all(|at| now.binary_search(at).is_ok());
     is_whole.then_some(carried)
@@ -94,13 +96,15 @@ fn without_ending(line: &str) -> &str {
     line.trim_end_matches(['\r', '\n'])
 }
 
-fn without_endings<'a>(lines: &[&'a str]) -> Vec<&'a str> {
-    lines.iter().map(|line| without_ending(line)).collect()
-}
-
 /// Whether nothing but line endings differs.
 fn is_same(a: &[&str], b: &[&str]) -> bool {
-    without_endings(a) == without_endings(b)
+    let (a, b) = (a.iter(), b.iter());
+    a.map(|line| without_ending(line))
+        .eq(b.map(|line| without_ending(line)))
+}
+
+fn is_blank(line: &str) -> bool {
+    line.trim().is_empty()
 }
 
 /// The letters and digits of a line, without the number of an item in a list.
@@ -112,20 +116,18 @@ fn letters(line: &str) -> impl Iterator<Item = char> + '_ {
     letters.chars().filter(|ch| ch.is_alphanumeric())
 }
 
-/// What to find each line by. One without letters goes by those next to it, as it could
-/// be any other like it.
+/// What to find each line by. One without letters goes by those around it, as it could be
+/// any other like it.
 fn keys(lines: &[&str]) -> Vec<String> {
+    const NEAR: usize = 12;
     let own: Vec<String> = lines.iter().map(|line| letters(line).collect()).collect();
-    let near = |mut lines: Box<dyn Iterator<Item = &String> + '_>| {
-        lines
-            .find(|key| !key.is_empty())
-            .cloned()
-            .unwrap_or_default()
-    };
     let key = |(at, key): (usize, &String)| match key.is_empty() {
         true => {
-            let above = near(Box::new(own[..at].iter().rev()));
-            format!("{above}\n{}", near(Box::new(own[at + 1..].iter())))
+            let above = own[..at].iter().rev().flat_map(|key| key.chars().rev());
+            let below = own[at + 1..].iter().flat_map(|key| key.chars());
+            let above: String = above.take(NEAR).collect();
+            let below: String = below.take(NEAR).collect();
+            format!("{above}\n{}\n{below}", is_blank(lines[at]))
         }
         false => key.clone(),
     };
@@ -138,7 +140,7 @@ fn words(text: &str) -> (Vec<char>, Vec<usize>) {
     let mut breaks = Vec::new();
     for line in text.lines() {
         words.extend(letters(line));
-        if line.trim().is_empty() && breaks.last() != Some(&words.len()) {
+        if is_blank(line) && breaks.last() != Some(&words.len()) {
             breaks.push(words.len());
         }
     }
@@ -146,36 +148,195 @@ fn words(text: &str) -> (Vec<char>, Vec<usize>) {
     (words, breaks)
 }
 
-fn join(base: &[&str], ours: &Side, theirs: &Side) -> String {
-    let mut out = String::new();
-    let mut add = |lines: &[&str]| {
-        for line in lines {
-            if !out.is_empty() && !out.ends_with('\n') {
-                out.push('\n');
-            }
-            out += line;
+/// Lines that don't go on with the text of the one above them.
+static STARTS: LazyLock<Regex> = LazyLock::new(|| {
+    let starts = r#"^\s*(?:(?:[-*+]|\d+[.)])(?:\s|$)|#{1,6}\s|[|>{<]|```|~~~|:{2,}|"?[\w-]+"?\s*[:=](?:\s|$))"#;
+    Regex::new(starts).expect("a pattern")
+});
+
+/// Whether what's before the line at `at` can change apart from what's after it.
+fn is_edge(lines: &[&str], at: usize) -> bool {
+    at == 0
+        || at >= lines.len()
+        || is_blank(lines[at])
+        || is_blank(lines[at - 1])
+        || STARTS.is_match(lines[at])
+}
+
+/// The paragraphs, items and the like in some of the lines.
+fn units(lines: &[&str], part: &Range<usize>) -> Vec<Range<usize>> {
+    let mut units: Vec<Range<usize>> = Vec::new();
+    for at in part.clone() {
+        match units.last_mut().filter(|_| !is_edge(lines, at)) {
+            Some(unit) => unit.end = at + 1,
+            None => units.push(at..at + 1),
         }
+    }
+    units
+}
+
+/// Whether two texts have most of their words in common, or have none.
+fn is_alike(a: &[&str], b: &[&str]) -> bool {
+    let words = |lines: &[&str]| -> Vec<String> {
+        let text = lines.concat();
+        let words = text.split(|ch: char| !ch.is_alphanumeric());
+        let mut words: Vec<_> = words
+            .filter(|word| !word.is_empty())
+            .map(String::from)
+            .collect();
+        words.sort_unstable();
+        words
+    };
+    let (was, is) = (words(a), words(b));
+    if was.is_empty() || is.is_empty() {
+        let is_all_blank = |lines: &[&str]| lines.iter().all(|line| is_blank(line));
+        return was.len() == is.len() && is_all_blank(a) == is_all_blank(b);
+    }
+    let mut left = is.iter().peekable();
+    let common = was.iter().filter(|word| {
+        while left.next_if(|other| other < word).is_some() {}
+        left.next_if(|other| other == word).is_some()
+    });
+    common.count() * 4 >= was.len() + is.len()
+}
+
+/// Lines of the base, and those that a side has in their place.
+type Pair = (Range<usize>, Range<usize>);
+
+/// Which lines are in the place of which, in order.
+fn pairs(base: &[&str], side: &[&str]) -> Vec<Pair> {
+    let mut pairs = Vec::new();
+    // Where `similar` says a change is in the new lines can be wrong for deletions.
+    let mut at = 0;
+    for op in capture_diff_slices(Algorithm::Myers, &keys(base), &keys(side)) {
+        let old = op.old_range();
+        let new = at..at + op.new_range().len();
+        at = new.end;
+        match matches!(op, similar::DiffOp::Equal { .. }) {
+            true => pairs.extend(old.zip(new).map(|(old, new)| (old..old + 1, new..new + 1))),
+            false => add_changed(base, side, old, new, &mut pairs),
+        }
+    }
+    pairs
+}
+
+/// Adds the pairs in lines that were changed, by what they're most like.
+fn add_changed(
+    base: &[&str],
+    side: &[&str],
+    old: Range<usize>,
+    new: Range<usize>,
+    pairs: &mut Vec<Pair>,
+) {
+    /// Comparing more takes too long.
+    const MOST: usize = 40_000;
+    let (olds, news) = (units(base, &old), units(side, &new));
+    let (rows, columns) = (olds.len(), news.len());
+    let mut add = |old: Range<usize>, new: Range<usize>| {
+        if !old.is_empty() || !new.is_empty() {
+            pairs.push((old, new));
+        }
+    };
+    if rows * columns == 0 || rows * columns > MOST {
+        return add(old, new);
+    }
+    let alike: Vec<Vec<bool>> = olds
+        .iter()
+        .map(|old| {
+            let old = &base[old.clone()];
+            news.iter()
+                .map(|new| is_alike(old, &side[new.clone()]))
+                .collect()
+        })
+        .collect();
+    // How many pairs there can be from each on.
+    let mut most = vec![vec![0_usize; columns + 1]; rows + 1];
+    for row in (0..rows).rev() {
+        for column in (0..columns).rev() {
+            most[row][column] = match alike[row][column] {
+                true => most[row + 1][column + 1] + 1,
+                false => most[row + 1][column].max(most[row][column + 1]),
+            };
+        }
+    }
+    let (mut row, mut column) = (0, 0);
+    let (mut old_at, mut new_at) = (old.start, new.start);
+    while row < rows && column < columns {
+        if alike[row][column] {
+            let (own, other) = (olds[row].clone(), news[column].clone());
+            add(old_at..own.start, new_at..other.start);
+            (old_at, new_at) = (own.end, other.end);
+            add(own, other);
+            (row, column) = (row + 1, column + 1);
+        } else if most[row + 1][column] >= most[row][column + 1] {
+            row += 1;
+        } else {
+            column += 1;
+        }
+    }
+    add(old_at..old.end, new_at..new.end);
+}
+
+fn join(base: &[&str], ours: &Side, theirs: &Side) -> String {
+    let mut out = Joined::default();
+    let letters = |lines: &[&str]| -> String {
+        let lines = lines.iter();
+        lines.flat_map(|line| letters(line)).collect()
     };
     let mut from = 0;
     for to in 0..=base.len() {
-        if !ours.is_edge[to] || !theirs.is_edge[to] {
+        if !ours.is_edge[to] || !theirs.is_edge[to] || !is_edge(base, to) {
             continue;
         }
         if to > from {
             let (own, other) = (ours.between(from, to), theirs.between(from, to));
+            let is_apart = ours.is_apart(own.start) && theirs.is_apart(other.start);
+            let (own, other) = (&ours.lines[own], &theirs.lines[other]);
             let base = &base[from..to];
             // Other line endings are only kept over what's no change at all.
             let is_theirs = own == base || is_same(own, base) && !is_same(other, base);
-            add(if is_theirs { other } else { own });
+            out.add(if is_theirs { other } else { own }, is_apart);
         }
         let (own, other) = (ours.added(to), theirs.added(to));
-        add(own);
-        if own != other {
-            add(other);
+        let is_apart = [ours.is_apart(own.start), theirs.is_apart(other.start)];
+        let (own, other) = (&ours.lines[own], &theirs.lines[other]);
+        out.add(own, is_apart[0]);
+        // The same in another layout is there already.
+        if own.is_empty() || letters(own) != letters(other) {
+            out.add(other, is_apart[1]);
         }
         from = to;
     }
-    out
+    out.text
+}
+
+#[derive(Default)]
+struct Joined {
+    text: String,
+    /// Whether the last line has something in it.
+    has_text: bool,
+}
+
+impl Joined {
+    /// Adds lines, `is_apart` from what's above them if there was a blank line. Each side
+    /// can have another one of those, and then none is left.
+    fn add(&mut self, lines: &[&str], is_apart: bool) {
+        let newline = if self.text.ends_with("\r\n") {
+            "\r\n"
+        } else {
+            "\n"
+        };
+        for (at, line) in lines.iter().enumerate() {
+            if !self.text.is_empty() && !self.text.ends_with('\n') {
+                self.text += newline;
+            }
+            if at == 0 && is_apart && self.has_text && !is_blank(line) {
+                self.text += newline;
+            }
+            self.text += line;
+            self.has_text = !is_blank(line);
+        }
+    }
 }
 
 /// One side of a merge: which of its lines are in the place of which of the base.
@@ -190,8 +351,7 @@ struct Side<'a> {
 }
 
 impl<'a> Side<'a> {
-    /// Finds the lines by `base` and `keys`, which have one for each.
-    fn new<T: Eq + std::hash::Hash + Ord>(base: &[T], keys: &[T], lines: Vec<&'a str>) -> Self {
+    fn new(base: &[&str], lines: Vec<&'a str>) -> Self {
         let count = base.len() + 1;
         let mut side = Self {
             is_edge: vec![true; count],
@@ -199,49 +359,42 @@ impl<'a> Side<'a> {
             after: vec![lines.len(); count],
             lines,
         };
-        // Where `similar` says a change is in the new lines can be wrong for deletions.
-        let mut at = 0;
-        for op in capture_diff_slices(Algorithm::Myers, base, keys) {
-            let old = op.old_range();
-            let new = at..at + op.new_range().len();
-            at = new.end;
+        for (old, new) in pairs(base, &side.lines) {
             if old.is_empty() {
                 continue;
             }
             side.after[old.start] = new.start;
             side.before[old.end] = new.end;
             for at in old.start + 1..old.end {
-                // Lines that were changed one by one, or all gone.
-                let own = match new.is_empty() {
-                    true => new.start,
-                    false => new.start + at - old.start,
-                };
-                side.is_edge[at] = new.is_empty() || new.len() == old.len();
-                (side.before[at], side.after[at]) = (own, own);
+                // All of them are gone, or it's not known which are which.
+                side.is_edge[at] = new.is_empty();
+                (side.before[at], side.after[at]) = (new.start, new.start);
             }
         }
         side
     }
 
-    fn between(&self, from: usize, to: usize) -> &[&'a str] {
-        self.lines
-            .get(self.after[from]..self.before[to])
-            .unwrap_or_default()
+    fn between(&self, from: usize, to: usize) -> Range<usize> {
+        self.after[from]..self.before[to].max(self.after[from])
     }
 
-    fn added(&self, at: usize) -> &[&'a str] {
-        self.lines
-            .get(self.before[at]..self.after[at])
-            .unwrap_or_default()
+    fn added(&self, at: usize) -> Range<usize> {
+        self.before[at]..self.after[at].max(self.before[at])
+    }
+
+    /// Whether there's a blank line above the one at `at`.
+    fn is_apart(&self, at: usize) -> bool {
+        at.checked_sub(1)
+            .is_some_and(|above| is_blank(self.lines[above]))
     }
 
     /// Those that aren't in the base, in order.
     fn new_lines(&self, base: &[&str]) -> Vec<&'a str> {
-        let mut known = without_endings(base);
+        let mut known: Vec<_> = base.iter().map(|line| without_ending(line)).collect();
         known.sort_unstable();
         let lines = self.lines.iter().map(|line| without_ending(line));
         lines
-            .filter(|line| !line.trim().is_empty() && known.binary_search(line).is_err())
+            .filter(|line| !is_blank(line) && known.binary_search(line).is_err())
             .collect()
     }
 }
@@ -251,15 +404,56 @@ mod tests {
     use super::*;
 
     #[test]
-    fn changes_are_combined_line_by_line() {
+    fn a_paragraph_that_both_changed_is_ours() {
         for (base, ours, theirs, expected) in [
-            ("a\nb\nc\n", "A\nb\nc\n", "a\nB\nc\n", "A\nB\nc\n"),
-            ("a\nb\n", "A\nb\n", "x\ny\n", "A\ny\n"),
-            ("a\nb\n", "a\nx\nb\n", "a\ny\nb\n", "a\nx\ny\nb\n"),
-            ("a\nb\n", "a\n", "a\nb\nc\n", "a\nc\n"),
-            ("a\nb", "a\nb\nc", "a\nb\nd", "a\nb\nc\nd"),
+            (
+                "- a\n- b\n- c\n",
+                "- a A\n- b\n- c\n",
+                "- a\n- b B\n- c\n",
+                "- a A\n- b B\n- c\n",
+            ),
+            ("a b\nc d\n", "a b A\nc d\n", "a b\nc D d\n", "a b A\nc d\n"),
+            (
+                "a\n\nb\n",
+                "a\n\nx\n\nb\n",
+                "a\n\ny\n\nb\n",
+                "a\n\nx\n\ny\n\nb\n",
+            ),
+            ("- a\n- b\n", "- a\n", "- a\n- b\n- c\n", "- a\n- c\n"),
+            (
+                "- a\n- b",
+                "- a\n- b\n- c",
+                "- a\n- b\n- d",
+                "- a\n- b\n- c\n- d",
+            ),
             ("", "a\n", "", "a\n"),
-            ("a\nb\nc\n", "a\nX\nc\n", "a\nb1\nb2\nc\n", "a\nX\nc\n"),
+            // Each side leaves another blank line out.
+            (
+                "a b\n\n\n# c\n",
+                "a b\n\nnew\n\n\n# c\n",
+                "a b\n\n# c\n",
+                "a b\n\nnew\n\n# c\n",
+            ),
+            // They were joined.
+            (
+                "a b\n\nc d\n\ne\n",
+                "a b\nc d\n\ne\n",
+                "a b\n\nc d\n\ne f\n",
+                "a b\nc d\n\ne f\n",
+            ),
+            // The same, but wrapped again and with other signs.
+            (
+                "* one *two* three\nfour five\n\nsix *seven* eight\n",
+                "* one *two* three\nfour five\n\nsix *seven* eight nine\n",
+                "- one _two_\n  three four five ten\n\nsix _seven_ eight\n",
+                "- one _two_\n  three four five ten\n\nsix *seven* eight nine\n",
+            ),
+            (
+                "My trip\n=======\n\nText.\n",
+                "My long trip\n=======\n\nText.\n",
+                "# My trip\n\nText, pulled.\n",
+                "My long trip\n=======\n\nText, pulled.\n",
+            ),
             (
                 "One.\n\nTwo.\n\nThree.\n\nFour.\n",
                 "\nTwo.\n\nThree.\n\nFour mine.\n",

@@ -299,17 +299,14 @@ fn quitting_with_two_writes_left_keeps_what_was_pulled() {
         edit(&mut file, "One *a* 1.\n\nTwo.\n\nThree.\n");
         site.put("a.md", "One *a*.\n\nTwo.\n\nThree, pulled.\n");
         file.on_edit("One *a* 2.\n\nTwo.\n\nThree.\n".into());
+        // Formatted already, as it had to be merged.
         write_all(&mut file);
-        assert_eq!(
-            site.get("a.md"),
-            "One *a* 2.\n\nTwo.\n\nThree, pulled.\n",
-            "it's there before anything is formatted"
-        );
-        tidy(&site.path("a.md"));
         let expected = match script {
             "cat" => "One *a* 2.\n\nTwo.\n\nThree, pulled.\n",
             _ => "One _a_ 2.\n\nTwo.\n\nThree, pulled.\n",
         };
+        assert_eq!(site.get("a.md"), expected);
+        tidy(&site.path("a.md"));
         assert_eq!(site.get("a.md"), expected);
     }
 }

@@ -2342,6 +2342,7 @@ dependencies = [
  "keyring-core",
  "posto-core",
  "posto-images",
+ "regex",
  "reqwest",
  "rusty-s3",
  "serde",
