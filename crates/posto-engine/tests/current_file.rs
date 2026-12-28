@@ -973,6 +973,53 @@ fn going_back_to_a_file_with_a_question_shows_the_edits() {
     }
 }
 
+/// With one that runs, and more that wait for it.
+#[test]
+fn the_version_on_disk_stays_whatever_was_to_be_saved() {
+    for writes_anyway in [false, true] {
+        let (mut disk, mut file) = disputed();
+        let first = hold(&mut file);
+        for more in ["Ours 1", "Ours 2", "Ours 3"] {
+            edit_after_pause(&mut file, POST.replace("One", more));
+        }
+        let result = disk.run(&first);
+        file.finish(first.id, result);
+        let second = hold(&mut file);
+        file.take_events();
+        file.resolve_conflict("/s/post.md", false);
+        if writes_anyway {
+            disk.files.insert("/s/post.md".into(), POST.into());
+        }
+        let result = disk.run(&second);
+        file.finish(second.id, result);
+        let events = settle(&mut file, &mut disk);
+        let asks = |event: &FileEvent| matches!(event, FileEvent::SaveConflict { .. });
+        assert!(!events.iter().any(asks), "it has been answered");
+        let theirs = POST.replace("One", "Theirs");
+        assert_eq!(disk.files["/s/post.md"], theirs);
+        assert_eq!(file.content(), theirs);
+        assert_eq!(file.save_state(), SaveState::Saved);
+    }
+}
+
+#[test]
+fn an_answer_while_the_file_is_read_again_keeps_both() {
+    let (mut disk, mut file) = disputed();
+    open(&mut file, &mut disk, "/s/other.md");
+    let theirs = POST.replace("One", "Theirs").replace("Third.", "Pulled.");
+    disk.files.insert("/s/post.md".into(), theirs);
+    file.open_file("/s/post.md");
+    let read = hold(&mut file);
+    file.resolve_conflict("/s/post.md", true);
+    let result = disk.run(&read);
+    file.finish(read.id, result);
+    settle(&mut file, &mut disk);
+    let both = POST.replace("One", "Ours").replace("Third.", "Pulled.");
+    assert_eq!(disk.files["/s/post.md"], both);
+    assert_eq!(file.content(), both);
+    assert_eq!(file.save_state(), SaveState::Saved);
+}
+
 #[test]
 fn discarded_edits_stay_away() {
     let (mut disk, mut file) = disputed();

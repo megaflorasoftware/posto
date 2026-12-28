@@ -426,6 +426,8 @@ pub struct CurrentFile {
     edits: u64,
     queue: VecDeque<(RequestId, Op)>,
     in_flight: Option<(RequestId, Op)>,
+    /// A running save that has been given up for this text on disk.
+    given_up: Option<(RequestId, String)>,
     next_id: u64,
     events: Vec<FileEvent>,
 }
@@ -752,6 +754,18 @@ impl CurrentFile {
         })
     }
 
+    /// What the last save of a file writes that hasn't started.
+    fn queued_save(&self, path: &str) -> Option<String> {
+        self.queue.iter().rev().find_map(|(_, op)| match op {
+            Op::Save {
+                path: saved,
+                content,
+                ..
+            } if saved == path => Some(content.clone()),
+            _ => None,
+        })
+    }
+
     /// Takes the saves of a file that haven't started, and returns the last.
     fn take_queued_save(&mut self, path: &str) -> Option<(String, Option<DataEntryRef>)> {
         let mut last = None;
@@ -860,11 +874,20 @@ impl CurrentFile {
                     on_conflict: OnConflict::Ask,
                 });
             }
-            (false, true) => {
-                self.autosave = None;
-                self.set_content_from_disk(disk);
+            (false, _) => {
+                // What's still to be saved is given up too.
+                self.take_queued_save(path);
+                if self.running_save(path).is_some() {
+                    let running = self.in_flight.as_ref().map(|(id, _)| *id);
+                    self.given_up = running.map(|id| (id, disk.clone()));
+                }
+                if current {
+                    self.autosave = None;
+                    self.set_content_from_disk(disk);
+                } else {
+                    self.forget_bases();
+                }
             }
-            (false, false) => self.forget_bases(),
         }
     }
 
@@ -1007,7 +1030,15 @@ impl CurrentFile {
                 content,
                 entry,
                 ..
-            } => self.saved(path, content, entry, result),
+            } => {
+                let given_up = self.given_up.take_if(|(given_up, _)| *given_up == id);
+                match (given_up, result) {
+                    (None, result) => self.saved(path, content, entry, result),
+                    // It wrote nothing.
+                    (Some(_), Err(_) | Ok(StepOutput::Conflict(_))) => self.forget_bases(),
+                    (Some((_, disk)), Ok(output)) => self.undo_save(path, content, disk, output),
+                }
+            }
             Op::Rename { from, to } => self.renamed(id, from, to, result),
             Op::Open { generation, target } => self.opened(generation, target, result),
             Op::Reload { path, edits } => self.reloaded(path, edits, result),
@@ -1227,6 +1258,18 @@ impl CurrentFile {
         }
     }
 
+    /// Puts back what the user chose while a save of something else ran.
+    fn undo_save(&mut self, path: String, content: String, disk: String, output: StepOutput) {
+        let written = match output {
+            StepOutput::Formatted(text) | StepOutput::Merged { text, .. } => text,
+            _ => content,
+        };
+        self.bases.insert(path.clone(), written.into());
+        let is_open = self.file_path.as_deref() == Some(path.as_str());
+        let content = if is_open { self.content.clone() } else { disk };
+        self.save(path, content);
+    }
+
     fn renamed(&mut self, request: RequestId, from: String, to: String, result: StepResult) {
         let result = result.map(|_| ());
         if result.is_ok() {
@@ -1338,12 +1381,20 @@ impl CurrentFile {
     /// Takes the place of what's open, unless it's an entry that isn't there.
     fn open_target(&mut self, mut target: OpenTarget, mut content: String) {
         let mut entry = None;
-        // Until someone chooses, the edits are what the editor has, not what's on disk.
+        // Edits that aren't written are what the editor has, not what's on disk: until
+        // someone chooses, and when that was done while the file was read.
         let is_other = self.file_path.as_ref() != Some(&target.path);
-        let asked = self.conflicts.get(&target.path).filter(|_| is_other);
-        let asked = asked.cloned();
-        if let Some(conflict) = &asked {
-            content = conflict.ours.clone();
+        let asked = self.conflicts.get(&target.path).map(|conflict| {
+            let base = conflict.base.clone();
+            (conflict.ours.clone(), base, true)
+        });
+        let waiting = self.queued_save(&target.path).map(|ours| {
+            let base = self.bases.get(&target.path).cloned();
+            (ours, base, false)
+        });
+        let edits = waiting.or(asked).filter(|_| is_other);
+        if let Some((ours, ..)) = &edits {
+            content = ours.clone();
         }
         if let Some(file) = &mut target.file {
             if let Some(wanted) = &mut file.data_entry {
@@ -1368,10 +1419,10 @@ impl CurrentFile {
         if self.file_path.as_ref() != Some(&target.path) || self.content != content {
             // Typed into the previous file while this one was read.
             self.flush_timer();
-            let base = match asked {
-                Some(conflict) => {
-                    self.save_failed = true;
-                    conflict.base.unwrap_or_default()
+            let base = match edits {
+                Some((_, base, asks)) => {
+                    self.save_failed = asks;
+                    base.unwrap_or_default()
                 }
                 None => {
                     self.save_failed = false;
