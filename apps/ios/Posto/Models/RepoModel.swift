@@ -490,7 +490,14 @@ final class DocumentModel {
 
     func setTab(_ tab: String) async {
         await flush()
-        if let next: DocumentView = try? await engine.call("doc.setTab", ["tab": .string(tab)]) { apply(next) }
+        guard var next: DocumentView = try? await engine.call("doc.setTab", ["tab": .string(tab)]) else { return }
+        // Typing goes on until the other tab is there.
+        while takesBody != nil || pendingRaw != nil {
+            await takesBody?()
+            await sendRaw()
+            next = (try? await engine.call("doc.view")) ?? next
+        }
+        apply(next)
     }
 
     func bodyIsChanging() { view.saveState = "saving" }

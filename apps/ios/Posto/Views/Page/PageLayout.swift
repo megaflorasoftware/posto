@@ -100,10 +100,22 @@ final class PageLeaf {
         return low
     }
 
-    /// Where the caret is before a character, in the leaf.
-    func caret(_ offset: Int) -> CGRect {
+    func isSpace(_ offset: Int) -> Bool {
+        UnicodeScalar(text.character(at: offset)).map(CharacterSet.whitespacesAndNewlines.contains) == true
+    }
+
+    /// Where the caret is before a character, in the leaf. `endsLine`: at the end of
+    /// the line above, which is the same place in the text.
+    func caret(_ offset: Int, endsLine: Bool = false) -> CGRect {
         let length = text.length
         guard length > 0 else { return emptyCaret }
+        if endsLine, offset > 0 {
+            let glyph = layout.glyphIndexForCharacter(at: min(offset, length) - 1)
+            let fragment = layout.lineFragmentRect(forGlyphAt: glyph, effectiveRange: nil)
+            let bounds = layout.boundingRect(forGlyphRange: NSRange(location: glyph, length: 1), in: container)
+            let x = isRightToLeft(at: min(offset, length) - 1) ? bounds.minX : bounds.maxX
+            return CGRect(x: min(x, max(container.size.width - 2, 0)), y: fragment.minY, width: 2, height: fragment.height)
+        }
         // After a line break at the very end there's one more, empty line.
         if offset >= length, layout.extraLineFragmentTextContainer != nil {
             let rect = layout.extraLineFragmentRect
@@ -131,6 +143,9 @@ final class PageLeaf {
         return level % 2 == 1
     }
 
+    /// Whether the text goes to the left at a character.
+    func isMirrored(at offset: Int) -> Bool { text.length > 0 && isRightToLeft(at: min(offset, text.length - 1)) }
+
     /// The characters on the same line as one.
     func line(of offset: Int) -> NSRange {
         let length = text.length
@@ -141,15 +156,16 @@ final class PageLeaf {
         return layout.characterRange(forGlyphRange: glyphs, actualGlyphRange: nil)
     }
 
-    /// The character nearest to a point in the leaf.
-    func character(at point: CGPoint) -> Int {
-        guard text.length > 0 else { return 0 }
-        if layout.extraLineFragmentTextContainer != nil, point.y >= layout.extraLineFragmentRect.minY { return text.length }
+    /// The character nearest to a point in the leaf, and whether that's the end of the
+    /// line, not the start of the next.
+    func character(at point: CGPoint) -> (offset: Int, endsLine: Bool) {
+        guard text.length > 0 else { return (0, false) }
+        if layout.extraLineFragmentTextContainer != nil, point.y >= layout.extraLineFragmentRect.minY { return (text.length, false) }
         var fraction: CGFloat = 0
         let index = layout.characterIndex(for: point, in: container, fractionOfDistanceBetweenInsertionPoints: &fraction)
         let range = text.rangeOfComposedCharacterSequence(at: min(index, text.length - 1))
         // The end of a line that wraps is the start of the next, which is
-        // somewhere else on the screen.
+        // somewhere else on the screen. Before its space is the same to the eye.
         let glyph = layout.glyphIndexForCharacter(at: range.location)
         var lineRange = NSRange()
         layout.lineFragmentRect(forGlyphAt: glyph, effectiveRange: &lineRange)
@@ -157,9 +173,9 @@ final class PageLeaf {
         let next = NSMaxRange(range)
         if fraction > 0.5 {
             let isLast = next == NSMaxRange(characters) && next < text.length
-            return isLast ? range.location : next
+            return isLast && isSpace(range.location) ? (range.location, false) : (next, isLast)
         }
-        return range.location
+        return (range.location, false)
     }
 
     /// The parts of lines that a range covers, in the leaf.
@@ -224,6 +240,9 @@ struct PageItem {
 final class PageSection {
     let block: PageBlock
     let width: CGFloat
+    /// Stays the same while it's edited, and so do its views.
+    let name: Int
+    private static var names = 0
     private(set) var items: [PageItem] = []
     private(set) var leaves: [PageLeaf] = []
     private(set) var height: CGFloat = 0
@@ -248,6 +267,8 @@ final class PageSection {
         for leaf in before?.leaves.reversed() ?? [] {
             if let set = leaf.set { known[set, default: []].append(leaf) }
         }
+        if before == nil { Self.names += 1 }
+        name = before?.name ?? Self.names
         self.block = block
         self.width = width
         self.style = style
@@ -320,7 +341,7 @@ final class PageSection {
             let label = block.label ?? "HTML"
             let symbol = block.kind == .html ? "chevron.left.forwardslash.chevron.right" : "arrow.down.right.square"
             let wide = (label as NSString).size(withAttributes: [.font: style.mono(13)]).width + 44
-            let rect = CGRect(x: x, y: y, width: min(wide, width), height: 32)
+            let rect = CGRect(x: x, y: y, width: min(wide, width), height: max(32, chip + 8))
             add("pill", block, rect, .pill(id: block.id, symbol: symbol, label: label))
             if let id = block.id { nodes[id] = (rect, block.at, block.size) }
             return rect.height
@@ -389,7 +410,7 @@ final class PageSection {
                         attributes[.baselineOffset] = 0
                     } else if let chip = run.chip {
                         let wide = (chip.label as NSString).size(withAttributes: [.font: style.mono(13)]).width + 46
-                        attachment.bounds = CGRect(x: 0, y: text.font.descender, width: min(wide, width), height: min(text.line - 2, 24))
+                        attachment.bounds = CGRect(x: 0, y: text.font.descender, width: min(wide, width), height: min(text.line - 2, self.chip))
                     }
                     let string = NSMutableAttributedString(attachment: attachment)
                     string.addAttributes(attributes, range: NSRange(location: 0, length: string.length))
@@ -525,7 +546,11 @@ final class PageSection {
 
     // MARK: Components
 
-    private static let line: CGFloat = 26
+    // As high as their text, which follows the size set in Settings.
+    private var line: CGFloat { max(26, (style.interface(16, .semibold).lineHeight + 6).rounded(.up)) }
+    private var values: CGFloat { max(19, (style.interface(13, .regular).lineHeight + 3).rounded(.up)) }
+    private var chip: CGFloat { max(24, (style.mono(13).lineHeight + 6).rounded(.up)) }
+    private var adder: CGFloat { max(34, (style.interface(14, .medium).lineHeight + 16).rounded(.up)) }
     private static let picture = CGSize(width: 72, height: 54)
 
     /// `alone` in the page, a component has a card of its own.
@@ -556,8 +581,8 @@ final class PageSection {
         let headed = component.named || component.label != nil || component.slots.isEmpty
         var top = y + 10
         if headed {
-            top += Self.line
-            if !component.values.isEmpty { top += 19 }
+            top += line
+            if !component.values.isEmpty { top += values }
         }
         for (number, slot) in component.slots.enumerated() {
             if headed || number > 0 { top += 6 }
@@ -565,7 +590,7 @@ final class PageSection {
         }
         let least = component.picture == nil ? 48 : Self.picture.height + 20
         let rect = CGRect(x: x, y: y, width: width, height: max(top + 10 - y, least))
-        items.insert(PageItem(key: "component-n\(block.id ?? 0)", rect: rect, content: .component(id: block.id ?? 0, component, line: headed ? Self.line : 0)), at: index)
+        items.insert(PageItem(key: "component-n\(block.id ?? 0)", rect: rect, content: .component(id: block.id ?? 0, component, line: headed ? line : 0)), at: index)
         if let id = block.id { nodes[id] = (rect, block.at, block.size) }
         return rect.height
     }
@@ -573,22 +598,22 @@ final class PageSection {
     /// One that's there for others: its name, and a list of what it holds.
     private func holder(_ block: PageBlock, _ component: PageComponent, x: CGFloat, y: CGFloat, width: CGFloat) -> CGFloat {
         let index = items.count
-        let header: CGFloat = component.values.isEmpty ? 40 : 56
+        let header = line + (component.values.isEmpty ? 14 : values + 11)
         let left = x + 14
         var top = y + header
         for (number, slot) in component.slots.enumerated() {
             if number > 0 { top += 12 }
             top += self.slot(slot, in: component, x: left, y: top, width: x + width - left)
             top += 8
-            let adders = CGRect(x: left, y: top, width: x + width - left, height: 34)
+            let adders = CGRect(x: left, y: top, width: x + width - left, height: adder)
             items.append(PageItem(key: "adders-n\(block.id ?? 0)-\(number)", rect: adders, content: .adders(id: block.id ?? 0, slot: number, component.usual ?? [])))
             top += adders.height
         }
-        var line = PageStyle.Frame()
-        line.background = style.border
-        items.insert(PageItem(key: "hold-n\(block.id ?? 0)", rect: CGRect(x: x + 3, y: y + header, width: 1.5, height: top - y - header), content: .frame(line)), at: index)
+        var rule = PageStyle.Frame()
+        rule.background = style.border
+        items.insert(PageItem(key: "hold-n\(block.id ?? 0)", rect: CGRect(x: x + 3, y: y + header, width: 1.5, height: top - y - header), content: .frame(rule)), at: index)
         let rect = CGRect(x: x, y: y, width: width, height: header)
-        items.insert(PageItem(key: "component-n\(block.id ?? 0)", rect: rect, content: .component(id: block.id ?? 0, component, line: Self.line)), at: index)
+        items.insert(PageItem(key: "component-n\(block.id ?? 0)", rect: rect, content: .component(id: block.id ?? 0, component, line: line)), at: index)
         if let id = block.id { nodes[id] = (CGRect(x: x, y: y, width: width, height: top - y), block.at, block.size) }
         return top - y
     }

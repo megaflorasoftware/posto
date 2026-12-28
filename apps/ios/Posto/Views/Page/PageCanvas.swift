@@ -12,6 +12,8 @@ protocol PageCanvasDelegate: AnyObject {
     func canvas(_ canvas: PageCanvas, picksPictureOf id: Int, prop: String)
     func canvas(_ canvas: PageCanvas, placesFor id: Int) -> [Int]
     func canvasClip(_ canvas: PageCanvas) -> (text: String, html: String)?
+    /// Takes the first of what "/" offers.
+    func canvasChooses(_ canvas: PageCanvas)
     func canvasEditsLink(_ canvas: PageCanvas)
     func canvas(_ canvas: PageCanvas, reveals rect: CGRect)
 }
@@ -20,24 +22,34 @@ protocol PageCanvasDelegate: AnyObject {
 /// line break between them, in UTF-16.
 private final class PagePosition: UITextPosition {
     let offset: Int
-    init(_ offset: Int) { self.offset = offset }
+    /// Where a line wraps without a space, its end and the start of the next are the
+    /// same place. This is the end.
+    let endsLine: Bool
+
+    init(_ offset: Int, endsLine: Bool = false) {
+        self.offset = offset
+        self.endsLine = endsLine
+    }
 }
 
 private final class PageRange: UITextRange {
     let from: Int
     let to: Int
+    let endsLine: Bool
 
-    init(_ from: Int, _ to: Int) {
+    init(_ from: Int, _ to: Int, endsLine: Bool = false) {
         self.from = min(from, to)
         self.to = max(from, to)
+        self.endsLine = endsLine
     }
 
-    override var start: UITextPosition { PagePosition(from) }
-    override var end: UITextPosition { PagePosition(to) }
+    override var start: UITextPosition { PagePosition(from, endsLine: endsLine && isEmpty) }
+    override var end: UITextPosition { PagePosition(to, endsLine: endsLine) }
     override var isEmpty: Bool { from == to }
 }
 
-/// Knows where lines end, which the system's own can't.
+/// Knows where lines end, which the system's own can't, and that a word is in one
+/// paragraph.
 private final class PageTokenizer: UITextInputStringTokenizer {
     private weak var canvas: PageCanvas?
 
@@ -48,7 +60,8 @@ private final class PageTokenizer: UITextInputStringTokenizer {
 
     private func line(of position: UITextPosition) -> (at: Int, range: PageRange, whole: PageRange)? {
         guard let position = position as? PagePosition, let canvas else { return nil }
-        return (position.offset, canvas.lineRange(at: position.offset), canvas.wholeLine(at: position.offset))
+        let at = position.endsLine ? position.offset - 1 : position.offset
+        return (position.offset, canvas.lineRange(at: at), canvas.wholeLine(at: at))
     }
 
     private func isForward(_ direction: UITextDirection) -> Bool {
@@ -84,10 +97,26 @@ private final class PageTokenizer: UITextInputStringTokenizer {
 
     override func position(from position: UITextPosition, toBoundary granularity: UITextGranularity, inDirection direction: UITextDirection) -> UITextPosition? {
         guard granularity == .line, let line = line(of: position) else {
-            return super.position(from: position, toBoundary: granularity, inDirection: direction)
+            let next = super.position(from: position, toBoundary: granularity, inDirection: direction)
+            guard granularity == .word || granularity == .sentence, let canvas,
+                  let from = position as? PagePosition, let to = next as? PagePosition else { return next }
+            // A tap at the end of a paragraph would go on to the next one otherwise.
+            let paragraph = canvas.paragraph(at: from.offset)
+            if to.offset > paragraph.to, from.offset < paragraph.to { return PagePosition(paragraph.to) }
+            if to.offset < paragraph.from, from.offset > paragraph.from { return PagePosition(paragraph.from) }
+            return next
         }
-        return PagePosition(isForward(direction) ? line.range.to : line.range.from)
+        return isForward(direction) ? PagePosition(line.range.to, endsLine: line.range.endsLine) : PagePosition(line.range.from)
     }
+}
+
+/// Has the system's gestures and menus for undo do it in Rust.
+private final class PageUndoManager: UndoManager {
+    weak var canvas: PageCanvas?
+    override var canUndo: Bool { MainActor.assumeIsolated { canvas?.canUndo == true } }
+    override var canRedo: Bool { MainActor.assumeIsolated { canvas?.canRedo == true } }
+    override func undo() { MainActor.assumeIsolated { canvas?.ask("key", ["key": "Mod-z"]) } }
+    override func redo() { MainActor.assumeIsolated { canvas?.ask("key", ["key": "Mod-Shift-z"]) } }
 }
 
 private final class PageSelectionRect: UITextSelectionRect {
@@ -118,6 +147,30 @@ final class PageCanvas: UIView, UITextInput {
     private(set) var sections: [PageSection] = []
     private(set) var selection = PageSelection(kind: .text, anchor: 0, head: 0)
     private var composing: Range<Int>?
+    fileprivate private(set) var canUndo = false
+    fileprivate private(set) var canRedo = false
+    /// "/" offers something, which Return takes and Escape closes.
+    var isChoosing = false
+    /// Whether what's selected is to be scrolled to. Not for all of the page.
+    private(set) var followsSelection = true
+    /// The caret is at the end of a line that wraps, not at the start of the next.
+    private var endsLine = false
+    /// Where moving up or down began to, as lines on the way can be shorter.
+    private var column: (at: Int, x: CGFloat)?
+    private lazy var undo = {
+        let undo = PageUndoManager()
+        undo.canvas = self
+        return undo
+    }()
+
+    /// What the system takes its own edit to come to. It's told about anything else.
+    private enum Expected {
+        case text(length: Int, caret: Int?)
+        case deletion
+        case selection(Int, Int)
+    }
+
+    private var expected: Expected?
     /// The part of the canvas that's on the screen.
     var visible = CGRect.zero { didSet { if visible != oldValue { tile() } } }
     var accessory: UIView?
@@ -172,25 +225,55 @@ final class PageCanvas: UIView, UITextInput {
 
     // MARK: What to show
 
-    func show(_ update: PageUpdate, animated: Bool = false, tellsInput: Bool = true) {
-        if tellsInput {
-            if update.blocks != nil { inputDelegate?.textWillChange(self) }
-            inputDelegate?.selectionWillChange(self)
-        }
+    /// `isWhole`: it has all of the page.
+    func show(_ update: PageUpdate, animated: Bool = false, isWhole: Bool = false) {
+        let expected = expected
+        self.expected = nil
+        let before = (length: length, caret: offset(selection.head), wasInCode: isInCode)
+        var tellsText = false
         if let patch = update.blocks {
-            let isOnly = sections.count - (patch.to - patch.from) + patch.with.count == 1
+            let range = isWhole ? 0..<sections.count : patch.from..<patch.to
+            let isOnly = sections.count - range.count + patch.with.count == 1
             // An edit within blocks leaves as many as there were.
-            let isWithin = patch.to - patch.from == patch.with.count
+            let isWithin = range.count == patch.with.count
             let next = patch.with.enumerated().map { index, block in
-                set(block, isOnly: isOnly, before: isWithin ? sections[patch.from + index] : nil)
+                let old = isWithin ? sections[range.lowerBound + index] : nil
+                let section = set(block, isOnly: isOnly, before: old)
+                if let old { keepSpelling(of: old, in: section) }
+                return section
             }
-            sections.replaceSubrange(patch.from..<patch.to, with: next)
+            func units(_ sections: some Sequence<PageSection>) -> Int {
+                sections.reduce(0) { $1.leaves.reduce($0) { $0 + $1.text.length + 1 } }
+            }
+            let length = max((lines.isEmpty ? 0 : self.length + 1) - units(sections[range]) + units(next) - 1, 0)
+            tellsText = switch expected {
+            case .text(let expected, _): length != expected
+            case .deletion: length >= before.length
+            case .selection, nil: true
+            }
+            if tellsText {
+                inputDelegate?.textWillChange(self)
+                inputDelegate?.selectionWillChange(self)
+            }
+            sections.replaceSubrange(range, with: next)
             settle()
             checkSpelling()
         }
         let moved = selection != update.selection
+        let left = moved ? line(atPlace: selection.head)?.leaf : nil
         selection = update.selection
         composing = update.composing.map { $0[0]..<$0[1] }
+        canUndo = update.canUndo
+        canRedo = update.canRedo
+        if moved || update.blocks != nil { endsLine = false }
+        let caret = offset(selection.head)
+        let isAsExpected = switch expected {
+        case .text(_, let expected): expected == nil || selection.isText && caret == expected
+        case .deletion: selection.isText && before.length - length == before.caret - caret
+        case .selection(let from, let to): selection.isText && offset(selection.from) == from && offset(selection.to) == to
+        case nil: !moved && update.blocks == nil
+        }
+        if !tellsText, !isAsExpected { inputDelegate?.selectionWillChange(self) }
         if update.blocks != nil || moved {
             if animated {
                 UIView.animate(withDuration: 0.28, delay: 0, usingSpringWithDamping: 0.9, initialSpringVelocity: 0) { self.tile(all: true) }
@@ -198,10 +281,29 @@ final class PageCanvas: UIView, UITextInput {
                 tile(all: true)
             }
         }
-        if tellsInput {
-            if update.blocks != nil { inputDelegate?.textDidChange(self) }
-            inputDelegate?.selectionDidChange(self)
+        if tellsText { inputDelegate?.textDidChange(self) }
+        if tellsText || !isAsExpected { inputDelegate?.selectionDidChange(self) }
+        // The word that the caret left can be a wrong one.
+        if let left, !left.misspelled.isEmpty { view(of: left)?.setNeedsDisplay() }
+        if before.wasInCode != isInCode, isFirstResponder {
+            // The keyboard corrects text, but not code.
+            Task { if isFirstResponder { reloadInputViews() } }
         }
+    }
+
+    private func view(of leaf: PageLeaf) -> PageItemView? { views.values.first { $0.leaf === leaf } }
+
+    /// Asks for what the system does by itself.
+    private func answer(_ op: String, _ args: [String: JSONValue], _ expected: Expected?) {
+        self.expected = expected
+        ask(op, args)
+        self.expected = nil
+    }
+
+    /// The caret has moved on the screen, though not in the text.
+    private func tellMoved() {
+        inputDelegate?.selectionWillChange(self)
+        inputDelegate?.selectionDidChange(self)
     }
 
     private func set(_ block: PageBlock, isOnly: Bool, before: PageSection? = nil) -> PageSection {
@@ -216,16 +318,14 @@ final class PageCanvas: UIView, UITextInput {
         views.values.forEach { $0.removeFromSuperview() }
         views = [:]
         tile(all: true)
+        checkSpelling()
+        tellMoved()
     }
 
     override func layoutSubviews() {
         super.layoutSubviews()
         content.frame = bounds
-        if let first = sections.first, first.width != bounds.width {
-            restyle()
-            inputDelegate?.selectionWillChange(self)
-            inputDelegate?.selectionDidChange(self)
-        }
+        if let first = sections.first, first.width != bounds.width { restyle() }
     }
 
     private(set) var contentHeight: CGFloat = 0
@@ -262,7 +362,7 @@ final class PageCanvas: UIView, UITextInput {
             for item in section.items {
                 let rect = item.rect.offsetBy(dx: 0, dy: section.y)
                 guard rect.maxY >= area.minY, rect.minY <= area.maxY else { continue }
-                var key = item.key.contains("-n") ? item.key : "\(section.start)/\(item.key)"
+                var key = item.key.contains("-n") ? item.key : "\(section.name)/\(item.key)"
                 while shown[key] != nil { key += "'" }
                 let view: PageItemView
                 if let known = views[key], known.takes(item.content) {
@@ -321,10 +421,11 @@ final class PageCanvas: UIView, UITextInput {
                 || block.component?.slots.contains { $0.children.contains(where: shows) } == true
         }
         for (index, section) in sections.enumerated() where shows(section.block) {
-            sections[index] = set(section.block, isOnly: false)
+            sections[index] = set(section.block, isOnly: false, before: section)
         }
         settle()
         tile(all: true)
+        tellMoved()
     }
 
     // MARK: Places
@@ -370,7 +471,13 @@ final class PageCanvas: UIView, UITextInput {
         let range = line.leaf.line(of: offset - line.offset)
         let end = NSMaxRange(range)
         let wraps = end < line.leaf.text.length && range.length > 0
-        return PageRange(line.offset + range.location, line.offset + (wraps ? end - 1 : end))
+        let isSpaced = wraps && line.leaf.isSpace(end - 1)
+        return PageRange(line.offset + range.location, line.offset + (isSpaced ? end - 1 : end), endsLine: wraps && !isSpaced)
+    }
+
+    fileprivate func paragraph(at offset: Int) -> PageRange {
+        guard let line = line(atOffset: offset) else { return PageRange(0, 0) }
+        return PageRange(line.offset, line.offset + line.leaf.text.length)
     }
 
     /// The same up to where the next line starts.
@@ -381,16 +488,16 @@ final class PageCanvas: UIView, UITextInput {
         return PageRange(line.offset + range.location, min(line.offset + (end == line.leaf.text.length ? end + 1 : end), length))
     }
 
-    private func caret(_ offset: Int) -> CGRect {
+    private func caret(_ offset: Int, endsLine: Bool = false) -> CGRect {
         guard let line = line(atOffset: offset) else { return CGRect(x: 0, y: 0, width: 2, height: style.body.line) }
-        let caret = line.leaf.caret(offset - line.offset)
+        let caret = line.leaf.caret(offset - line.offset, endsLine: endsLine)
         return caret.offsetBy(dx: line.leaf.origin.x, dy: line.section.y + line.leaf.origin.y)
     }
 
     /// Where the caret is on the screen, or what's selected.
     var focusRect: CGRect? {
         if selection.kind == .node { return node(at: selection.from)?.rect }
-        return caret(offset(selection.head))
+        return caret(offset(selection.head), endsLine: endsLine)
     }
 
     private func node(at place: Int) -> (id: Int, rect: CGRect)? {
@@ -494,6 +601,8 @@ final class PageCanvas: UIView, UITextInput {
     // They'd change what Markdown and code mean.
     var smartQuotesType: UITextSmartQuotesType { get { .no } set {} }
     var smartDashesType: UITextSmartDashesType { get { .no } set {} }
+    // Text that's only proposed would be saved.
+    var inlinePredictionType: UITextInlinePredictionType { get { .no } set {} }
     var keyboardDismissMode: UIScrollView.KeyboardDismissMode { .interactive }
 
     private var isInCode: Bool { line(atPlace: selection.head)?.leaf.isCode == true }
@@ -502,14 +611,29 @@ final class PageCanvas: UIView, UITextInput {
 
     func insertText(_ text: String) {
         switch text {
-        case "\n": ask("key", ["key": "Enter"])
+        case "\n" where isChoosing: delegate?.canvasChooses(self)
+        case "\n": answer("key", ["key": "Enter"], writing(text))
         case "\t": ask("key", ["key": "Tab"])
-        case _ where text.contains("\n"): ask("paste", ["text": .string(text), "plain": true])
-        default: ask("insert", ["text": .string(text), "typed": true])
+        case _ where text.contains("\n"): answer("paste", ["text": .string(text), "plain": true], writing(text))
+        default: answer("insert", ["text": .string(text), "typed": true], writing(text))
         }
     }
 
-    func deleteBackward() { ask("key", ["key": "Backspace"]) }
+    /// What becomes of the page's text when some takes the place of what's composed or
+    /// selected.
+    private func writing(_ text: String, over range: Range<Int>? = nil) -> Expected {
+        let own = composing.map { offset($0.lowerBound)..<offset($0.upperBound) } ?? offset(selection.from)..<offset(selection.to)
+        let range = range ?? own
+        let count = text.utf16.count
+        return .text(length: length - range.count + count, caret: range.lowerBound + count)
+    }
+
+    func deleteBackward() {
+        let isEmpty = selection.isText && selection.from == selection.to
+        answer("key", ["key": "Backspace"], isEmpty ? .deletion : writing(""))
+    }
+
+    override var undoManager: UndoManager? { undo }
 
     override var keyCommands: [UIKeyCommand]? {
         let keys: [(String, UIKeyModifierFlags, String, String)] = [
@@ -521,7 +645,8 @@ final class PageCanvas: UIView, UITextInput {
             ("7", [.command, .shift], "Mod-Shift-7", "Ordered List"), ("8", [.command, .shift], "Mod-Shift-8", "Bullet List"),
             ("b", [.command, .shift], "Mod-Shift-b", "Quote"),
         ]
-        return keys.map { input, flags, key, title in
+        let choosing = isChoosing ? [(UIKeyCommand.inputEscape, UIKeyModifierFlags(), "Escape", "Close")] : []
+        return (keys + choosing).map { input, flags, key, title in
             let command = UIKeyCommand(title: title, action: #selector(pressed(_:)), input: input, modifierFlags: flags, propertyList: key)
             command.wantsPriorityOverSystemBehavior = true
             return command
@@ -529,7 +654,8 @@ final class PageCanvas: UIView, UITextInput {
     }
 
     @objc private func pressed(_ command: UIKeyCommand) {
-        if let key = command.propertyList as? String { ask("key", ["key": .string(key)]) }
+        guard let key = command.propertyList as? String else { return }
+        if key == "Escape" { ask("closeSlash") } else { ask("key", ["key": .string(key)]) }
     }
 
     // MARK: UITextInput
@@ -541,12 +667,17 @@ final class PageCanvas: UIView, UITextInput {
     var endOfDocument: UITextPosition { PagePosition(length) }
 
     var selectedTextRange: UITextRange? {
-        get { selection.isText ? PageRange(offset(selection.anchor), offset(selection.head)) : nil }
+        get { selection.isText ? PageRange(offset(selection.anchor), offset(selection.head), endsLine: endsLine) : nil }
         set {
             guard let range = newValue as? PageRange else { return }
-            let (from, to) = (place(range.from), place(range.to))
-            guard !selection.isText || (from, to) != (selection.from, selection.to) else { return }
-            ask("select", ["anchor": .number(Double(from)), "head": .number(Double(to))])
+            let old = (from: offset(selection.from), to: offset(selection.to))
+            if !selection.isText || (range.from, range.to) != old {
+                // The end that moves is the one to follow.
+                let movesStart = selection.isText && range.to == old.to && range.from != old.from
+                let (from, to) = (JSONValue.number(Double(place(range.from))), JSONValue.number(Double(place(range.to))))
+                answer("select", ["anchor": movesStart ? to : from, "head": movesStart ? from : to], .selection(range.from, range.to))
+            }
+            endsLine = range.isEmpty && range.endsLine
         }
     }
 
@@ -568,21 +699,34 @@ final class PageCanvas: UIView, UITextInput {
 
     func replace(_ range: UITextRange, withText text: String) {
         guard let range = range as? PageRange else { return }
-        ask("insert", ["range": .array([.number(Double(place(range.from))), .number(Double(place(range.to)))]), "text": .string(text)])
+        let places = JSONValue.array([.number(Double(place(range.from))), .number(Double(place(range.to)))])
+        answer("insert", ["range": places, "text": .string(text)], writing(text, over: range.from..<range.to))
     }
 
     func setMarkedText(_ markedText: String?, selectedRange: NSRange) {
         let text = markedText ?? ""
         let string = text as NSString
         func bytes(_ offset: Int) -> JSONValue { .number(Double(string.substring(to: min(max(offset, 0), string.length)).utf8.count)) }
-        ask("compose", ["text": .string(text), "selected": .array([bytes(selectedRange.location), bytes(NSMaxRange(selectedRange))])])
+        guard case .text(let length, _) = writing(text) else { return }
+        let selected = JSONValue.array([bytes(selectedRange.location), bytes(NSMaxRange(selectedRange))])
+        answer("compose", ["text": .string(text), "selected": selected], .text(length: length, caret: nil))
     }
 
-    func unmarkText() { if composing != nil { ask("endComposing") } }
+    func unmarkText() {
+        if composing != nil { answer("endComposing", [:], .text(length: length, caret: nil)) }
+    }
+
+    /// What's composed in a leaf, which is underlined.
+    func composed(in leaf: PageLeaf, of section: PageSection) -> NSRange? {
+        let start = section.start + leaf.at
+        guard let composing, composing.lowerBound >= start, composing.upperBound <= start + leaf.size else { return nil }
+        let from = leaf.offset(composing.lowerBound - start)
+        return NSRange(location: from, length: leaf.offset(composing.upperBound - start) - from)
+    }
 
     func textRange(from: UITextPosition, to: UITextPosition) -> UITextRange? {
         guard let from = from as? PagePosition, let to = to as? PagePosition else { return nil }
-        return PageRange(from.offset, to.offset)
+        return PageRange(from.offset, to.offset, endsLine: from.offset > to.offset ? from.endsLine : to.endsLine)
     }
 
     func position(from position: UITextPosition, offset: Int) -> UITextPosition? {
@@ -594,19 +738,23 @@ final class PageCanvas: UIView, UITextInput {
     func position(from position: UITextPosition, in direction: UITextLayoutDirection, offset: Int) -> UITextPosition? {
         guard let from = position as? PagePosition else { return nil }
         switch direction {
-        case .left: return step(from.offset, by: -offset)
-        case .right: return step(from.offset, by: offset)
+        case .left, .right:
+            let line = line(atOffset: from.offset)
+            let isMirrored = line.map { $0.leaf.isMirrored(at: from.offset - $0.offset) } == true
+            return step(from.offset, by: (direction == .left) == isMirrored ? offset : -offset)
         case .up, .down:
-            var at = from.offset
+            var at = from
+            let x = column?.at == at.offset ? column!.x : caret(at.offset, endsLine: at.endsLine).minX
             for _ in 0..<max(offset, 1) {
-                let caret = caret(at)
+                let caret = caret(at.offset, endsLine: at.endsLine)
                 let y = direction == .up ? caret.minY - 4 : caret.maxY + 4
-                guard let next = nearest(CGPoint(x: caret.minX, y: y), beyond: caret, up: direction == .up) else {
+                guard let next = nearest(CGPoint(x: x, y: y), beyond: caret, up: direction == .up) else {
                     return PagePosition(direction == .up ? 0 : length)
                 }
                 at = next
             }
-            return PagePosition(at)
+            column = (at.offset, x)
+            return at
         @unknown default: return nil
         }
     }
@@ -629,7 +777,7 @@ final class PageCanvas: UIView, UITextInput {
     }
 
     /// The text above or below a line, past whatever else is between.
-    private func nearest(_ point: CGPoint, beyond caret: CGRect, up: Bool) -> Int? {
+    private func nearest(_ point: CGPoint, beyond caret: CGRect, up: Bool) -> PagePosition? {
         let here = lines.filter { line in
             let top = line.section.y + line.leaf.origin.y
             return up ? top < caret.minY - 1 : top + line.leaf.height > caret.maxY + 1
@@ -637,7 +785,8 @@ final class PageCanvas: UIView, UITextInput {
         guard let line = up ? here.last : here.first else { return nil }
         let origin = CGPoint(x: line.leaf.origin.x, y: line.section.y + line.leaf.origin.y)
         let y = min(max(point.y - origin.y, 1), line.leaf.height - 1)
-        return line.offset + line.leaf.character(at: CGPoint(x: point.x - origin.x, y: y))
+        let (offset, endsLine) = line.leaf.character(at: CGPoint(x: point.x - origin.x, y: y))
+        return PagePosition(line.offset + offset, endsLine: endsLine)
     }
 
     func compare(_ position: UITextPosition, to other: UITextPosition) -> ComparisonResult {
@@ -668,7 +817,7 @@ final class PageCanvas: UIView, UITextInput {
 
     func caretRect(for position: UITextPosition) -> CGRect {
         guard let position = position as? PagePosition else { return .zero }
-        return caret(position.offset)
+        return caret(position.offset, endsLine: position.endsLine)
     }
 
     private func rects(_ range: PageRange) -> [CGRect] {
@@ -677,7 +826,7 @@ final class PageCanvas: UIView, UITextInput {
             let from = max(range.from - line.offset, 0)
             let to = min(range.to - line.offset, line.leaf.text.length)
             let origin = CGPoint(x: line.leaf.origin.x, y: line.section.y + line.leaf.origin.y)
-            let own = from < to ? line.leaf.rects(NSRange(location: from, length: to - from)) : [CGRect(x: 0, y: 0, width: 8, height: line.leaf.line)]
+            let own = from < to ? line.leaf.rects(NSRange(location: from, length: to - from)) : [line.leaf.caret(from).insetBy(dx: -3, dy: 0)]
             rects += own.map { $0.offsetBy(dx: origin.x, dy: origin.y) }
         }
         return rects
@@ -689,26 +838,28 @@ final class PageCanvas: UIView, UITextInput {
         return rects.enumerated().map { PageSelectionRect($0.element, first: $0.offset == 0, last: $0.offset == rects.count - 1) }
     }
 
-    private func closest(_ point: CGPoint) -> Int {
+    private func closest(_ point: CGPoint) -> PagePosition {
         func distance(_ line: Line) -> CGFloat {
             let top = line.section.y + line.leaf.origin.y
             return max(top - point.y, point.y - top - line.leaf.height, 0)
         }
-        guard let line = lines.min(by: { distance($0) < distance($1) }) else { return 0 }
+        guard let line = lines.min(by: { distance($0) < distance($1) }) else { return PagePosition(0) }
         let y = point.y - line.section.y - line.leaf.origin.y
-        return line.offset + line.leaf.character(at: CGPoint(x: point.x - line.leaf.origin.x, y: min(max(y, 0), line.leaf.height - 1)))
+        let (offset, endsLine) = line.leaf.character(at: CGPoint(x: point.x - line.leaf.origin.x, y: min(max(y, 0), line.leaf.height - 1)))
+        return PagePosition(line.offset + offset, endsLine: endsLine)
     }
 
-    func closestPosition(to point: CGPoint) -> UITextPosition? { PagePosition(closest(point)) }
+    func closestPosition(to point: CGPoint) -> UITextPosition? { closest(point) }
 
     func closestPosition(to point: CGPoint, within range: UITextRange) -> UITextPosition? {
         guard let range = range as? PageRange else { return nil }
-        return PagePosition(min(max(closest(point), range.from), range.to))
+        let closest = closest(point)
+        return (range.from...range.to).contains(closest.offset) ? closest : PagePosition(closest.offset < range.from ? range.from : range.to)
     }
 
     func characterRange(at point: CGPoint) -> UITextRange? {
         guard let line = text(at: point), line.leaf.text.length > 0 else { return nil }
-        let within = min(closest(point) - line.offset, line.leaf.text.length - 1)
+        let within = min(closest(point).offset - line.offset, line.leaf.text.length - 1)
         let range = line.leaf.text.rangeOfComposedCharacterSequence(at: max(within, 0))
         return PageRange(line.offset + range.location, line.offset + NSMaxRange(range))
     }
@@ -751,14 +902,17 @@ final class PageCanvas: UIView, UITextInput {
     override func pasteAndMatchStyle(_ sender: Any?) { paste(plain: true) }
 
     override func selectAll(_ sender: Any?) {
+        followsSelection = false
         ask("select", ["anchor": .number(Double(place(0))), "head": .number(Double(place(length)))])
+        followsSelection = true
     }
 
     override func select(_ sender: Any?) {
         let caret = PagePosition(offset(selection.head))
         let word = tokenizer.rangeEnclosingPosition(caret, with: .word, inDirection: .storage(.backward))
             ?? tokenizer.rangeEnclosingPosition(caret, with: .word, inDirection: .storage(.forward))
-        if let word { selectedTextRange = word }
+        guard let word = word as? PageRange else { return }
+        ask("select", ["anchor": .number(Double(place(word.from))), "head": .number(Double(place(word.to)))])
     }
 
     func editMenu(for textRange: UITextRange, suggestedActions: [UIMenuElement]) -> UIMenu? {
@@ -796,6 +950,23 @@ final class PageCanvas: UIView, UITextInput {
         return word.map { (line, $0) }
     }
 
+    /// Marks in text that was edited stay on the words before and after the edit.
+    private func keepSpelling(of old: PageSection, in section: PageSection) {
+        guard old.leaves.count == section.leaves.count else { return }
+        for (before, leaf) in zip(old.leaves, section.leaves) where before !== leaf && !before.misspelled.isEmpty {
+            let start = (before.text as String).utf16.elementsEqual((leaf.text as String).utf16)
+                ? leaf.text.length : (before.text.commonPrefix(with: leaf.text as String) as NSString).length
+            let moved = leaf.text.length - before.text.length
+            leaf.misspelled = before.misspelled.compactMap { word in
+                if NSMaxRange(word) <= start { return word }
+                let now = NSRange(location: word.location + moved, length: word.length)
+                guard word.location >= start, now.location >= start, NSMaxRange(now) <= leaf.text.length,
+                      before.text.substring(with: word) == leaf.text.substring(with: now) else { return nil }
+                return now
+            }
+        }
+    }
+
     /// Marks misspelled words once typing pauses.
     private func checkSpelling() {
         spellTask?.cancel()
@@ -807,8 +978,9 @@ final class PageCanvas: UIView, UITextInput {
                 let leaf = line.leaf
                 let text = leaf.text as String
                 guard !leaf.isCode, !text.isEmpty else { continue }
+                let key = leaf.codeRanges.isEmpty ? text : "\(text)\(leaf.codeRanges)"
                 let found: [NSRange]
-                if let known = self.spelled[text] {
+                if let known = self.spelled[key] {
                     found = known
                 } else {
                     var ranges: [NSRange] = []
@@ -820,12 +992,12 @@ final class PageCanvas: UIView, UITextInput {
                         from = NSMaxRange(range)
                     }
                     found = ranges
-                    self.spelled[text] = ranges
+                    self.spelled[key] = ranges
                     await Task.yield()
                 }
                 if leaf.misspelled != found {
                     leaf.misspelled = found
-                    self.views.values.first { $0.leaf === leaf }?.setNeedsDisplay()
+                    self.view(of: leaf)?.setNeedsDisplay()
                 }
             }
         }

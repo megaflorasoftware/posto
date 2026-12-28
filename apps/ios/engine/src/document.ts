@@ -432,7 +432,10 @@ export class DocumentSession {
 
   async setTab(tab: EditorTab): Promise<void> {
     if (tab === this.tab) return;
+    // Save before this. What's typed until the other tab is there is an edit of the
+    // text from before it.
     if (tab === "content") await this.rebuild();
+    else this.leave();
     this.tab = tab;
   }
 
@@ -511,9 +514,11 @@ export class DocumentSession {
     this.onFormEdit(form.setBody(text));
   }
 
-  setRaw(content: string, revision?: number): void {
+  async setRaw(content: string, revision?: number): Promise<void> {
     this.takeUp(revision);
     this.onEdit(content);
+    // It came after the switch to the form.
+    if (this.tab === "content" && this.form) await this.rebuild();
   }
 
   // --- Saving ------------------------------------------------------------

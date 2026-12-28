@@ -138,14 +138,14 @@ it("keeps an edit of an entry that waits for a slow save when the file is read a
   await vi.advanceTimersByTimeAsync(20);
   const document = await opening;
   for (const edit of ["a: 1\nb: 0\nc: 0\n", "a: 1\nb: 2\nc: 0\n"]) {
-    document.setRaw(edit);
+    await document.setRaw(edit);
     await vi.advanceTimersByTimeAsync(900);
   }
   void document.reloadFromDisk();
   await vi.advanceTimersByTimeAsync(20);
   expect(document.content).toContain("b: 2");
   await vi.advanceTimersByTimeAsync(9000);
-  document.setRaw(document.content.replace("c: 0", "c: 3"));
+  await document.setRaw(document.content.replace("c: 0", "c: 3"));
   await vi.advanceTimersByTimeAsync(9000);
   expect(disk).toBe("a: 1\nb: 2\nc: 3\n");
   vi.useRealTimers();
@@ -200,18 +200,18 @@ it.each([
     disk.text = disk.text.replace(/b: \d+/, `b: ${change}`);
     expect(await document.reloadFromDisk()).toBe(true);
   }
-  document.setRaw("a: 1\nb: 0\nc: 0\n", textRevision);
+  await document.setRaw("a: 1\nb: 0\nc: 0\n", textRevision);
   await document.flushPendingSave();
   expect(disk.text).toBe("a: 1\nb: 12\nc: 0\n");
   expect(document.content).toBe(disk.text);
 
   // The save brought that in, and the text view can still have the text from before it.
-  document.setRaw("a: 1\nb: 0\nc: 2\n", textRevision);
+  await document.setRaw("a: 1\nb: 0\nc: 2\n", textRevision);
   await document.flushPendingSave();
   expect(disk.text).toBe("a: 1\nb: 12\nc: 2\n");
 
   // And the text from after it.
-  document.setRaw("a: 3\nb: 12\nc: 2\n", document.view().textRevision);
+  await document.setRaw("a: 3\nb: 12\nc: 2\n", document.view().textRevision);
   await document.flushPendingSave();
   expect(disk.text).toBe("a: 3\nb: 12\nc: 2\n");
 });
@@ -222,21 +222,21 @@ it.each([
 ])("doesn't bring back what was reverted in %s", async (_, path, isEntry) => {
   const { disk, document } = await openText(path, isEntry);
   const original = disk.text;
-  document.setRaw("a: 1\nb: 0\nc: 0\n", document.view().textRevision);
+  await document.setRaw("a: 1\nb: 0\nc: 0\n", document.view().textRevision);
   await document.flushPendingSave();
-  document.setRaw("a: 1\nb: 2\nc: 0\n", document.view().textRevision);
+  await document.setRaw("a: 1\nb: 2\nc: 0\n", document.view().textRevision);
   document.clearPendingSave();
   const { textRevision } = document.view();
   disk.text = original;
   expect(await document.reloadFromDisk(true)).toBe(true);
-  document.setRaw("a: 1\nb: 2\nc: 3\n", textRevision);
+  await document.setRaw("a: 1\nb: 2\nc: 3\n", textRevision);
   await document.flushPendingSave();
   expect(disk.text).toBe("a: 0\nb: 0\nc: 3\n");
 });
 
 it("saves the last edit after all when its file couldn't be deleted", async () => {
   const { disk, document } = await openText("/site/a.txt", false);
-  document.setRaw("a: 1\nb: 0\nc: 0\n", document.view().textRevision);
+  await document.setRaw("a: 1\nb: 0\nc: 0\n", document.view().textRevision);
   const failing = document.delete(() => Promise.reject(new Error("It's in use.")));
   await expect(failing).rejects.toThrow("in use");
   document.keepEdits();
@@ -253,7 +253,7 @@ it("keeps what changed elsewhere when a text gets a form while someone is in it"
   await document.setTab("raw");
   disk.text = disk.text.replace("b: 0", "b: 1");
   expect(await document.reloadFromDisk()).toBe(true);
-  document.setRaw("a: 1\nb: 0\nc: 0\n", textRevision);
+  await document.setRaw("a: 1\nb: 0\nc: 0\n", textRevision);
   await document.flushPendingSave();
   expect(disk.text).toBe("a: 1\nb: 1\nc: 0\n");
 });
@@ -266,13 +266,75 @@ it("doesn't write a deleted file again for what's typed meanwhile", async () => 
     disk.text = "";
   });
   await vi.advanceTimersByTimeAsync(500);
-  document.setRaw("a: 1\n", document.view().textRevision);
+  await document.setRaw("a: 1\n", document.view().textRevision);
   await vi.advanceTimersByTimeAsync(2000);
   vi.spyOn(console, "error").mockImplementation(() => {});
-  document.setRaw("a: 2\n", document.view().textRevision);
+  await document.setRaw("a: 2\n", document.view().textRevision);
   await vi.advanceTimersByTimeAsync(5000);
   await deleting;
   expect(disk.text).toBe("");
   vi.restoreAllMocks();
   vi.useRealTimers();
+});
+
+/** A page in both tabs, with someone who changes it elsewhere. */
+async function openInTabs() {
+  const disk = { text: "---\ntitle: t\n---\nmine\ntheirs\n" };
+  setTransport({
+    async invoke(command, given) {
+      const args = given as Record<string, string>;
+      switch (command) {
+        case "read_text_file":
+          return disk.text;
+        case "form_fields":
+          return { fields: [{ name: "title", type: "string" }], error: null };
+        case "save_formatted_file": {
+          const [base, ours, now] = [args.base, args.content, disk.text].map((text) =>
+            text.split("\n"),
+          );
+          const merged = now.map((line, at) => (ours[at] === base[at] ? line : ours[at]));
+          disk.text = disk.text === args.disk ? args.content : merged.join("\n");
+          return { content: disk.text, disk: args.content };
+        }
+        case "format_saved_file":
+          return null;
+        default:
+          throw new Error(`Unexpected command: ${command}`);
+      }
+    },
+  });
+  const file = { name: "a.md", path: "/site/a.md", collection: null };
+  return { disk, document: await DocumentSession.open(host, file) };
+}
+
+it("keeps what was typed in the page while the file's text took its place", async () => {
+  const { disk, document } = await openInTabs();
+  const { textRevision } = document.bodyContext();
+  document.setBody("one\ntheirs\n", textRevision);
+  await document.flushPendingSave();
+  await document.setTab("raw");
+  const raw = document.view();
+  document.setBody("one two\ntheirs\n", textRevision);
+  await document.flushPendingSave();
+  expect(document.view().textRevision).not.toBe(raw.textRevision);
+  await document.setRaw(raw.raw!.replace("theirs", "theirs!"), raw.textRevision);
+  await document.flushPendingSave();
+  expect(disk.text).toBe("---\ntitle: t\n---\none two\ntheirs!\n");
+});
+
+it("keeps what was typed in the file's text while the page took its place", async () => {
+  const { disk, document } = await openInTabs();
+  await document.setTab("raw");
+  const { raw, textRevision } = document.view();
+  await document.setTab("content");
+  const early = document.bodyContext();
+  await document.setRaw(raw!.replace("mine", "mine raw"), textRevision);
+  const { body, textRevision: now } = document.bodyContext();
+  expect(body).toBe("mine raw\ntheirs\n");
+  document.setBody("mine raw\ntheirs!\n", now);
+  await document.flushPendingSave();
+  expect(disk.text).toBe("---\ntitle: t\n---\nmine raw\ntheirs!\n");
+  document.setBody(early.body.replace("theirs", "theirs?"), early.textRevision);
+  await document.flushPendingSave();
+  expect(disk.text).toBe("---\ntitle: t\n---\nmine raw\ntheirs?\n");
 });

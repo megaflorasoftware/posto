@@ -58,8 +58,10 @@ final class PageModel {
     /// The revision that the body here was made from. The engine puts what's typed in
     /// an older one together with what has changed since.
     @ObservationIgnored private var textRevision = 0
-    /// Bodies on their way to the engine.
-    @ObservationIgnored private var sending = 0
+    /// The body on its way to the engine.
+    @ObservationIgnored private var sending: Task<Void, Never>?
+    /// Of the last update that's shown.
+    @ObservationIgnored private var version = 0
     /// Another body waits until nobody is in this one.
     @ObservationIgnored private var isOutdated = false
 
@@ -139,7 +141,7 @@ final class PageModel {
     /// Whether the body has to stay as it is: someone is in it or in a sheet about
     /// a part of it, or the engine doesn't have all of it yet.
     private var isBusy: Bool {
-        unsaved || sending > 0 || sheet != nil || resumes || added != nil
+        unsaved || sending != nil || sheet != nil || resumes || added != nil
             || canvas?.isFirstResponder == true || canvas?.isDragging == true
     }
 
@@ -162,14 +164,19 @@ final class PageModel {
         }
     }
 
-    /// Hands the body to the file, which writes it.
+    /// Hands the body to the file, which writes it. Returns once the file has all
+    /// that was typed before this, also what was on its way already.
     func save() async {
+        while let sending { await sending.value }
         guard unsaved, let core else { return }
         unsaved = false
-        sending += 1
-        if let body = await core.body() { await document.saveBody(body, revision: textRevision) }
-        sending -= 1
-        if !unsaved { document.takesBody = nil }
+        let sending = Task {
+            if let body = await core.body() { await document.saveBody(body, revision: textRevision) }
+            self.sending = nil
+            if !unsaved { document.takesBody = nil }
+        }
+        self.sending = sending
+        await sending.value
         catchUp()
     }
 
@@ -178,17 +185,25 @@ final class PageModel {
     /// Does something to the page and shows what became of it.
     func ask(_ op: String, _ args: [String: JSONValue] = [:]) {
         guard let core, let update = try? core.ask(op, args, as: PageUpdate.self) else { return }
-        // Text as it was typed is what the keyboard expects already.
-        let isPlain = op == "insert" && args["range"] == nil || op == "select" || op == "compose"
-        let isAsExpected = isPlain && (update.blocks?.with.count ?? 1) == 1 && update.events == nil
-        show(update, animated: ["act", "move"].contains(op), tellsInput: !isAsExpected)
+        show(update, animated: ["act", "move"].contains(op))
     }
 
-    private func show(_ update: PageUpdate, animated: Bool = false, tellsInput: Bool = true) {
-        canvas?.show(update, animated: animated, tellsInput: tellsInput)
+    private func show(_ update: PageUpdate, animated: Bool = false) {
+        // What was read in the background can arrive after a key that came later.
+        guard update.version > version else { return }
+        if update.version == version + 1 {
+            version = update.version
+            canvas?.show(update, animated: animated)
+        } else {
+            // One that this goes with isn't here yet, so take all of the page.
+            guard let whole = try? core?.ask("draw", as: PageUpdate.self) else { return }
+            version = whole.version
+            canvas?.show(whole, isWhole: true)
+        }
         if formatting != update.active { formatting = update.active }
         if canUndo != update.canUndo { canUndo = update.canUndo }
         if canRedo != update.canRedo { canRedo = update.canRedo }
+        canvas?.isChoosing = update.slash?.isEmpty == false
         if slash != update.slash { withAnimation(.snappy(duration: 0.2)) { slash = update.slash } }
         if update.edited {
             scheduleSave()
@@ -196,7 +211,7 @@ final class PageModel {
         }
         for event in update.events ?? [] { handle(event) }
         if update.unread { Task { await read() } }
-        if isEditing || animated, sheet == nil, let canvas, let rect = canvas.focusRect {
+        if isEditing || animated, sheet == nil, let canvas, canvas.followsSelection, let rect = canvas.focusRect {
             canvas.delegate?.canvas(canvas, reveals: rect)
         }
     }
@@ -337,6 +352,7 @@ extension PageModel: PageCanvasDelegate {
         return (try? core?.ask("copy", as: Clip.self)).map { ($0.text, $0.html) }
     }
 
+    func canvasChooses(_ canvas: PageCanvas) { if let first = slash?.first { pick(first) } }
     func canvasEditsLink(_ canvas: PageCanvas) { editLink() }
     func canvas(_ canvas: PageCanvas, reveals rect: CGRect) { controller?.reveal(rect) }
 

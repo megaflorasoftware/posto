@@ -8,22 +8,29 @@ class PageItemView: UIView {
     fileprivate(set) var leaf: PageLeaf?
     fileprivate(set) var node: Int?
 
-    static func make(for content: PageItem.Content) -> PageItemView {
+    private static func kind(for content: PageItem.Content) -> PageItemView.Type {
         switch content {
-        case .text: PageTextView()
-        case .marker, .slotName: PageLabelView()
-        case .checkbox: PageCheckView()
-        case .frame: PageFrameView()
-        case .image: PagePictureView()
-        case .chip, .pill: PageChipView()
-        case .source: PageSourceView()
-        case .table: PageTableView()
-        case .component: PageComponentView()
-        case .adders: PageAddersView()
+        case .text: PageTextView.self
+        case .marker, .slotName: PageLabelView.self
+        case .checkbox: PageCheckView.self
+        case .frame: PageFrameView.self
+        case .image: PagePictureView.self
+        case .chip, .pill: PageChipView.self
+        case .source: PageSourceView.self
+        case .table: PageTableView.self
+        case .component: PageComponentView.self
+        case .adders: PageAddersView.self
         }
     }
 
-    func takes(_ content: PageItem.Content) -> Bool { type(of: Self.make(for: content)) == type(of: self) }
+    static func make(for content: PageItem.Content) -> PageItemView { kind(for: content).init(frame: .zero) }
+
+    override required init(frame: CGRect) { super.init(frame: frame) }
+
+    @available(*, unavailable)
+    required init?(coder: NSCoder) { fatalError() }
+
+    func takes(_ content: PageItem.Content) -> Bool { Self.kind(for: content) == type(of: self) }
     func show(_ content: PageItem.Content, in section: PageSection, canvas: PageCanvas) {}
 }
 
@@ -31,8 +38,9 @@ private final class PageTextView: PageItemView {
     private weak var section: PageSection?
     private weak var canvas: PageCanvas?
     private var placeholder: String?
+    private var wasComposed = false
 
-    override init(frame: CGRect) {
+    required init(frame: CGRect) {
         super.init(frame: frame)
         isOpaque = false
         backgroundColor = .clear
@@ -47,6 +55,9 @@ private final class PageTextView: PageItemView {
         guard case .text(let leaf, let placeholder) = content else { return }
         self.section = section
         self.canvas = canvas
+        let isComposed = canvas.composed(in: leaf, of: section) != nil
+        if isComposed || wasComposed { setNeedsDisplay() }
+        wasComposed = isComposed
         guard leaf !== self.leaf || placeholder != self.placeholder else { return }
         self.leaf = leaf
         self.placeholder = placeholder
@@ -84,6 +95,12 @@ private final class PageTextView: PageItemView {
             style.highlight.withAlphaComponent(style.highlight.cgColor.alpha * (isCurrent ? 1 : 0.4)).setFill()
             leaf.rects(range).forEach { UIBezierPath(roundedRect: $0, cornerRadius: 3).fill() }
         }
+        if let composed = canvas.composed(in: leaf, of: section) {
+            style.body.color.setFill()
+            for part in leaf.rects(composed) {
+                UIRectFill(CGRect(x: part.minX, y: (part.midY + style.body.font.pointSize * 0.62).rounded(), width: part.width, height: 1))
+            }
+        }
         let glyphs = leaf.layout.glyphRange(for: leaf.container)
         leaf.layout.drawBackground(forGlyphRange: glyphs, at: .zero)
         leaf.layout.drawGlyphs(forGlyphRange: glyphs, at: .zero)
@@ -109,7 +126,7 @@ private final class PageTextView: PageItemView {
 private final class PageLabelView: PageItemView {
     private let label = UILabel()
 
-    override init(frame: CGRect) {
+    required init(frame: CGRect) {
         super.init(frame: frame)
         isUserInteractionEnabled = false
         addSubview(label)
@@ -140,7 +157,7 @@ private final class PageLabelView: PageItemView {
 private final class PageCheckView: PageItemView {
     private let button = UIButton(type: .system)
 
-    override init(frame: CGRect) {
+    required init(frame: CGRect) {
         super.init(frame: frame)
         addSubview(button)
         button.accessibilityLabel = "Done"
@@ -170,7 +187,7 @@ private final class PageCheckView: PageItemView {
 final class PageFrameView: PageItemView {
     private var shape: PageStyle.Frame?
 
-    override init(frame: CGRect) {
+    required init(frame: CGRect) {
         super.init(frame: frame)
         isUserInteractionEnabled = false
         isOpaque = false
@@ -248,7 +265,7 @@ private final class PagePictureView: PageItemView {
     private let loader = PictureLoader()
     private var opens: (() -> Void)?
 
-    override init(frame: CGRect) {
+    required init(frame: CGRect) {
         super.init(frame: frame)
         clipsToBounds = true
         picture.contentMode = .scaleAspectFill
@@ -297,7 +314,7 @@ private final class PagePictureView: PageItemView {
 private final class PageChipView: PageItemView {
     private let button = UIButton(type: .system)
 
-    override init(frame: CGRect) {
+    required init(frame: CGRect) {
         super.init(frame: frame)
         addSubview(button)
     }
@@ -351,7 +368,7 @@ private final class PageSourceView: PageItemView {
     private let label = UILabel()
     private weak var canvas: PageCanvas?
 
-    override init(frame: CGRect) {
+    required init(frame: CGRect) {
         super.init(frame: frame)
         label.numberOfLines = 0
         addSubview(label)
@@ -425,7 +442,7 @@ private final class PageTableView: PageItemView {
         }
     }
 
-    override init(frame: CGRect) {
+    required init(frame: CGRect) {
         super.init(frame: frame)
         grid.backgroundColor = .clear
         grid.contentMode = .redraw
@@ -444,6 +461,27 @@ private final class PageTableView: PageItemView {
         scroll.isScrollEnabled = grid.bounds.width > bounds.width + 1
     }
 
+    /// The cells for VoiceOver, each with what its column is called.
+    private func cells(_ table: PageTable, _ widths: [CGFloat], _ heights: [CGFloat]) -> [UIAccessibilityElement] {
+        var cells: [UIAccessibilityElement] = []
+        var y: CGFloat = 0
+        for (index, row) in ([table.header] + table.rows).enumerated() where heights.indices.contains(index) {
+            var x: CGFloat = 0
+            for (column, width) in widths.enumerated() {
+                let cell = UIAccessibilityElement(accessibilityContainer: grid)
+                let text = row.indices.contains(column) ? row[column] : ""
+                let name = index > 0 && table.header.indices.contains(column) ? table.header[column] : ""
+                cell.accessibilityLabel = [name, text.isEmpty ? "Empty" : text].filter { !$0.isEmpty }.joined(separator: ", ")
+                cell.accessibilityTraits = index == 0 ? [.staticText, .header] : .staticText
+                cell.accessibilityFrameInContainerSpace = CGRect(x: x, y: y, width: width, height: heights[index])
+                cells.append(cell)
+                x += width
+            }
+            y += heights[index]
+        }
+        return cells
+    }
+
     override func show(_ content: PageItem.Content, in section: PageSection, canvas: PageCanvas) {
         guard case .table(let table, let widths, let heights) = content else { return }
         grid.table = table
@@ -451,6 +489,7 @@ private final class PageTableView: PageItemView {
         grid.heights = heights
         grid.style = canvas.style
         grid.setNeedsDisplay()
+        grid.accessibilityElements = cells(table, widths, heights)
         setNeedsLayout()
     }
 }
@@ -482,7 +521,7 @@ private final class PageComponentView: PageItemView {
         }
     }
 
-    override init(frame: CGRect) {
+    required init(frame: CGRect) {
         super.init(frame: frame)
         tint.isUserInteractionEnabled = false
         tint.layer.cornerCurve = .continuous
@@ -521,7 +560,7 @@ private final class PageComponentView: PageItemView {
         title.frame = CGRect(x: x, y: top, width: titleWidth, height: line)
         let after = title.isHidden ? x : title.frame.maxX + 8
         name.frame = CGRect(x: after, y: top, width: max(min(nameWidth, menu.frame.minX - after), 0), height: line)
-        values.frame = CGRect(x: x, y: top + line - 2, width: room, height: 19)
+        values.frame = CGRect(x: x, y: top + line - 2, width: room, height: max(19, values.font.lineHeight + 3))
     }
 
     @objc private func tapped() {
@@ -635,7 +674,7 @@ private final class PageAddersView: PageItemView {
     private let scroll = UIScrollView()
     private var buttons: [UIButton] = []
 
-    override init(frame: CGRect) {
+    required init(frame: CGRect) {
         super.init(frame: frame)
         scroll.showsHorizontalScrollIndicator = false
         scroll.clipsToBounds = false
@@ -666,7 +705,7 @@ private final class PageAddersView: PageItemView {
             configuration.imagePadding = 5
             configuration.contentInsets = .init(top: 0, leading: 11, bottom: 0, trailing: 12)
             configuration.background.backgroundColor = canvas.style.raised
-            configuration.background.cornerRadius = 17
+            configuration.background.cornerRadius = bounds.height / 2
             configuration.baseForegroundColor = canvas.style.body.color
             var text = AttributedString(title)
             text.font = canvas.style.interface(14, .medium)

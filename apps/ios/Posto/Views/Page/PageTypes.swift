@@ -192,6 +192,8 @@ struct PageUpdate: Decodable {
         let with: [PageBlock]
     }
 
+    /// Counts them. One only goes with the page that the one before it left.
+    let version: Int
     let blocks: Patch?
     let selection: PageSelection
     let composing: [Int]?
@@ -216,6 +218,8 @@ struct NodeForm: Decodable {
     let required: [String]
     let unknown: String?
     let source: String?
+    /// The source is only to be read.
+    let fixed: Bool
     /// Pairs of a slot's name, if it has one, and its text.
     let slots: [[String?]]
 }

@@ -152,13 +152,20 @@ private struct NodeSheet: View {
     @State private var shown: NodeForm?
     @State private var form: MetadataFormModel?
     @State private var source = ""
+    @State private var sent = ""
     @State private var slots: [String] = []
 
     var body: some View {
         NavigationStack {
             ThemedForm {
                 if let shown {
-                    if shown.source != nil {
+                    if shown.fixed {
+                        Section {
+                            Text(source)
+                                .font(.system(.callout, design: .monospaced))
+                                .textSelection(.enabled)
+                        }
+                    } else if shown.source != nil {
                         Section {
                             TextEditor(text: $source)
                                 .font(.system(.callout, design: .monospaced))
@@ -166,7 +173,9 @@ private struct NodeSheet: View {
                                 .autocorrectionDisabled()
                                 .noAutocapitalization()
                                 .onChange(of: source) { _, next in
-                                    if next != shown.source { model.ask("setForm", ["id": id.json, "source": .string(next)]) }
+                                    guard next != sent else { return }
+                                    sent = next
+                                    model.ask("setForm", ["id": id.json, "source": .string(next)])
                                 }
                         }
                     }
@@ -200,6 +209,7 @@ private struct NodeSheet: View {
             .taskOnce {
                 guard let opened = model.form(id) else { return dismiss() }
                 source = opened.source ?? ""
+                sent = source
                 slots = opened.slots.map { $0.last.flatMap { $0 } ?? "" }
                 form = await model.fields(of: opened, id: id)
                 shown = opened

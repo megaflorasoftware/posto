@@ -103,7 +103,9 @@ final class PageController: UIViewController, UIScrollViewDelegate {
     @objc private func keyboardMoved(_ note: Notification) {
         guard let frame = note.userInfo?[UIResponder.keyboardFrameEndUserInfoKey] as? CGRect, let window = view.window else { return }
         let local = view.convert(frame, from: window.screen.coordinateSpace)
-        keyboard = max(view.bounds.maxY - local.minY, 0)
+        // One that floats, or that fades away, takes no room at the bottom.
+        let isDocked = !frame.isEmpty && local.maxY >= view.bounds.maxY - 1
+        keyboard = isDocked ? max(view.bounds.maxY - local.minY, 0) : 0
         // Some of it may be counted as the safe area already.
         let inset = max(keyboard - (scroll.adjustedContentInset.bottom - scroll.contentInset.bottom), 0)
         scroll.contentInset.bottom = inset

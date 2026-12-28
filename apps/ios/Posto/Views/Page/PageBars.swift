@@ -119,8 +119,13 @@ struct SlashPanel: View {
         ScrollView {
             LazyVStack(spacing: 0) {
                 ForEach(items) { item in
-                    Button { pick(item) } label: { InsertableRow(item: item).padding(.horizontal, 14) }
-                        .buttonStyle(.plain)
+                    Button { pick(item) } label: {
+                        InsertableRow(item: item)
+                            .padding(.horizontal, 14)
+                            // The one that Return takes.
+                            .background(item == items.first ? AnyShapeStyle(.quaternary.opacity(0.5)) : AnyShapeStyle(.clear))
+                    }
+                    .buttonStyle(.plain)
                 }
             }
             .padding(.vertical, 6)

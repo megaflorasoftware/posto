@@ -263,9 +263,9 @@ const methods: Record<string, Method> = {
     document.setBody(args.text as string, args.textRevision as number | undefined);
     return { saveState: document.saveState };
   },
-  "doc.setRaw": (args) => {
+  "doc.setRaw": async (args) => {
     const document = requireOpen(args.session);
-    document.setRaw(args.text as string, args.textRevision as number | undefined);
+    await document.setRaw(args.text as string, args.textRevision as number | undefined);
     return { saveState: document.saveState };
   },
   "doc.rename": async (args) => ({
