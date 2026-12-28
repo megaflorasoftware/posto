@@ -422,6 +422,32 @@ fn an_added_component_changes_only_its_own_line() {
     }
 }
 
+/// Its tag is over several lines, of which the last is easily left.
+#[test]
+fn nothing_is_left_of_a_component_that_went() {
+    let body = "<List>\n  <Card title=\"a\" />\n  <Card\n    title=\"b\"\n    wide\n  />\n  <Card slot=\"right\" title=\"c\" />\n</List>\n";
+    for gone in ["a", "b", "c"] {
+        let mut editor = Editor::open(body, &BodySyntax::MDX);
+        let mut found = None;
+        editor.state.doc.descendants(|node, at, _, _| {
+            let raw = node.attrs.get("raw").and_then(|raw| raw.as_str());
+            if raw.is_some_and(|raw| {
+                raw.starts_with("<Card") && raw.contains(&format!("title=\"{gone}\""))
+            }) {
+                found = Some(at..at + node.node_size());
+            }
+            true
+        });
+        let mut tr = editor.state.tr();
+        let place = found.unwrap();
+        tr.delete(place.start, place.end).unwrap();
+        editor.state = editor.state.apply(tr);
+        let saved = editor.save();
+        assert_eq!(saved.matches("<Card").count(), 2, "{saved}");
+        assert!(saved.lines().all(|line| line.trim() != ">"), "{saved}");
+    }
+}
+
 /// MDX takes a component right below a line of text for part of that.
 #[test]
 fn a_component_below_text_keeps_its_distance() {

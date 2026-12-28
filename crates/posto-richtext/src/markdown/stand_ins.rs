@@ -472,6 +472,27 @@ pub(super) fn joined_tags(text: &str) -> usize {
         .count()
 }
 
+/// How many lines have what a merge can leave of tags: a ">" that ends nothing, or a tag
+/// right behind another.
+pub(super) fn leftovers(text: &str) -> usize {
+    let is_followed = |line: &str, end: usize| line[end..].trim_start().starts_with('<');
+    let is_left = |line: &str| {
+        let closing = line.rfind("</").map(|at| &line[at + 2..]);
+        let is_doubled = |name: &str| name.ends_with(">>") && name.matches('>').count() == 2;
+        let empty = line.match_indices("/>").map(|(at, _)| at + 2);
+        let closed = line.match_indices("</");
+        let closed = closed.filter_map(|(at, _)| Some(at + line[at..].find('>')? + 1));
+        line == ">"
+            || line.ends_with("/>>")
+            || closing.is_some_and(is_doubled)
+            || empty.chain(closed).any(|end| is_followed(line, end))
+    };
+    text.lines()
+        .map(str::trim)
+        .filter(|line| is_left(line))
+        .count()
+}
+
 /// Where the tag that a line starts with ends, if it does on it.
 fn tag_end(line: &str) -> Option<usize> {
     let (mut depth, mut quote) = (0, None);

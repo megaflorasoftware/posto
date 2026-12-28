@@ -8,7 +8,7 @@ use super::marked::{Lexer, LinkDef, Token};
 use super::merge::merge;
 use super::parse::Parser;
 use super::serialize::{is_empty_paragraph, other_marker, render, Rendering};
-use super::stand_ins::{joined_tags, Layouts, StandIns};
+use super::stand_ins::{joined_tags, leftovers, Layouts, StandIns};
 use super::{clear_component_raw, document, extensions, BodySyntax, Style};
 use crate::model::{Attrs, Node, NodeKind};
 use std::cell::{OnceCell, RefCell};
@@ -728,8 +728,11 @@ impl Original {
             let text = text.trim_matches('\n').to_string();
             let whole = hidden.iter().all(|gap| text.contains(gap.as_str()));
             let fits = whole && !is_blank(&text) && joined_tags(&text) <= joined_tags(was);
+            // Part of a tag that went can stay behind, which reads as nothing here.
+            let left = leftovers(&text);
+            let is_clean = || left <= leftovers(was) || left <= leftovers(&self.render_anew(nodes));
             let ends = || self.reads_as(&format!("{text}\n\nbelow"), &all);
-            (fits && ends()).then_some(text)
+            (fits && is_clean() && ends()).then_some(text)
         };
         // Components within that weren't edited go as the file has them, so one
         // that was moved stays the same.
