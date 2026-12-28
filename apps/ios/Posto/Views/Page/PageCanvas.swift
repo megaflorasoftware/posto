@@ -36,6 +36,59 @@ private final class PageRange: UITextRange {
     override var isEmpty: Bool { from == to }
 }
 
+/// Knows where lines end, which the system's own can't.
+private final class PageTokenizer: UITextInputStringTokenizer {
+    private weak var canvas: PageCanvas?
+
+    init(canvas: PageCanvas) {
+        self.canvas = canvas
+        super.init(textInput: canvas)
+    }
+
+    private func line(of position: UITextPosition) -> (at: Int, range: PageRange, whole: PageRange)? {
+        guard let position = position as? PagePosition, let canvas else { return nil }
+        return (position.offset, canvas.lineRange(at: position.offset), canvas.wholeLine(at: position.offset))
+    }
+
+    private func isForward(_ direction: UITextDirection) -> Bool {
+        direction == .storage(.forward) || direction == .layout(.right) || direction == .layout(.down)
+    }
+
+    override func rangeEnclosingPosition(_ position: UITextPosition, with granularity: UITextGranularity, inDirection direction: UITextDirection) -> UITextRange? {
+        guard granularity == .line, let line = line(of: position) else {
+            return super.rangeEnclosingPosition(position, with: granularity, inDirection: direction)
+        }
+        // At the end of one the next counts, or the one before. The system goes
+        // from line to line by that, until there's none.
+        if isForward(direction) {
+            return line.at < line.whole.to ? line.whole : nil
+        }
+        guard line.at <= line.whole.from else { return line.whole }
+        return line.at > 0 ? canvas?.wholeLine(at: line.at - 1) : nil
+    }
+
+    override func isPosition(_ position: UITextPosition, atBoundary granularity: UITextGranularity, inDirection direction: UITextDirection) -> Bool {
+        guard granularity == .line, let line = line(of: position) else {
+            return super.isPosition(position, atBoundary: granularity, inDirection: direction)
+        }
+        return line.at == (isForward(direction) ? line.range.to : line.range.from)
+    }
+
+    override func isPosition(_ position: UITextPosition, withinTextUnit granularity: UITextGranularity, inDirection direction: UITextDirection) -> Bool {
+        guard granularity == .line, let line = line(of: position) else {
+            return super.isPosition(position, withinTextUnit: granularity, inDirection: direction)
+        }
+        return isForward(direction) ? line.at < line.range.to : line.at > line.range.from
+    }
+
+    override func position(from position: UITextPosition, toBoundary granularity: UITextGranularity, inDirection direction: UITextDirection) -> UITextPosition? {
+        guard granularity == .line, let line = line(of: position) else {
+            return super.position(from: position, toBoundary: granularity, inDirection: direction)
+        }
+        return PagePosition(isForward(direction) ? line.range.to : line.range.from)
+    }
+}
+
 private final class PageSelectionRect: UITextSelectionRect {
     private let area: CGRect
     private let first: Bool
@@ -308,6 +361,24 @@ final class PageCanvas: UIView, UITextInput {
         return line.offset + line.leaf.offset(place - line.place)
     }
 
+    /// The line on the screen that a character is on, without the space it may
+    /// wrap at.
+    fileprivate func lineRange(at offset: Int) -> PageRange {
+        guard let line = line(atOffset: offset) else { return PageRange(0, 0) }
+        let range = line.leaf.line(of: offset - line.offset)
+        let end = NSMaxRange(range)
+        let wraps = end < line.leaf.text.length && range.length > 0
+        return PageRange(line.offset + range.location, line.offset + (wraps ? end - 1 : end))
+    }
+
+    /// The same up to where the next line starts.
+    fileprivate func wholeLine(at offset: Int) -> PageRange {
+        guard let line = line(atOffset: offset) else { return PageRange(0, 0) }
+        let range = line.leaf.line(of: offset - line.offset)
+        let end = NSMaxRange(range)
+        return PageRange(line.offset + range.location, min(line.offset + (end == line.leaf.text.length ? end + 1 : end), length))
+    }
+
     private func caret(_ offset: Int) -> CGRect {
         guard let line = line(atOffset: offset) else { return CGRect(x: 0, y: 0, width: 2, height: style.body.line) }
         let caret = line.leaf.caret(offset - line.offset)
@@ -447,7 +518,7 @@ final class PageCanvas: UIView, UITextInput {
     // MARK: UITextInput
 
     weak var inputDelegate: UITextInputDelegate?
-    lazy var tokenizer: UITextInputTokenizer = UITextInputStringTokenizer(textInput: self)
+    lazy var tokenizer: UITextInputTokenizer = PageTokenizer(canvas: self)
     var markedTextStyle: [NSAttributedString.Key: Any]?
     var beginningOfDocument: UITextPosition { PagePosition(0) }
     var endOfDocument: UITextPosition { PagePosition(length) }

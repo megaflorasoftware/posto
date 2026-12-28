@@ -117,6 +117,16 @@ final class PageLeaf {
         return level % 2 == 1
     }
 
+    /// The characters on the same line as one.
+    func line(of offset: Int) -> NSRange {
+        let length = text.length
+        guard length > 0 else { return NSRange(location: 0, length: 0) }
+        if offset >= length, layout.extraLineFragmentTextContainer != nil { return NSRange(location: length, length: 0) }
+        var glyphs = NSRange()
+        layout.lineFragmentRect(forGlyphAt: layout.glyphIndexForCharacter(at: min(offset, length - 1)), effectiveRange: &glyphs)
+        return layout.characterRange(forGlyphRange: glyphs, actualGlyphRange: nil)
+    }
+
     /// The character nearest to a point in the leaf.
     func character(at point: CGPoint) -> Int {
         guard text.length > 0 else { return 0 }
