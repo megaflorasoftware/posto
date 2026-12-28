@@ -5,6 +5,7 @@ import UIKit
 protocol PageCanvasDelegate: AnyObject {
     func canvas(_ canvas: PageCanvas, asks op: String, _ args: [String: JSONValue])
     func canvasFocusChanged(_ canvas: PageCanvas)
+    func canvasEndedDrag(_ canvas: PageCanvas)
     /// Opens a component's props, or what's behind a chip or a picture.
     func canvas(_ canvas: PageCanvas, opens id: Int)
     func canvas(_ canvas: PageCanvas, opensImage image: PageImage)
@@ -141,6 +142,7 @@ final class PageCanvas: UIView, UITextInput {
     private let interaction = UITextInteraction(for: .editable)
     private let dropLine = UIView()
     private var dragged: Int?
+    var isDragging: Bool { dragged != nil }
     private var dropPlaces: [Int] = []
     private var spellTask: Task<Void, Never>?
     private var spelled: [String: [NSRange]] = [:]
@@ -904,6 +906,7 @@ extension PageCanvas: UIDragInteractionDelegate, UIDropInteractionDelegate {
         dropPlaces = []
         dropLine.isHidden = true
         views.values.forEach { $0.alpha = 1 }
+        delegate?.canvasEndedDrag(self)
     }
 
     func dragInteraction(_ interaction: UIDragInteraction, sessionIsRestrictedToDraggingApplication session: UIDragSession) -> Bool { true }

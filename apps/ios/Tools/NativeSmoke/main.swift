@@ -7,8 +7,8 @@ import Foundation
 struct NativeSmoke {
     static func main() async throws {
         let arguments = CommandLine.arguments
-        guard arguments.count >= 3 else {
-            print("usage: native-smoke <engine.js> <git repo of a site>")
+        guard arguments.count >= 4 else {
+            print("usage: native-smoke <engine.js> <git repo of a site> <formatter.js>")
             exit(64)
         }
         let script = try String(contentsOfFile: arguments[1], encoding: .utf8)
@@ -19,7 +19,7 @@ struct NativeSmoke {
             if !condition { failures += 1 }
         }
 
-        let backend = try RustBackend()
+        let backend = try RustBackend(formatter: URL(fileURLWithPath: arguments[3]))
         let engine = try Engine(script: script, backend: backend) { _, _ in }
 
         let exists = try await backend.call("path_exists", ["path": .string(repoRoot), "kind": "directory"], as: Bool.self)
@@ -99,6 +99,29 @@ struct NativeSmoke {
         try await engine.run("doc.flush")
         let moved = try String(contentsOfFile: "\(repoRoot)/public/old/trips/page.md", encoding: .utf8)
         expect(moved == "Two.\n" && !FileManager.default.fileExists(atPath: folder), "an open page follows its folder")
+
+        // Prettier formats the file, and the text that's edited stays as it was typed.
+        let options = #"{ "proseWrap": "always", "printWidth": 20 }"#
+        try Data(options.utf8).write(to: URL(fileURLWithPath: "\(repoRoot)/.prettierrc"))
+        try Data("---\ntitle:  'A'\n---\n\nOne.\n".utf8).write(to: URL(fileURLWithPath: page))
+        _ = try await engine.call("doc.open", ["key": .string(page)], as: JSONValue.self)
+        for (text, formatted) in [
+            ("* a __b__\n", "- a **b**\n"),
+            ("* a __b__\n* Some more words to wrap\n", "- a **b**\n- Some more words to\n  wrap\n"),
+        ] {
+            _ = try await engine.call("doc.setBody", ["text": .string(text)], as: JSONValue.self)
+            try await engine.run("doc.flush")
+            let written = try String(contentsOfFile: page, encoding: .utf8)
+            expect(written == "---\ntitle: \"A\"\n---\n\n\(formatted)", "a save is formatted: \(written.debugDescription)")
+            let shown = try await engine.call("doc.view", as: JSONValue.self)
+            expect(shown["body"]?["text"]?.stringValue == text, "the editor keeps the text as it was typed")
+        }
+        try await backend.run("set_format_on_save", ["enabled": false])
+        _ = try await engine.call("doc.setBody", ["text": "* c\n"], as: JSONValue.self)
+        try await engine.run("doc.flush")
+        let plain = try String(contentsOfFile: page, encoding: .utf8)
+        expect(plain.hasSuffix("\n* c\n"), "nothing is formatted when that's off: \(plain.debugDescription)")
+        try await backend.run("set_format_on_save", ["enabled": true])
 
         try await engine.run("repo.close")
         print(failures == 0 ? "native smoke: all checks passed" : "native smoke: \(failures) failed")

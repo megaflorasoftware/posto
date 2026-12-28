@@ -12,7 +12,7 @@ struct EditorView: View {
         let view = document.view
         Group {
             if view.tab == "raw" {
-                RawTextView(text: document.rawText, onChange: document.rawChanged)
+                RawTextView(text: document.rawText, onChange: document.rawChanged) { document.isEditingRaw = $0 }
                     .ignoresSafeArea(.container, edges: .bottom)
             } else if view.body?.isMarkdown == true, view.form?.parseError == nil {
                 PageScreen(document: document).id(view.session)
@@ -112,6 +112,8 @@ struct FileFields: View {
 struct RawTextView: UIViewRepresentable {
     let text: String
     let onChange: (String) -> Void
+    /// Someone goes into the text, or leaves it.
+    let onEditing: (Bool) -> Void
 
     func makeCoordinator() -> Coordinator { Coordinator() }
 
@@ -135,6 +137,7 @@ struct RawTextView: UIViewRepresentable {
 
     func updateUIView(_ view: UITextView, context: Context) {
         context.coordinator.onChange = onChange
+        context.coordinator.onEditing = onEditing
         guard view.text != text, view.markedTextRange == nil else { return }
         let selection = view.selectedRange
         view.text = text
@@ -142,8 +145,15 @@ struct RawTextView: UIViewRepresentable {
         view.selectedRange = NSRange(location: min(selection.location, length), length: 0)
     }
 
+    static func dismantleUIView(_ view: UITextView, coordinator: Coordinator) {
+        coordinator.onEditing(false)
+    }
+
     final class Coordinator: NSObject, UITextViewDelegate {
         var onChange: (String) -> Void = { _ in }
+        var onEditing: (Bool) -> Void = { _ in }
+        func textViewDidBeginEditing(_ view: UITextView) { onEditing(true) }
+        func textViewDidEndEditing(_ view: UITextView) { onEditing(false) }
         func textViewDidChange(_ view: UITextView) { onChange(view.text) }
     }
 }

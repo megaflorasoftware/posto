@@ -2,14 +2,19 @@
 
 use crate::backend::run;
 use gpui_kit::{Context, EventEmitter, Task};
+use posto_backend::format::{end_of_closing, end_of_quitting, Patience};
 use posto_backend::fs::write_text_file;
+use posto_backend::save::{tidy, Base};
 use posto_backend::Backend;
 use posto_engine::current_file::{
     save_over, AutosaveToken, CurrentFile, FileChanges, FileEvent, RequestId, Step, StepKind,
     StepOutput, StepResult, Unwritten, AUTOSAVE_DELAY,
 };
 use posto_engine::form::FormChange;
+use std::collections::BTreeMap;
+use std::panic::{catch_unwind, AssertUnwindSafe};
 use std::sync::{Arc, Mutex, PoisonError};
+use std::time::Instant;
 
 type Work = Box<dyn FnOnce(Backend) -> FileChanges + Send>;
 
@@ -32,6 +37,8 @@ pub struct FileSession {
     flushes: Vec<(RequestId, async_channel::Sender<()>)>,
     /// Held while a step runs.
     disk: Arc<Mutex<Disk>>,
+    /// How long its saves wait for the site's formatter.
+    patience: Arc<Patience>,
 }
 
 impl EventEmitter<FileEvent> for FileSession {}
@@ -39,16 +46,18 @@ impl EventEmitter<FileEvent> for FileSession {}
 impl FileSession {
     pub fn new(cx: &mut Context<Self>) -> Self {
         cx.on_app_quit(|this, _| {
-            this.save_now();
+            this.save_now(end_of_quitting());
             async {}
         })
         .detach();
-        cx.on_release(|this, _| this.save_now()).detach();
+        cx.on_release(|this, _| this.save_now(end_of_closing()))
+            .detach();
         Self {
             file: CurrentFile::new(),
             autosave: None,
             exclusive: Vec::new(),
             flushes: Vec::new(),
+            patience: Arc::default(),
             disk: Arc::new(Mutex::new(Disk {
                 open: true,
                 done: None,
@@ -184,7 +193,7 @@ impl FileSession {
             })
             .flatten()
             .map(|index| self.exclusive.swap_remove(index).1);
-        let disk = self.disk.clone();
+        let (disk, patience) = (self.disk.clone(), self.patience.clone());
         let result = run(cx, move |backend| {
             let mut disk = disk.lock().unwrap_or_else(PoisonError::into_inner);
             if !disk.open {
@@ -192,7 +201,7 @@ impl FileSession {
             }
             let result = match work {
                 Some(work) => Ok(StepOutput::Changed(work(backend))),
-                None => step.run(),
+                None => patience.during(|| step.run()),
             };
             disk.done = Some((id, result.clone()));
             result
@@ -209,8 +218,10 @@ impl FileSession {
 
     /// Saves what's left when the window or the app closes, when there is no
     /// later to save it in.
-    fn save_now(&mut self) {
+    fn save_now(&mut self, end: Instant) {
         self.autosave = None;
+        // A save that's running has to be done before anything else can be written.
+        self.patience.ends_at(end);
         let mut disk = self.disk.lock().unwrap_or_else(PoisonError::into_inner);
         if !std::mem::replace(&mut disk.open, false) {
             return;
@@ -219,6 +230,8 @@ impl FileSession {
         if let Some((id, result)) = disk.done.take() {
             self.file.finish(id, result);
         }
+        // What the next write to the same file is made from.
+        let mut written: BTreeMap<String, Base> = BTreeMap::new();
         for write in self.file.unwritten() {
             let Unwritten {
                 path,
@@ -228,14 +241,27 @@ impl FileSession {
             } = write;
             // There is no one left to ask, and what was typed here exists
             // nowhere else.
-            let saved = match &base {
+            let base = written.remove(&path).or(base);
+            let save = || match &base {
                 Some(base) => save_over(&path, base, &content, entry.as_ref()),
-                None => write_text_file(path.clone(), content),
+                None => {
+                    write_text_file(path.clone(), content.clone()).map(|()| content.clone().into())
+                }
             };
-            if let Err(error) = saved {
-                log::error!("could not save {path}: {error}");
+            // Whatever goes wrong with one file, the others still have to be written.
+            let save = AssertUnwindSafe(|| self.patience.during(save));
+            let saved = catch_unwind(save).unwrap_or_else(|_| {
+                let written = write_text_file(path.clone(), content.clone());
+                written.map(|()| content.clone().into())
+            });
+            match saved {
+                Ok(base) => drop(written.insert(path, base)),
+                Err(error) => log::error!("could not save {path}: {error}"),
             }
         }
+        // Now that nothing can be lost any more.
+        self.patience
+            .during(|| written.keys().for_each(|path| tidy(path)));
     }
 }
 
@@ -280,7 +306,7 @@ mod tests {
             }
             session.update(cx, |session, _| {
                 assert_eq!(session.file().file_path(), Some(&*from), "not known yet");
-                session.save_now();
+                session.save_now(end_of_closing());
             });
             cx.run_until_parked();
             let (kept, other) = if renamed { (&to, &from) } else { (&from, &to) };

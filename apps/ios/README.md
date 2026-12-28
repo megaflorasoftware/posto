@@ -16,7 +16,8 @@ SwiftUI views ──► Swift models ──► engine.js in JavaScriptCore ─�
   model and autosave queue, git sync and publish, media, and deployments.
   `@posto/ipc` resolves to `engine/src/ipc.ts`, which sends commands to the
   native transport. The browser mock (`@posto/ipc/mock`) doubles as the
-  **demo backend**.
+  **demo backend**. It also bundles Prettier into a second script,
+  `formatter.js`, which formats what's saved.
 - **`native/`** exposes `crates/posto-backend`'s commands, and what
   `crates/posto-engine` says about a site and its schemas, under the names the
   Tauri app uses, through one C function, `posto_invoke(command, argsJSON)`,
@@ -39,7 +40,7 @@ Node 24 with pnpm, and XcodeGen (`brew install xcodegen`).
 pnpm build:ios                         # Release build, installed on a paired iPhone or iPad
 pnpm build:ios --debug                 # Debug build; --no-install only builds
 pnpm ios:simulator                     # build, install, and launch on an iPhone simulator
-apps/ios/scripts/bootstrap.sh          # JS deps, engine.js, the Rust xcframework, Posto.xcodeproj
+apps/ios/scripts/bootstrap.sh          # JS deps, both scripts, the Rust xcframework, Posto.xcodeproj
 apps/ios/scripts/run-simulator.sh --demo
 apps/ios/scripts/run-simulator.sh --tour   # demo walkthrough, a snapshot per screen
 ```

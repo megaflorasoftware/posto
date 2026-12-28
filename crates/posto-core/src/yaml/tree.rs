@@ -428,6 +428,12 @@ impl Builder<'_> {
         raw: usize,
         raw_end: usize,
     ) -> Result<(), ParseError> {
+        // Whoever goes through it needs more room for each level, and the app ends when
+        // there's none left.
+        const DEEPEST: usize = 100;
+        if self.stack.len() >= DEEPEST {
+            return Err(self.error(raw, "This is in too many lists or maps"));
+        }
         let (props, anchor) = if anchor_id > 0 || tagged {
             self.props_at(raw)?
         } else {
@@ -858,5 +864,19 @@ fn value_size(value: &Value) -> usize {
         Value::Array(items) => 1 + items.iter().map(value_size).sum::<usize>(),
         Value::Object(map) => 1 + map.values().map(value_size).sum::<usize>(),
         _ => 1,
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::parse;
+
+    /// Going through one that's deeper ended the app.
+    #[test]
+    fn only_so_many_lists_are_in_each_other() {
+        assert!(parse(&"- ".repeat(90)).is_ok());
+        for text in ["- ".repeat(20_000), "[".repeat(20_000), "? ".repeat(20_000)] {
+            assert!(parse(&text).is_err());
+        }
     }
 }

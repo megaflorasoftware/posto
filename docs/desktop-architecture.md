@@ -61,7 +61,7 @@ packages/, apps/ios, apps/mobile
 - **Rust saves files** for every app, with the text that an edit was made from
   (`posto_backend::save`). What changed in the file since then stays, such as
   links that followed a rename. Desktop asks when both changed the same lines; on
-  phones the user's edit wins (`mobile::save_file`).
+  phones the user's edit wins (`mobile::save_file`, and `save_formatted_file` on iOS).
 
 ## Golden fixtures
 
@@ -130,6 +130,72 @@ out twice.
 What both apps need of components is in `posto_engine::body`: which hold others,
 what a row says, where one can go and what usually goes in it. `rich_text` and
 `editor` on the desktop call that, and `Views/Page` on iOS gets it with the blocks.
+
+## Formatting on save
+
+`posto_backend::format` has the site's own formatter read what's about to be
+written. `format/tools.rs` has a row for each: Prettier, Oxfmt, Vite+, Biome, dprint,
+Deno, mdformat, rumdl, Taplo and ESLint, of which only the rules for layout run. It
+finds them in the packages, configuration files and `.pre-commit-config.yaml` of the
+site's folder and those around it in the repository. If there are several, a file
+gets the first that takes its kind.
+
+People can turn it off, or choose one for a site, in Settings. A site that
+configures Prettier without installing it gets Posto's, which is downloaded once, and
+`uv` can run Python hooks that aren't installed.
+
+Phones can't run programs, so on iOS the app brings Prettier 3 itself, for sites that
+use it (`format/host.rs`). It has no way to look for its configuration there, so
+`format/options.rs` finds the options: from `overrides`, `.editorconfig` and the files
+that say what to ignore. Swift runs it in a JavaScript engine of its own
+(`Formatter.swift` and `engine/src/formatter.ts` in `apps/ios`). A site with another
+formatter, with plugins, or with a configuration that's a script isn't formatted there.
+The checks below are the same. Saving there only writes, as an app can be gone any
+moment (`mobile::save_formatted_file`), and formatting comes afterwards without holding
+up the next save (`format_saved_file`). iOS's `document.ts` keeps what the file has apart
+from what's edited. When a save brings in changes from elsewhere, text that was typed
+meanwhile says which text it was typed in (`textRevision`), and is merged with the rest.
+The page shows the new text once nobody is in it. `slow-saves.test.ts` plays all of
+this at random.
+
+- `format/programs.rs` runs the programs, and is all that's only for desktop. Cargo's
+  feature `format` has the rest.
+- Write files with `save::save_formatted`, `save_over` or `formatted`, and several
+  at once with `format_all`, which runs a few formatters side by side.
+- A save never fails because of a formatter. If it fails or takes too long, the file
+  is written as it was.
+- What a formatter returns is only used if the page is still the same one. Formatters
+  take template tags, shortcodes, MDC and even frontmatter for Markdown, and
+  Prettier has an MDX parser of its own that changes text. So `format/reading.rs`
+  reads the page before and after with the parser that Astro and others use, and
+  compares every block, item, link and character. `posto_core::protect` does that for
+  what isn't Markdown, and `posto_core::code` compares code word by word. If something
+  changed, the formatter gets the text again with placeholders for tags, for exports
+  and for the languages of code. If that doesn't help either, the file is written as it
+  was, and so are pages that can't be read and those over 100 kB (on iOS also data files over 200 kB). Jekyll and Nuxt read
+  some Markdown in a way of their own, for which `reading::Dialect` has more rules. When
+  in doubt, a page isn't formatted. `tests/real_formatters.rs` runs the real ones on pages of each
+  framework.
+- What was edited and what the formatter changed are told apart by `save::Base`, which
+  has the text that the editor had and the one that the file got for it. Merging a
+  formatted text with one that isn't takes every line of it for an edit, so all versions
+  are formatted before they're merged. Without a formatter that works, `merge::carry`
+  makes the edits in what the file had, and only if the page then reads the same as the
+  editor's. Otherwise the user is asked. When they keep their version, or the app quits,
+  `merge::combine` takes theirs of each paragraph, item or heading that both changed, and
+  finds those by their words.
+- Nothing of a site runs before its packages are installed, and Python packages are
+  only downloaded once someone agrees. Until then `format/trust.rs` only lets a
+  formatter have a configuration whose every option is known to be data. Packages that
+  come with the repository don't count as installed, and neither mise nor another
+  version manager may choose a program by what's in the site's folder. Only known options
+  of hooks are used, as any other argument can be a file to format.
+- Quitting writes the text first and formats afterwards, for two seconds at most. Each
+  window has its own `format::Patience`, so closing one doesn't stop the others' saves.
+  Library entries are formatted in the background, as they're saved on the UI thread.
+- The editor doesn't show what the formatter made of its text until the file is
+  opened again. Replacing the text would lose the caret and the undo history, so
+  `CurrentFile` knows what the file has (`bases`) apart from what the editor has.
 
 ## Components in the body
 

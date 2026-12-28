@@ -2,6 +2,8 @@
 
 use crate::ui::PublishedSizes;
 use gpui_kit::{prelude::*, *};
+use posto_backend::format::{end_of_closing, end_of_quitting, Patience};
+use posto_backend::save::tidy_while;
 use posto_core::project::layout::SiteLayout;
 use posto_core::project::media_library::image_srcset;
 use posto_core::{FileEntry, MediaLibrary};
@@ -16,9 +18,11 @@ use posto_engine::media::image_library_assets::{
 use posto_engine::media::image_library_metadata::image_library_metadata_fields;
 use posto_engine::media::public_media_files::MediaFolder;
 use serde_json::{Map, Value};
-use std::collections::{HashMap, HashSet};
+use std::collections::{BTreeSet, HashMap, HashSet};
 use std::path::Path;
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::Arc;
+use std::time::Instant;
 
 #[derive(Clone, Debug, Default)]
 pub struct FolderListing {
@@ -48,6 +52,12 @@ struct EntryEdit {
     _save: Task<()>,
 }
 
+/// Files being formatted.
+struct Tidying {
+    paths: BTreeSet<String>,
+    stopped: Arc<AtomicBool>,
+}
+
 /// Something about an entry's save that the user has to know.
 pub enum EntryEvent {
     /// The same value changed elsewhere. Ask, then call
@@ -73,6 +83,10 @@ pub struct MediaIndex {
     held: usize,
     /// Why an entry's last save failed.
     failures: HashMap<String, String>,
+    /// Files that were written and still have to be formatted, which takes too long
+    /// to do here.
+    untidy: BTreeSet<String>,
+    tidying: Option<Tidying>,
     /// The forms of entries left with values that couldn't be saved. They're
     /// shown again when the entry is.
     left: HashMap<String, Form>,
@@ -81,11 +95,12 @@ pub struct MediaIndex {
 impl MediaIndex {
     pub fn new(root: String, cx: &mut Context<Self>) -> Self {
         cx.on_app_quit(|this, _| {
-            this.write_last();
+            this.write_last(end_of_quitting());
             async {}
         })
         .detach();
-        cx.on_release(|this, _| this.write_last()).detach();
+        cx.on_release(|this, _| this.write_last(end_of_closing()))
+            .detach();
         Self {
             root,
             stores: LibraryStores::default(),
@@ -96,6 +111,8 @@ impl MediaIndex {
             conflicts: HashSet::new(),
             held: 0,
             failures: HashMap::new(),
+            untidy: BTreeSet::new(),
+            tidying: None,
             left: HashMap::new(),
         }
     }
@@ -297,6 +314,8 @@ impl MediaIndex {
         self.edits = edits.map(|(path, edit)| (follow(path), edit)).collect();
         let bases = std::mem::take(&mut self.bases).into_iter();
         self.bases = bases.map(|(path, base)| (follow(path), base)).collect();
+        let untidy = std::mem::take(&mut self.untidy).into_iter();
+        self.untidy = untidy.map(follow).collect();
         let conflicts = std::mem::take(&mut self.conflicts).into_iter();
         self.conflicts = conflicts.map(follow).collect();
         let failures = std::mem::take(&mut self.failures).into_iter();
@@ -379,6 +398,51 @@ impl MediaIndex {
 
     /// Writes edited entries now, or once files aren't being changed any more.
     pub fn save_entries(&mut self, cx: &mut Context<Self>) {
+        self.write_entries(cx);
+        self.tidy(cx);
+    }
+
+    /// Formats what was written, once files aren't being changed any more.
+    fn tidy(&mut self, cx: &mut Context<Self>) {
+        if self.untidy.is_empty() || self.held > 0 || self.tidying.is_some() {
+            return;
+        }
+        let paths = std::mem::take(&mut self.untidy);
+        let stopped = Arc::new(AtomicBool::new(false));
+        self.tidying = Some(Tidying {
+            paths: paths.clone(),
+            stopped: stopped.clone(),
+        });
+        let done = cx.background_executor().spawn({
+            let stopped = stopped.clone();
+            async move {
+                for path in paths {
+                    tidy_while(&path, &|| !stopped.load(Ordering::SeqCst));
+                }
+            }
+        });
+        cx.spawn(async move |this, cx| {
+            done.await;
+            this.update(cx, |this, cx| {
+                let is_this = |tidying: &mut Tidying| Arc::ptr_eq(&tidying.stopped, &stopped);
+                if this.tidying.take_if(is_this).is_some() {
+                    this.tidy(cx);
+                }
+            })
+            .ok();
+        })
+        .detach();
+    }
+
+    /// Leaves the files that are being formatted as they are, for later.
+    fn stop_tidying(&mut self) {
+        if let Some(tidying) = self.tidying.take() {
+            tidying.stopped.store(true, Ordering::SeqCst);
+            self.untidy.extend(tidying.paths);
+        }
+    }
+
+    fn write_entries(&mut self, cx: &mut Context<Self>) {
         if self.edits.is_empty() || self.held > 0 {
             return;
         }
@@ -395,8 +459,9 @@ impl MediaIndex {
     /// Saves entries, then keeps others from being saved until [`Self::release`],
     /// because work is about to change files underneath them.
     pub fn hold(&mut self, cx: &mut Context<Self>) {
-        self.save_entries(cx);
+        self.write_entries(cx);
         self.held += 1;
+        self.stop_tidying();
     }
 
     pub fn release(&mut self, cx: &mut Context<Self>) {
@@ -412,6 +477,7 @@ impl MediaIndex {
             if let Some(event) = self.write_entry(path.to_string(), Both::KeepOurs) {
                 cx.emit(event);
             }
+            self.tidy(cx);
         } else {
             self.edits.remove(path);
             // For the form to show.
@@ -428,6 +494,7 @@ impl MediaIndex {
         let failed = self.failures.remove(&path);
         match save_entry(&path, &base, &edit.values, both) {
             Ok(EntrySaved::Saved) => {
+                self.untidy.insert(path.clone());
                 self.bases.insert(path, edit.values);
                 None
             }
@@ -449,10 +516,15 @@ impl MediaIndex {
     }
 
     /// Writes what's left when there's no one to ask any more.
-    fn write_last(&mut self) {
+    fn write_last(&mut self, end: Instant) {
         for path in self.edits.keys().cloned().collect::<Vec<_>>() {
             self.write_entry(path, Both::KeepOurs);
         }
+        self.stop_tidying();
+        let patience = Arc::new(Patience::default());
+        patience.ends_at(end);
+        let paths = std::mem::take(&mut self.untidy);
+        patience.during(|| paths.iter().for_each(|path| tidy_while(path, &|| true)));
     }
 }
 

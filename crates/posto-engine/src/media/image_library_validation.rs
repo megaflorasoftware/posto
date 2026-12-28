@@ -2,7 +2,7 @@
 
 use crate::media::image_library_metadata::value_at_path;
 use crate::media::media_io::{DerivedSizes, MediaCredential, MediaIo, RemoteDeriveRequest};
-use posto_backend::save::{save_text_file, SaveOutcome};
+use posto_backend::save::{format_all, save_text_file, SaveOutcome};
 use posto_core::frontmatter::SetOptions;
 use posto_core::media::sources::{cdn_object_for_url, derived_image_sizes, srcset_for};
 use posto_core::posto::annotations::{image_fields, AnnotatedField, FieldDefault};
@@ -155,20 +155,35 @@ fn details_for(
     })
 }
 
-enum Outcome {
-    Updated,
-    Unchanged,
+/// How many entries are written at a time, which is how many are formatted at once.
+const AT_ONCE: usize = 24;
+
+/// An entry's file with what it should have.
+struct Update {
+    path: String,
+    source: String,
+    content: String,
 }
 
+impl Update {
+    fn write(&self, content: &str) -> Result<(), String> {
+        match save_text_file(&self.path, &self.source, content)? {
+            SaveOutcome::Conflict(_) => Err("It changed in the meantime. Try again.".to_string()),
+            _ => Ok(()),
+        }
+    }
+}
+
+/// What has to change in an entry, if anything does.
 fn validate_one(
     library: &MediaLibrary,
     asset: &ImageLibraryAsset,
     sources: &[CdnSource],
     media: &dyn MediaIo,
-) -> Result<Outcome, String> {
+) -> Result<Option<Update>, String> {
     let targets = image_detail_targets(library, &asset.metadata, InitialFill::WhenMissing);
     if targets.is_empty() {
-        return Ok(Outcome::Unchanged);
+        return Ok(None);
     }
     // Schema dates stay unquoted so Astro reads them as dates.
     let date_fields: HashSet<Vec<String>> = targets
@@ -191,7 +206,7 @@ fn validate_one(
             })
             .collect();
     if changes.is_empty() {
-        return Ok(Outcome::Unchanged);
+        return Ok(None);
     }
     let format = data_document_format(&asset.metadata_path)
         .ok_or_else(|| "Its metadata format isn't supported.".to_string())?;
@@ -212,14 +227,11 @@ fn validate_one(
         };
         set_data_value(&mut parsed, &path, &change.value, options);
     }
-    match save_text_file(
-        &asset.metadata_path,
-        &source,
-        &serialize_data_document(&parsed),
-    )? {
-        SaveOutcome::Conflict(_) => Err("It changed in the meantime. Try again.".to_string()),
-        SaveOutcome::Saved | SaveOutcome::Merged(_) => Ok(Outcome::Updated),
-    }
+    Ok(Some(Update {
+        path: asset.metadata_path.clone(),
+        content: serialize_data_document(&parsed),
+        source,
+    }))
 }
 
 /// Brings entries up to date with their schema after it changes: sets every
@@ -235,16 +247,38 @@ pub fn validate_image_library_assets(
     on_progress: &mut dyn FnMut(usize, usize),
 ) -> ImageLibraryValidation {
     let mut result = ImageLibraryValidation::default();
-    for (index, asset) in assets.iter().enumerate() {
-        match validate_one(library, asset, sources, media) {
-            Ok(Outcome::Updated) => result.updated.push(asset.entry_id.clone()),
-            Ok(Outcome::Unchanged) => result.unchanged += 1,
-            Err(message) => result.failed.push(ValidationFailure {
+    let mut done = 0;
+    for assets_now in assets.chunks(AT_ONCE) {
+        let mut updates = Vec::new();
+        let mut fail = |asset: &ImageLibraryAsset, message| {
+            result.failed.push(ValidationFailure {
                 entry_id: asset.entry_id.clone(),
                 message,
-            }),
+            })
+        };
+        for asset in assets_now {
+            match validate_one(library, asset, sources, media) {
+                Ok(Some(update)) => {
+                    updates.push((asset, update));
+                    continue;
+                }
+                Ok(None) => result.unchanged += 1,
+                Err(message) => fail(asset, message),
+            }
+            done += 1;
+            on_progress(done, assets.len());
         }
-        on_progress(index + 1, assets.len());
+        let texts = updates.iter();
+        let texts = texts.map(|(_, update)| (update.path.clone(), update.content.clone()));
+        let texts = format_all(texts.collect());
+        for ((asset, update), text) in updates.iter().zip(texts) {
+            match update.write(&text) {
+                Ok(()) => result.updated.push(asset.entry_id.clone()),
+                Err(message) => fail(asset, message),
+            }
+            done += 1;
+            on_progress(done, assets.len());
+        }
     }
     result
 }

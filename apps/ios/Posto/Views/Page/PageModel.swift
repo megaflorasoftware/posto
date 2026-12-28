@@ -52,7 +52,16 @@ final class PageModel {
     /// Shows its props once its source has been read.
     @ObservationIgnored private var added: Int?
     @ObservationIgnored private var resumes = false
+    /// The path and the document's revision that the page was last brought up to.
+    @ObservationIgnored private var path = ""
     @ObservationIgnored private var revision = -1
+    /// The revision that the body here was made from. The engine puts what's typed in
+    /// an older one together with what has changed since.
+    @ObservationIgnored private var textRevision = 0
+    /// Bodies on their way to the engine.
+    @ObservationIgnored private var sending = 0
+    /// Another body waits until nobody is in this one.
+    @ObservationIgnored private var isOutdated = false
 
     init(document: DocumentModel) {
         self.document = document
@@ -68,12 +77,16 @@ final class PageModel {
     private struct Opening: Decodable {
         let context: JSONValue
         let body: String
+        let revision: Int
+        let textRevision: Int
     }
 
     private func open() async {
-        revision = document.view.revision
+        path = document.view.path
         do {
             let opening: Opening = try await document.engine.call("doc.bodyContext")
+            revision = opening.revision
+            textRevision = opening.textRevision
             let (core, opened) = try await PageCore.open(context: opening.context, body: opening.body)
             if let loss = opened.loss {
                 problem = "Editing this file visually could change the formatting on line \(loss.line)."
@@ -83,6 +96,8 @@ final class PageModel {
             isOpen = true
             show(opened.update)
             await read(all: true)
+            // It can have changed since.
+            await documentChanged()
         } catch {
             problem = error.localizedDescription
         }
@@ -102,11 +117,36 @@ final class PageModel {
 
     /// The file changed outside of this editor, or moved.
     func documentChanged() async {
-        guard let core, document.view.revision != revision else { return }
-        revision = document.view.revision
-        guard let opening: Opening = try? await document.engine.call("doc.bodyContext") else { return }
-        if let update = try? core.ask("setBody", ["body": .string(opening.body)], as: PageUpdate.self) { show(update) }
+        guard core != nil, document.view.revision > revision || document.view.path != path else { return }
+        path = document.view.path
+        await update()
+    }
+
+    private func update() async {
+        guard let core, let opening: Opening = try? await document.engine.call("doc.bodyContext"),
+              opening.revision >= revision else { return }
+        revision = opening.revision
+        // Typing goes on in the body it began in, which the engine merges with this one.
+        isOutdated = opening.textRevision != textRevision
+        if isOutdated, !isBusy {
+            isOutdated = false
+            textRevision = opening.textRevision
+            if let update = try? core.ask("setBody", ["body": .string(opening.body)], as: PageUpdate.self) { show(update) }
+        }
         if let update = await core.setContext(opening.context) { show(update) }
+    }
+
+    /// Whether the body has to stay as it is: someone is in it or in a sheet about
+    /// a part of it, or the engine doesn't have all of it yet.
+    private var isBusy: Bool {
+        unsaved || sending > 0 || sheet != nil || resumes || added != nil
+            || canvas?.isFirstResponder == true || canvas?.isDragging == true
+    }
+
+    /// Shows the body that had to wait.
+    private func catchUp() {
+        guard isOutdated, !isBusy else { return }
+        Task { if isOutdated, !isBusy { await update() } }
     }
 
     private func scheduleSave() {
@@ -126,8 +166,11 @@ final class PageModel {
     func save() async {
         guard unsaved, let core else { return }
         unsaved = false
-        if let body = await core.body() { await document.saveBody(body) }
+        sending += 1
+        if let body = await core.body() { await document.saveBody(body, revision: textRevision) }
+        sending -= 1
         if !unsaved { document.takesBody = nil }
+        catchUp()
     }
 
     // MARK: Asking
@@ -212,7 +255,8 @@ final class PageModel {
     }
 
     func sheetClosed() {
-        guard sheet == nil, resumes else { return }
+        guard sheet == nil else { return }
+        guard resumes else { return catchUp() }
         resumes = false
         _ = canvas?.becomeFirstResponder()
     }
@@ -270,12 +314,15 @@ final class PageModel {
     fileprivate func focusChanged() {
         let now = canvas?.isFirstResponder == true
         if isEditing != now { isEditing = now }
+        // A sheet that takes the keyboard away isn't there yet.
+        if !now { Task { catchUp() } }
     }
 }
 
 extension PageModel: PageCanvasDelegate {
     func canvas(_ canvas: PageCanvas, asks op: String, _ args: [String: JSONValue]) { ask(op, args) }
     func canvasFocusChanged(_ canvas: PageCanvas) { focusChanged() }
+    func canvasEndedDrag(_ canvas: PageCanvas) { catchUp() }
     func canvas(_ canvas: PageCanvas, opens id: Int) { openForm(id) }
     func canvas(_ canvas: PageCanvas, opensImage image: PageImage) { present(.image(image)) }
     func canvas(_ canvas: PageCanvas, picksPictureOf id: Int, prop: String) { present(.picture(id, prop: prop)) }

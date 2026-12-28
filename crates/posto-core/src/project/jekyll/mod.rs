@@ -19,9 +19,8 @@ use crate::project::routes::{FileRoute, SiteFiles};
 use crate::schema::matching::new_entry_folder;
 use crate::types::{Field, ProjectIo, SiteConfig};
 use chrono::{DateTime, FixedOffset, Utc};
-use config::{
-    jekyll_layout, jekyll_output, jekyll_server, jekyll_setting, JekyllSite, Part, CONFIGS,
-};
+pub use config::CONFIGS;
+use config::{jekyll_layout, jekyll_output, jekyll_server, jekyll_setting, JekyllSite, Part};
 use content::{layouts, load_jekyll_config};
 use regex::Regex;
 use routes::jekyll_routes;

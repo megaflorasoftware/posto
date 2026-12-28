@@ -164,8 +164,11 @@ fn a_repository_that_is_no_submodule_stops_a_publish() {
 
 #[test]
 fn an_update_that_moved_a_theme_can_be_cut_short() {
+    // Not as long as what the page had. Git takes a file that's as long, and written in the
+    // same few milliseconds, for the one it knows.
+    let theirs = "theirs by now\n";
     for landed in [false, true] {
-        let themed = themed(&[("index.md", "theirs\n")]);
+        let themed = themed(&[("index.md", theirs)]);
         let (local, [old, new]) = (&themed.f.local, themed.versions);
         write(local, "index.md", "mine\n");
         let client = open(local);
@@ -177,7 +180,7 @@ fn an_update_that_moved_a_theme_can_be_cut_short() {
         if landed {
             repo.reset(&upstream, git2::ResetType::Hard, None).unwrap();
         } else {
-            write(local, "index.md", "theirs\n");
+            write(local, "index.md", theirs);
             record(local, new);
         }
         media_publish_recover(local.to_string_lossy().into_owned()).unwrap();

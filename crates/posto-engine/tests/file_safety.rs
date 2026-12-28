@@ -381,7 +381,7 @@ fn what_is_left_to_save_follows_a_rename_that_is_done() {
     let left = file.unwritten();
     assert_eq!(left.len(), 1);
     assert_eq!(left[0].path, site.abs("posts/tour/index.md"));
-    assert_eq!(left[0].base.as_deref(), Some(POST));
+    assert_eq!(left[0].base, Some(POST.into()));
 }
 
 #[test]

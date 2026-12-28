@@ -114,14 +114,33 @@ mod project {
     }
 }
 
-/// What only iOS asks for, beside the desktop: the app's themes, and where images
-/// are.
+/// What only iOS asks for, beside the desktop: the app's themes, where images are,
+/// and formatting. The host has a Prettier, which formats what's saved: the event
+/// "format" has a text for it, and it answers with a command.
 mod ios {
-    pub use posto_engine::mobile::documents_with_image;
+    use crate::bridge::Bridge;
+    use posto_backend::format::{host, use_in};
+    pub use posto_backend::settings::{get_format_on_save, set_format_on_save};
+    use posto_backend::Backend;
     pub use posto_engine::mobile::{
-        choose_theme, install_theme, list_themes, remove_theme, search_themes, theme_license,
-        theme_picture,
+        choose_theme, documents_with_image, format_saved_file, install_theme, list_themes,
+        remove_theme, save_formatted_file, search_themes, theme_license, theme_picture,
     };
+
+    /// From now on, the host formats.
+    pub fn offer_formatter(app: &'static Bridge) {
+        host::offer(|request| app.emit_serialized("format", &request));
+    }
+
+    pub fn answer_formatter(id: u64, text: Option<String>, error: Option<String>) {
+        let why = || error.unwrap_or_else(|| "it gave no reason".to_string());
+        host::answer(id, text.ok_or_else(why));
+    }
+
+    /// Formats what's saved in this site, if the settings say so.
+    pub fn format_in(backend: &Backend, root: String) {
+        use_in(backend, &root);
+    }
 }
 
 /// A command `posto_invoke` accepts, as declared in src-tauri.
@@ -259,7 +278,7 @@ commands! {
     sync project::component_fields(project, config, components);
     sync project::form_fields(root, collection, path, content, data_entry);
     sync project::save_file(path, base, content);
-    sync project::save_data_entry(path, base, content, entry);
+    sync project::save_data_entry(path, base, disk, content, entry);
     sync project::create_file(root, project, config, group);
     sync project::follow_filename_template(root, config, path, content);
     sync project::rename_entry(root, project, config, path, filename);
@@ -294,6 +313,13 @@ commands! {
     sync ios::theme_picture(backend, url);
     sync ios::install_theme(backend, repo);
     sync ios::theme_license(backend, id);
+    sync ios::get_format_on_save(backend);
+    sync ios::set_format_on_save(backend, enabled);
+    sync ios::offer_formatter(app);
+    sync ios::answer_formatter(id, text, error);
+    sync ios::format_in(backend, root);
+    sync ios::save_formatted_file(path, base, disk, content);
+    sync ios::format_saved_file(path, disk);
 }
 
 /// Runs `command` and returns the response JSON for the host:

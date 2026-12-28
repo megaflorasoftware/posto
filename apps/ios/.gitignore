@@ -1,5 +1,6 @@
 # Built by the "Bundle engine" build phase (engine/build.mjs).
 Posto/Resources/engine.js
+Posto/Resources/formatter.js
 # Rust bridge builds (scripts/build-native.sh).
 native/target
 native/build

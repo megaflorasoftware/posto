@@ -366,7 +366,7 @@ function saveDataEntry(args: Json, files: MockFiles): SavedDataFile {
   files.write(args.path as string, content);
   const dataEntry = findDataEntry(content, entry);
   const problem = dataEntry ? null : gone(entry);
-  return { content, dataEntry, givenEntry: dataEntry, problem };
+  return { content, disk: content, dataEntry, givenEntry: dataEntry, problem };
 }
 
 function createEntry(
@@ -573,6 +573,11 @@ export function mockProjectCommand(command: string, args: Json, files: MockFiles
     case "save_file":
       files.write(args.path as string, args.content as string);
       return args.content;
+    case "save_formatted_file":
+      files.write(args.path as string, args.content as string);
+      return { content: args.content, disk: args.content };
+    case "format_saved_file":
+      return null;
     case "save_data_entry":
       return saveDataEntry(args, files);
     case "create_file": {

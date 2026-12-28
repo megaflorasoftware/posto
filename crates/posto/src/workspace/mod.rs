@@ -557,6 +557,11 @@ impl Workspace {
                 };
                 self.leave_site(leave, window, cx);
             }
+            SiteEvent::Formatter(trouble) => {
+                if let Some(site) = &self.site {
+                    crate::formatting::tell(trouble, site.read(cx).root(), window, cx);
+                }
+            }
             SiteEvent::Error(error) => notify_error(error.clone(), window, cx),
         }
     }
@@ -1020,8 +1025,13 @@ impl Workspace {
             .child(
                 button("strip-settings", IconName::Settings, settings, cx)
                     .tooltip_with_action(settings, &OpenSettings, None)
-                    .on_click(|_, window, cx| crate::settings_dialog::open(window, cx)),
+                    .on_click(cx.listener(|this, _, window, cx| this.open_settings(window, cx))),
             )
+    }
+
+    fn open_settings(&self, window: &mut Window, cx: &mut App) {
+        let root = self.site.as_ref().map(|site| site.read(cx).root());
+        crate::settings_dialog::open(root, window, cx);
     }
 
     /// The strip at the window's right edge, about the site's repository.
@@ -1331,7 +1341,9 @@ impl Render for Workspace {
                     this.open_recent_palette(window, cx)
                 }),
             )
-            .on_action(|_: &OpenSettings, window, cx| crate::settings_dialog::open(window, cx))
+            .on_action(
+                cx.listener(|this, _: &OpenSettings, window, cx| this.open_settings(window, cx)),
+            )
             .on_action(cx.listener(|this, _: &ToggleSidebar, _, cx| this.toggle_sidebar(cx)))
             .on_action(
                 cx.listener(|this, _: &ShowEditor, _, cx| this.show_panes(PaneView::Editor, cx)),

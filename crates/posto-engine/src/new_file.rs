@@ -45,7 +45,13 @@ pub struct NewFile {
 impl NewFile {
     /// Writes it. Blocks.
     pub fn create(&self) -> Result<(), String> {
-        posto_backend::fs::create_text_file(self.path.clone(), self.content.clone())?;
+        // dprint takes no file in a folder that isn't there.
+        if let Some((folder, _)) = self.path.rsplit_once('/') {
+            std::fs::create_dir_all(folder)
+                .map_err(|error| format!("Failed to create {}: {error}", self.path))?;
+        }
+        let content = posto_backend::save::formatted(&self.path, self.content.clone());
+        posto_backend::fs::create_text_file(self.path.clone(), content)?;
         for (from, to) in &self.files {
             posto_backend::fs::copy_new_file(from, to)?;
         }

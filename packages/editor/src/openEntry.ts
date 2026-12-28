@@ -7,6 +7,7 @@
 import type {
   CreatedEntry,
   DataEntryRef,
+  EditedFile,
   FormFields,
   KnownEntry,
   SavedDataFile,
@@ -32,19 +33,32 @@ export function isMade(file: FileEntry, made: CreatedEntry): boolean {
   return file.path === made.path && !!dataEntry && isSameEntry(dataEntry, made.dataEntry);
 }
 
+/** A data file that an entry is edited in, and where the entry is in its text. */
+export interface EditedEntry extends EditedFile {
+  ref: DataEntryRef;
+}
+
 export class OpenEntry {
+  /** What edits are made to. Each text has another. */
+  made: EditedEntry;
   /** Why it can't be edited any more. */
   missing: string | null = null;
   /** As lists that aren't up to date can still have it. */
   private readonly known = new Set<string>();
 
-  private constructor(
-    /** Where it is in `base`. */
-    public ref: DataEntryRef,
-    /** What's on disk, as far as is known: the text that edits are made to. */
-    public base: string,
-  ) {
+  private constructor(ref: DataEntryRef, content: string) {
+    this.made = { ref, text: content, disk: content };
     this.known.add(JSON.stringify(ref));
+  }
+
+  /** Where it is in `base`. */
+  get ref(): DataEntryRef {
+    return this.made.ref;
+  }
+
+  /** The text that edits are made to. */
+  get base(): string {
+    return this.made.text;
   }
 
   /** The entry that a list has, in the file as it is. Throws what to tell the
@@ -72,9 +86,10 @@ export class OpenEntry {
     return this.known.has(JSON.stringify(dataEntry)) || isSameEntry(dataEntry, this.ref);
   }
 
-  private move(ref: DataEntryRef | null, problem: string | null): void {
-    if (ref && this.missing === null) {
-      this.ref = ref;
+  private move(content: string, ref: DataEntryRef | null, problem: string | null): void {
+    const isThere = ref !== null && this.missing === null;
+    this.made = { ref: isThere ? ref : this.ref, text: content, disk: content };
+    if (isThere) {
       this.known.add(JSON.stringify(ref));
     } else {
       // It stays that way until it's opened again: the one that's left by then
@@ -86,21 +101,21 @@ export class OpenEntry {
   /** Writes an edit. The file can have more than that afterwards: see
    * {@link OpenEntry.accept}. */
   async save(path: string, content: string): Promise<SavedDataFile> {
-    const { base, ref: entry } = this;
-    const saved = await saveDataEntry({ path, base, content, entry });
+    const { made } = this;
+    const { text: base, disk, ref: entry } = made;
+    const saved = await saveDataEntry({ path, base, disk, content, entry });
+    // What's edited now was made from another text.
+    if (this.made !== made) return saved;
     if (saved.content === content) this.accept(saved);
-    else {
-      this.base = content;
-      if (saved.givenEntry) this.ref = saved.givenEntry;
-    }
+    else this.made = { ...made, ref: saved.givenEntry ?? entry, text: content };
+    this.made.disk = saved.disk;
     return saved;
   }
 
   /** Takes what a save left in the file as what's edited from here on. Not when
    * there are later edits, whose save puts them in there. */
   accept(saved: SavedDataFile): void {
-    this.base = saved.content;
-    this.move(saved.dataEntry, saved.problem);
+    this.move(saved.content, saved.dataEntry, saved.problem);
   }
 
   /** Where it is once someone else changed the file to this. */
@@ -110,8 +125,7 @@ export class OpenEntry {
 
   /** Takes that, if nothing else happened meanwhile. */
   reloaded(content: string, found: FormFields): void {
-    this.base = content;
-    this.move(found.dataEntry ?? null, found.missing ?? null);
+    this.move(content, found.dataEntry ?? null, found.missing ?? null);
   }
 }
 

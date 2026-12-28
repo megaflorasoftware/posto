@@ -104,7 +104,7 @@ final class DemoTour {
 
         if live, let document = model.document, document.view.body != nil {
             // One edit, so Publish has a change to show.
-            await document.saveBody((document.view.body?.text ?? "") + "\n\nA new paragraph, written in Posto.\n")
+            await document.saveBody((document.view.body?.text ?? "") + "\n\nA new paragraph, written in Posto.\n", revision: document.view.textRevision)
             await document.flush()
         } else if !live {
             model.selectedKey = nil
