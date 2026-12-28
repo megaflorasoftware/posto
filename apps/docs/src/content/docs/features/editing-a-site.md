@@ -38,7 +38,7 @@ Media can be dragged from the sidebar into the body. Dropping several items inse
 
 ## Template syntax and formatting
 
-Posto only changes what you edit. The rest of a file keeps its own formatting, such as `*` bullets, blank lines, reference links, and line endings.
+Unless your site [formats files](#formatting-on-save), Posto only changes what you edit. The rest of a file keeps its own formatting, such as `*` bullets, blank lines, reference links, and line endings.
 
 Syntax that belongs to other tools is kept as it is:
 
@@ -138,6 +138,18 @@ See [Components and MDX](/frameworks/astro/components-and-mdx/) for component di
 ## Fullscreen editing
 
 Select the expand control in the editor header, or use **View → Toggle Fullscreen Editor** (`Cmd/Ctrl + Shift + F`), to focus on the editor. In fullscreen mode, the sidebar control (`Cmd/Ctrl + \`) opens the file and media sidebars around the editor.
+
+## Formatting on save
+
+If your site has a formatter, the desktop app runs it on every file that it saves. It works with Prettier, Oxfmt, Vite+, Biome, dprint, Deno, mdformat, rumdl, Taplo, and the layout rules of ESLint. Posto finds them in the site's packages, configuration files, and `.pre-commit-config.yaml`, also when those are further up in the repository. The first time you edit a file that wasn't formatted yet, more of it changes than what you edited.
+
+In **Settings** (`Cmd/Ctrl + ,`) you can turn this off, or choose another formatter for the open site.
+
+- If a site configures Prettier but doesn't install it, Posto downloads a copy of its own.
+- The editor keeps the text as you typed it. Open the file again to see what the formatter made of it.
+- Some formatters change shortcodes, template tags, or frontmatter in a way that breaks a page. Posto keeps those as they were, and saves a file without formatting it if it can't.
+
+The mobile app can't run formatters.
 
 ## Developer mode and raw source
 
