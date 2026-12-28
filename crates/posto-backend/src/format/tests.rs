@@ -1,5 +1,4 @@
 use super::*;
-use crate::save::{save_formatted, save_over, SaveOutcome};
 use crate::AppDirs;
 use std::path::PathBuf;
 
@@ -36,6 +35,7 @@ impl Fixture {
         std::fs::write(path, content).unwrap();
     }
 
+    #[cfg(unix)]
     fn read(&self, path: &str) -> String {
         std::fs::read_to_string(self.path(path)).unwrap()
     }
@@ -192,10 +192,37 @@ fn eslint_reports_and_formats() {
     assert_eq!(output("Oops"), None);
 }
 
+/// npm makes a `.cmd` file for each program there.
+#[cfg(windows)]
+#[test]
+fn programs_of_npm_run_on_windows() {
+    let site = site(&[
+        ("my site/.prettierrc", "{}"),
+        (
+            "my site/node_modules/prettier.js",
+            "let text = '';
+            process.stdin.on('data', (part) => (text += part)).on('end', () => {
+                const isRight = process.argv[3].endsWith('/my site/a b.md');
+                process.stdout.write(isRight ? text.replaceAll('*', '_') : process.argv[3]);
+            });",
+        ),
+        (
+            "my site/node_modules/.bin/prettier.cmd",
+            "@node \"%~dp0..\\prettier.js\" %*\r\n",
+        ),
+    ]);
+    let root = site.path("my site");
+    let setup = Setup::find(&root, Formatter::Prettier);
+    let path = format!("{root}/a b.md");
+    let result = run(&site.backend, &setup, &path, "*é*\n", CHECK_TIMEOUT);
+    assert_eq!(result.as_deref(), Ok("_é_\n"));
+}
+
 /// Stand-ins for the formatters, as sites have their own.
 #[cfg(unix)]
 mod running {
     use super::*;
+    use crate::save::{save_formatted, save_over, SaveOutcome};
 
     const ITALICS: &str = "sed 's/\\*\\([A-Za-z]*\\)\\*/_\\1_/g'";
 
