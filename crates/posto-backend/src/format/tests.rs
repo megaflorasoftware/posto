@@ -406,9 +406,11 @@ mod running {
     #[test]
     fn long_files_get_through() {
         let site = ready("cat");
-        let long = "Some words in a line.\n".repeat(50_000);
-        let text = try_format(&site.path("a.md"), &long, deadline());
+        let long = format!("a: 1\n{}", "# Some words in a line.\n".repeat(50_000));
+        let text = try_format(&site.path("a.yml"), &long, deadline());
         assert_eq!(text.as_deref(), Some(long.as_str()));
+        // Too much to compare as a page.
+        assert_eq!(try_format(&site.path("a.md"), &long, deadline()), None);
     }
 
     #[test]

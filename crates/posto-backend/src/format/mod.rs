@@ -132,6 +132,9 @@ fn try_formatters(path: &str, content: &str, deadline: Instant) -> Result<Option
     if time_left(deadline).is_zero() {
         return Err(Failure::TooLong);
     }
+    if content.len() > LONGEST && data_document_format(path).is_none() {
+        return Ok(None);
+    }
     for formatter in chosen(&backend, &root) {
         let setup = Setup::find(&root, formatter);
         if !setup.takes(path) {
@@ -324,6 +327,10 @@ fn check_one(backend: &Backend, setup: &Setup) -> Result<(), Trouble> {
         Err(failure) => failed(&failure.to_string()),
     }
 }
+
+/// The longest page that's formatted, in bytes. Comparing one that's four times as long can
+/// take half a minute, and few are half of it.
+const LONGEST: usize = 100_000;
 
 /// Runs what compares pages, which must never keep one from being saved. The parser stops
 /// the app for a few pages it can't read, and very deep ones need room.
