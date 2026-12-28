@@ -189,7 +189,7 @@ pub async fn save_data_entry(
     content: String,
     entry: DataEntryRef,
 ) -> Result<SavedDataFile, String> {
-    blocking(move || mobile::save_data_entry(path, base, content, entry)).await
+    blocking(move || mobile::save_data_entry(path, base, None, content, entry)).await
 }
 
 #[tauri::command]

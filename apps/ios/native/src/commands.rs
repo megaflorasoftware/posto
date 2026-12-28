@@ -92,6 +92,29 @@ mod settings {
     pub use posto_backend::settings::*;
 }
 
+/// The host's Prettier, which formats what's saved: the event "format" has a text for
+/// it, and it answers with a command.
+mod formatter {
+    use crate::bridge::Bridge;
+    use posto_backend::format::{host, use_in};
+    use posto_backend::Backend;
+
+    /// From now on, the host formats.
+    pub fn offer_formatter(app: &'static Bridge) {
+        host::offer(|request| app.emit_serialized("format", &request));
+    }
+
+    pub fn answer_formatter(id: u64, text: Option<String>, error: Option<String>) {
+        let why = || error.unwrap_or_else(|| "it gave no reason".to_string());
+        host::answer(id, text.ok_or_else(why));
+    }
+
+    /// Formats what's saved in this site, if the settings say so.
+    pub fn format_in(backend: &Backend, root: String) {
+        use_in(backend, &root);
+    }
+}
+
 mod project {
     pub use posto_engine::mobile::*;
 
@@ -223,6 +246,11 @@ commands! {
     sync settings::get_recent_roots(backend);
     sync settings::get_developer_mode(backend);
     sync settings::set_developer_mode(backend, enabled);
+    sync settings::get_format_on_save(backend);
+    sync settings::set_format_on_save(backend, enabled);
+    sync formatter::offer_formatter(app);
+    sync formatter::answer_formatter(id, text, error);
+    sync formatter::format_in(backend, root);
     sync settings::set_last_root(backend, root, work_dir);
     sync git::changed_files(root);
     sync git::changed_files_preview(root, writes, removals);
@@ -249,7 +277,8 @@ commands! {
     sync project::component_fields(project, config, components);
     sync project::form_fields(root, collection, path, content, data_entry);
     sync project::save_file(path, base, content);
-    sync project::save_data_entry(path, base, content, entry);
+    sync project::save_formatted_file(path, base, disk, content);
+    sync project::save_data_entry(path, base, disk, content, entry);
     sync project::create_file(root, project, config, group);
     sync project::follow_filename_template(root, config, path, content);
     sync project::rename_entry(root, project, config, path, filename);

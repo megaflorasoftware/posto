@@ -261,7 +261,7 @@ impl FileSession {
         }
         // Now that nothing can be lost any more.
         self.patience
-            .during(|| written.keys().for_each(|path| tidy(path)));
+            .during(|| written.keys().for_each(|path| drop(tidy(path))));
     }
 }
 

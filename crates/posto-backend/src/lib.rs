@@ -100,7 +100,7 @@ mod dev_toolbars;
 pub mod devserver;
 #[cfg(feature = "desktop")]
 pub mod env;
-#[cfg(feature = "desktop")]
+#[cfg(feature = "format")]
 pub mod format;
 #[cfg(feature = "desktop")]
 pub mod pages;

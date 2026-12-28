@@ -524,7 +524,11 @@ impl MediaIndex {
         let patience = Arc::new(Patience::default());
         patience.ends_at(end);
         let paths = std::mem::take(&mut self.untidy);
-        patience.during(|| paths.iter().for_each(|path| tidy_while(path, &|| true)));
+        patience.during(|| {
+            paths
+                .iter()
+                .for_each(|path| drop(tidy_while(path, &|| true)))
+        });
     }
 }
 

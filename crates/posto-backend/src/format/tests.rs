@@ -1,3 +1,4 @@
+use super::programs::{eslint_output, run};
 use super::*;
 use crate::save::formatted;
 use crate::AppDirs;
@@ -375,7 +376,9 @@ mod running {
     /// Whether a process that a script gave the ID of is there.
     fn is_running(site: &Fixture) -> bool {
         let id = site.read("id");
-        let found = Command::new("kill").args(["-0", id.trim()]).output();
+        let found = std::process::Command::new("kill")
+            .args(["-0", id.trim()])
+            .output();
         found.is_ok_and(|found| found.status.success())
     }
 

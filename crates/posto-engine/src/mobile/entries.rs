@@ -18,7 +18,7 @@ use crate::new_file::{
     NewFile, NewFileSite,
 };
 use crate::page_links::{broken_links_text, linked_from, plan_link_updates, LinkPlan, LinkedSite};
-use posto_backend::save::{save, Base, Formatting, OnConflict, SaveOutcome, Saving};
+use posto_backend::save::{save, tidy, Base, Formatting, OnConflict, SaveOutcome, Saving};
 use posto_backend::{fs, NativeIo};
 use posto_core::project::data_document::parse_data_document;
 use posto_core::project::detect::detect_project;
@@ -115,18 +115,64 @@ pub fn form_fields(
 /// page, but the user's edit wins in the lines that both changed. Returns what
 /// the file has now.
 pub fn save_file(path: String, base: String, content: String) -> Result<String, String> {
-    let whole = whole_entry(&path, [&base, &content]);
-    let outcome = match whole {
-        Some(whole) => save_data_document(&path, &base.into(), &content, &whole, SAVING)?.0,
-        None => save(&path, &base.into(), &content, SAVING)?,
-    };
-    Ok(text_of(outcome, content))
+    Ok(text_of(save_over(&path, &base.into(), &content)?, content))
 }
 
-/// There's no one to ask on phones, and nothing to format with.
+/// A file after it was saved and formatted.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct SavedFile {
+    /// What was saved, with changes from elsewhere if there were any.
+    pub content: String,
+    /// What the file has for what was saved: the same, unless the site formats it.
+    pub disk: String,
+}
+
+/// The same, with the file formatted as the site has them. `disk` is what the file had
+/// for `base`, if that was formatted.
+pub fn save_formatted_file(
+    path: String,
+    base: String,
+    disk: Option<String>,
+    content: String,
+) -> Result<SavedFile, String> {
+    let outcome = save_over(&path, &base_of(base, disk), &content)?;
+    let disk = tidied(&path, &outcome, &content);
+    let content = match outcome {
+        SaveOutcome::Merged { text, .. } => text,
+        _ => content,
+    };
+    Ok(SavedFile { content, disk })
+}
+
+fn save_over(path: &str, base: &Base, content: &str) -> Result<SaveOutcome, String> {
+    match whole_entry(path, [&base.text, content]) {
+        Some(whole) => Ok(save_data_document(path, base, content, &whole, SAVING)?.0),
+        None => save(path, base, content, SAVING),
+    }
+}
+
+fn base_of(text: String, disk: Option<String>) -> Base {
+    let disk = disk.unwrap_or_else(|| text.clone());
+    Base { text, disk }
+}
+
+/// Formats what was saved, now that it can't be lost any more. Returns what the file has
+/// for `content`.
+fn tidied(path: &str, outcome: &SaveOutcome, content: &str) -> String {
+    match outcome {
+        SaveOutcome::Formatted(disk) | SaveOutcome::Merged { ours: disk, .. } => disk.clone(),
+        SaveOutcome::Saved | SaveOutcome::Conflict(_) => {
+            tidy(path).unwrap_or_else(|| content.to_string())
+        }
+    }
+}
+
+/// There's no one to ask on phones. Text is written before it's formatted, as the app can
+/// be gone any moment.
 const SAVING: Saving = Saving {
     on_conflict: OnConflict::KeepOurs,
-    format: Formatting::Never,
+    format: Formatting::ToMerge,
 };
 
 /// What the file has after `content` was saved.
@@ -143,6 +189,8 @@ fn text_of(outcome: SaveOutcome, content: String) -> String {
 pub struct SavedDataFile {
     /// What it has now, with changes from elsewhere if there were any.
     pub content: String,
+    /// What the file has for the content that was given, if the site formats it.
+    pub disk: String,
     /// The edited entry, as it is in there.
     pub data_entry: Option<DataEntryRef>,
     /// The same, in the content that was given.
@@ -154,10 +202,12 @@ pub struct SavedDataFile {
 
 /// Saves a data file with an edit of `entry`, which is where it says in `base`,
 /// the text that `content` was made from. What changed elsewhere stays, but the
-/// user's edit wins in the values that both changed.
+/// user's edit wins in the values that both changed. `disk` is what the file had for
+/// `base`, if that was formatted.
 pub fn save_data_entry(
     path: String,
     base: String,
+    disk: Option<String>,
     content: String,
     entry: DataEntryRef,
 ) -> Result<SavedDataFile, String> {
@@ -166,12 +216,13 @@ pub fn save_data_entry(
         text: Some(text.to_string()),
         edited,
     };
-    let base = Base::from(base);
+    let base = base_of(base, disk);
     let (saved, gone) = save_data_document(&path, &base, &content, &entry, SAVING)?;
     let mut found = known(entry, &base.text, true).find(&path, &content);
     let given_entry = found.clone().ok();
+    let disk = tidied(&path, &saved, &content);
     let content = match saved {
-        SaveOutcome::Saved => content,
+        SaveOutcome::Saved | SaveOutcome::Formatted(_) => content,
         saved => {
             let text = text_of(saved, content.clone());
             found = match gone {
@@ -183,6 +234,7 @@ pub fn save_data_entry(
     };
     Ok(SavedDataFile {
         content,
+        disk,
         problem: found.as_ref().err().cloned(),
         data_entry: found.ok(),
         given_entry,

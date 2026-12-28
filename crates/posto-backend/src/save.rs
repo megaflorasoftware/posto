@@ -183,11 +183,11 @@ pub fn save(path: &str, base: &Base, content: &str, saving: Saving) -> Result<Sa
     })
 }
 
-/// Whether a page says the same in both. Phones have no formatter to change it.
+/// Whether a page says the same in both. Without a formatter, nothing changes it.
 fn reads_the_same(path: &str, before: &str, after: &str) -> bool {
-    #[cfg(feature = "desktop")]
+    #[cfg(feature = "format")]
     return before == after || crate::format::reads_the_same(path, before, after);
-    #[cfg(not(feature = "desktop"))]
+    #[cfg(not(feature = "format"))]
     {
         let _ = path;
         before == after
@@ -258,43 +258,43 @@ pub fn save_with(
 }
 
 /// Formats a file that was saved without that, unless it changes meanwhile. For when
-/// saving can't wait. Blocks.
-pub fn tidy(path: &str) {
-    tidy_while(path, &|| true);
+/// saving can't wait. Returns what it wrote. Blocks.
+pub fn tidy(path: &str) -> Option<String> {
+    tidy_while(path, &|| true)
 }
 
 /// The same, as long as `goes_on` says so. Blocks.
-pub fn tidy_while(path: &str, goes_on: &dyn Fn() -> bool) {
-    let Ok(Some(disk)) = read_text_file_optional(path.to_string()) else {
-        return;
-    };
-    if let Some(text) = try_format(path, &disk).filter(|text| *text != disk) {
-        if !goes_on() {
-            return;
-        }
-        if let Err(error) = write_over(path, Some(&disk), &text) {
+pub fn tidy_while(path: &str, goes_on: &dyn Fn() -> bool) -> Option<String> {
+    let disk = read_text_file_optional(path.to_string()).ok()??;
+    let text = try_format(path, &disk).filter(|text| *text != disk)?;
+    if !goes_on() {
+        return None;
+    }
+    match write_over(path, Some(&disk), &text) {
+        Ok(is_written) => is_written.then_some(text),
+        Err(error) => {
             eprintln!("could not format {path}: {error}");
+            None
         }
     }
 }
 
 /// How long a save waits for formatters.
-struct Deadline(#[cfg(feature = "desktop")] std::time::Instant);
+struct Deadline(#[cfg(feature = "format")] std::time::Instant);
 
 impl Deadline {
     fn new() -> Self {
         Self(
-            #[cfg(feature = "desktop")]
+            #[cfg(feature = "format")]
             crate::format::deadline(),
         )
     }
 
-    /// `None` if the site has no formatter or that failed, and on phones, which can't
-    /// run one.
+    /// `None` if the site has no formatter or that failed.
     fn try_format(&self, path: &str, content: &str) -> Option<String> {
-        #[cfg(feature = "desktop")]
+        #[cfg(feature = "format")]
         return crate::format::try_format(path, content, self.0);
-        #[cfg(not(feature = "desktop"))]
+        #[cfg(not(feature = "format"))]
         {
             let _ = (path, content);
             None
@@ -315,9 +315,9 @@ pub fn formatted(path: &str, content: String) -> String {
 
 /// The same for several files, by their paths. Blocks.
 pub fn format_all(files: Vec<(String, String)>) -> Vec<String> {
-    #[cfg(feature = "desktop")]
+    #[cfg(feature = "format")]
     return crate::format::format_all(files);
-    #[cfg(not(feature = "desktop"))]
+    #[cfg(not(feature = "format"))]
     files.into_iter().map(|(_, content)| content).collect()
 }
 

@@ -1063,7 +1063,7 @@ fn data_entries_are_found_where_they_are_by_now() {
 
     let save = |content: &str| {
         let (path, content) = (path.clone(), content.to_string());
-        mobile::save_data_entry(path, base.clone(), content, found.clone()).expect("saved")
+        mobile::save_data_entry(path, base.clone(), None, content, found.clone()).expect("saved")
     };
     // Something was added before it, and its other value changed, too.
     let theirs = format!("- label: New\n{}", base.replace("/about", "/en/about"));

@@ -13,7 +13,7 @@ use posto_core::yaml::parse_value;
 use regex::Regex;
 use serde_json::Value;
 use std::collections::BTreeSet;
-use std::path::Path;
+use std::path::{Path, PathBuf};
 use std::sync::LazyLock;
 
 /// Whether `folder/name` is there because someone installed it, and doesn't come with
@@ -249,6 +249,19 @@ fn folders<'a>(path: &'a str, top: &'a Path) -> Option<impl Iterator<Item = &'a 
 /// configuration is the one it would find itself, given to it by name. `None` if there
 /// is anything else to that. `configs` are the names it can have.
 pub(super) fn prettier_arguments(path: &str, top: &Path, configs: &[&str]) -> Option<Vec<String>> {
+    Some(match prettier_config(path, top, configs)? {
+        Some((file, _)) => vec!["--config".into(), file.to_str()?.to_string()],
+        None => vec!["--no-config".into()],
+    })
+}
+
+/// The configuration that Prettier would find for the file at `path`, and what it has.
+/// `None` if that's anything but plain options.
+pub(super) fn prettier_config(
+    path: &str,
+    top: &Path,
+    configs: &[&str],
+) -> Option<Option<(PathBuf, Value)>> {
     for folder in folders(path, top)? {
         let mut found = Vec::new();
         for name in configs.iter().chain(&["package.json", "package.yaml"]) {
@@ -283,16 +296,16 @@ pub(super) fn prettier_arguments(path: &str, top: &Path, configs: &[&str]) -> Op
             if !config.is_null() && !is_plain(&config) {
                 return None;
             }
-            found.push(file);
+            found.push((file, config));
         }
         // Which of several counts is for Prettier to say.
-        match &found[..] {
-            [] => {}
-            [file] => return Some(vec!["--config".into(), file.to_str()?.to_string()]),
+        match found.len() {
+            0 => {}
+            1 => return Some(found.pop()),
             _ => return None,
         }
     }
-    Some(vec!["--no-config".into()])
+    Some(None)
 }
 
 /// JSON that everyone reads the same way. Some take more than that, in which a comment can
