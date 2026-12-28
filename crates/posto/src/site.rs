@@ -7,7 +7,7 @@ use gpui_kit::{prelude::*, *};
 use posto_backend::pages::list_pages;
 use posto_backend::paths::PathExt as _;
 use posto_backend::watch::WatchSession;
-use posto_backend::NativeIo;
+use posto_backend::{format, NativeIo};
 use posto_core::project::adapter::{IgnoreRule, InvalidationScope};
 use posto_core::project::described::without_described;
 use posto_core::project::detect::{detect_project, ProjectInfo};
@@ -328,6 +328,7 @@ impl SiteSession {
             }
         });
         let root = site.root_str();
+        prepare_formatter(root.clone(), cx);
         Self {
             media: cx.new(|cx| MediaIndex::new(root, cx)),
             site,
@@ -508,6 +509,21 @@ impl SiteSession {
         cx.emit(event);
         cx.notify();
     }
+}
+
+/// Formats what's saved in the site from now on, and says so if that can't work.
+fn prepare_formatter(root: String, cx: &mut Context<SiteSession>) {
+    let ready = run(cx, move |backend| {
+        format::use_in(&backend, &root);
+        format::check(&backend, &root)
+    });
+    cx.spawn(async move |this, cx| {
+        if let Err(error) = ready.await {
+            this.update(cx, |_, cx| cx.emit(SiteEvent::Error(error)))
+                .ok();
+        }
+    })
+    .detach();
 }
 
 fn start_watching(

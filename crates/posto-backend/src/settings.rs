@@ -141,6 +141,46 @@ pub fn set_developer_mode(backend: &Backend, enabled: bool) -> Result<(), String
     set(backend, "developer_mode", enabled.into())
 }
 
+/// Whether files are formatted when they're saved, with what their site is set up
+/// for (on when unset).
+pub fn get_format_on_save(backend: &Backend) -> bool {
+    read_settings(backend)
+        .get("format_on_save")
+        .and_then(serde_json::Value::as_bool)
+        .unwrap_or(true)
+}
+
+pub fn set_format_on_save(backend: &Backend, enabled: bool) -> Result<(), String> {
+    set(backend, "format_on_save", enabled.into())
+}
+
+/// The formatter chosen for a site, or `None` to go by its configuration.
+#[cfg(feature = "desktop")]
+pub fn get_formatter(backend: &Backend, root: &str) -> Option<crate::format::Formatter> {
+    let settings = read_settings(backend);
+    // A later version may know of others.
+    Deserialize::deserialize(settings.get("formatters")?.get(root)?).ok()
+}
+
+#[cfg(feature = "desktop")]
+pub fn set_formatter(
+    backend: &Backend,
+    root: &str,
+    formatter: Option<crate::format::Formatter>,
+) -> Result<(), String> {
+    change(backend, |settings| {
+        let all = &mut settings["formatters"];
+        if !all.is_object() {
+            *all = serde_json::json!({});
+        }
+        match (formatter, all.as_object_mut()) {
+            (Some(formatter), _) => all[root] = serde_json::json!(formatter),
+            (None, Some(all)) => drop(all.remove(root)),
+            (None, None) => {}
+        }
+    })
+}
+
 /// Whether to be light or dark.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "lowercase")]
@@ -174,6 +214,10 @@ pub fn set_theme(backend: &Backend, choice: &ThemeChoice) -> Result<(), String> 
 }
 
 fn set(backend: &Backend, name: &str, value: serde_json::Value) -> Result<(), String> {
+    change(backend, |settings| settings[name] = value)
+}
+
+fn change(backend: &Backend, change: impl FnOnce(&mut serde_json::Value)) -> Result<(), String> {
     let _lock = write_lock();
     let path =
         settings_path(backend).ok_or_else(|| "App config directory is unavailable".to_string())?;
@@ -181,7 +225,7 @@ fn set(backend: &Backend, name: &str, value: serde_json::Value) -> Result<(), St
         std::fs::create_dir_all(dir).map_err(|error| error.to_string())?;
     }
     let mut settings = read_settings(backend);
-    settings[name] = value;
+    change(&mut settings);
     write_settings(&path, &settings)
 }
 

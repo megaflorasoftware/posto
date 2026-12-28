@@ -7,7 +7,7 @@
 
 use crate::date_values::js_trim;
 use crate::form_model::writable;
-use posto_backend::save::{merge, merge_over, save_text_file, SaveOutcome};
+use posto_backend::save::{formatted, merge, merge_over, save_formatted, SaveOutcome};
 use posto_core::document::EditableDoc;
 use posto_core::js::scalar_string;
 use posto_core::project::data_document::{
@@ -305,7 +305,7 @@ pub fn create_data_document_entry(
     }
     let source = fs::read_text_file(path.to_string())?;
     let (entry, content) = add_data_entry(&source, collection, draft)?;
-    replace_document(path, &source, &content)?;
+    replace_document(path, &source, &formatted(path, content))?;
     Ok(entry)
 }
 
@@ -359,7 +359,7 @@ pub fn delete_data_document_entry(file: &FileEntry) -> Result<(), String> {
     }
     let source = fs::read_text_file(file.path.clone())?;
     let content = remove_data_entry_from(&source, file)?;
-    replace_document(&file.path, &source, &content)
+    replace_document(&file.path, &source, &formatted(&file.path, content))
 }
 
 /// A data document with changes from both sides.
@@ -436,7 +436,7 @@ pub(crate) fn whole_entry(path: &str, versions: [&str; 2]) -> Option<DataEntryRe
     })
 }
 
-/// Saves a data document edited from `base`, as [`save_text_file`] does. Blocks.
+/// Saves a data document edited from `base`, as [`save_formatted`] does. Blocks.
 pub fn save_data_document(
     path: &str,
     base: &str,
@@ -445,10 +445,11 @@ pub fn save_data_document(
 ) -> Result<SaveOutcome, String> {
     let disk = match posto_backend::fs::read_text_file(path.to_string()) {
         Ok(disk) if disk != base && disk != content => disk,
-        _ => return save_text_file(path, base, content),
+        _ => return save_formatted(path, base, content),
     };
     match merge_data_documents(base, content, &disk, entry, Both::Ask) {
         Some(MergedDocument { text, .. }) => {
+            let text = formatted(path, text);
             replace_document(path, &disk, &text)?;
             Ok(SaveOutcome::Merged(text))
         }
@@ -466,11 +467,14 @@ pub fn save_data_document_over(
 ) -> Result<Option<MergedDocument>, String> {
     let disk = match save_data_document(path, base, content, entry)? {
         SaveOutcome::Saved => return Ok(None),
-        SaveOutcome::Merged(text) => return Ok(Some(MergedDocument { text, gone: false })),
+        SaveOutcome::Formatted(text) | SaveOutcome::Merged(text) => {
+            return Ok(Some(MergedDocument { text, gone: false }))
+        }
         SaveOutcome::Conflict(disk) => disk,
     };
-    let merged = merge_data_documents(base, content, &disk, entry, Both::KeepOurs)
+    let mut merged = merge_data_documents(base, content, &disk, entry, Both::KeepOurs)
         .ok_or_else(|| format!("{path} can't take these edits."))?;
+    merged.text = formatted(path, merged.text);
     replace_document(path, &disk, &merged.text)?;
     Ok(Some(merged))
 }

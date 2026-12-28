@@ -121,7 +121,7 @@ pub fn save_file(path: String, base: String, content: String) -> Result<String, 
     }
     match save_text_file(&path, &base, &content)? {
         SaveOutcome::Saved => Ok(content),
-        SaveOutcome::Merged(merged) => Ok(merged),
+        SaveOutcome::Formatted(text) | SaveOutcome::Merged(text) => Ok(text),
         SaveOutcome::Conflict(disk) => {
             let merged = merge_over(&base, &content, &disk);
             fs::write_text_file(path, merged.clone())?;

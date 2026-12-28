@@ -9,6 +9,7 @@ use posto_engine::current_file::{
     StepOutput, StepResult, Unwritten, AUTOSAVE_DELAY,
 };
 use posto_engine::form::FormChange;
+use std::collections::HashMap;
 use std::sync::{Arc, Mutex, PoisonError};
 
 type Work = Box<dyn FnOnce(Backend) -> FileChanges + Send>;
@@ -219,6 +220,9 @@ impl FileSession {
         if let Some((id, result)) = disk.done.take() {
             self.file.finish(id, result);
         }
+        // What each file has by then, as formatting can make it something else than
+        // what the next write takes it for.
+        let mut written: HashMap<String, String> = HashMap::new();
         for write in self.file.unwritten() {
             let Unwritten {
                 path,
@@ -228,12 +232,14 @@ impl FileSession {
             } = write;
             // There is no one left to ask, and what was typed here exists
             // nowhere else.
+            let base = written.remove(&path).or(base);
             let saved = match &base {
                 Some(base) => save_over(&path, base, &content, entry.as_ref()),
-                None => write_text_file(path.clone(), content),
+                None => write_text_file(path.clone(), content.clone()).map(|()| content),
             };
-            if let Err(error) = saved {
-                log::error!("could not save {path}: {error}");
+            match saved {
+                Ok(text) => drop(written.insert(path, text)),
+                Err(error) => log::error!("could not save {path}: {error}"),
             }
         }
     }

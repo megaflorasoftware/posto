@@ -1,0 +1,230 @@
+use super::*;
+use crate::save::{save_formatted, save_over, SaveOutcome};
+use crate::AppDirs;
+use std::path::PathBuf;
+
+/// A site of its own, with settings of its own.
+struct Fixture {
+    _dir: tempfile::TempDir,
+    backend: Backend,
+    root: String,
+}
+
+fn site(files: &[(&str, &str)]) -> Fixture {
+    let dir = tempfile::tempdir().unwrap();
+    let root = dir.path().join("site");
+    std::fs::create_dir_all(root.join(".git")).unwrap();
+    let site = Fixture {
+        backend: Backend::new(AppDirs::in_root(&dir.path().join("app"))),
+        root: root.to_text(),
+        _dir: dir,
+    };
+    for (path, content) in files {
+        site.write(path, content);
+    }
+    site
+}
+
+impl Fixture {
+    fn path(&self, path: &str) -> String {
+        format!("{}/{path}", self.root)
+    }
+
+    fn write(&self, path: &str, content: &str) {
+        let path = PathBuf::from(self.path(path));
+        std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+        std::fs::write(path, content).unwrap();
+    }
+
+    fn read(&self, path: &str) -> String {
+        std::fs::read_to_string(self.path(path)).unwrap()
+    }
+
+    /// Installs a program for the site that runs `script`.
+    #[cfg(unix)]
+    fn install(&self, name: &str, script: &str) {
+        use std::os::unix::fs::PermissionsExt as _;
+        let path = format!("node_modules/.bin/{name}");
+        self.write(&path, &format!("#!/bin/sh\n{script}\n"));
+        let mode = std::fs::Permissions::from_mode(0o755);
+        std::fs::set_permissions(self.path(&path), mode).unwrap();
+    }
+}
+
+#[test]
+fn a_site_says_which_formatter_it_uses() {
+    let check = |files: &[(&str, &str)], expected: Option<Formatter>| {
+        assert_eq!(configured(&site(files).root), expected, "{files:?}");
+    };
+    check(&[("package.json", "{}")], None);
+    check(&[(".prettierrc", "{}")], Some(Formatter::Prettier));
+    check(
+        &[("package.json", r#"{"prettier": "@acme/config"}"#)],
+        Some(Formatter::Prettier),
+    );
+    check(
+        &[("package.json", r#"{"devDependencies": {"oxfmt": "1"}}"#)],
+        Some(Formatter::Oxfmt),
+    );
+    check(
+        &[("package.json", r#"{"devDependencies": {"vite-plus": "1"}}"#)],
+        Some(Formatter::VitePlus),
+    );
+    check(&[("biome.jsonc", "{}")], Some(Formatter::Biome));
+    check(&[("dprint.json", "{}")], Some(Formatter::Dprint));
+    // With two of them it's the one that's run, or else the one with a file.
+    let both = |scripts: &str| {
+        format!(r#"{{"scripts": {scripts}, "devDependencies": {{"prettier": "3"}}}}"#)
+    };
+    check(
+        &[("biome.json", "{}"), ("package.json", &both("{}"))],
+        Some(Formatter::Biome),
+    );
+    check(
+        &[
+            ("biome.json", "{}"),
+            ("package.json", &both(r#"{"format": "prettier . --write"}"#)),
+        ],
+        Some(Formatter::Prettier),
+    );
+}
+
+#[test]
+fn a_project_uses_what_its_repository_does() {
+    let repository = site(&[
+        (".prettierrc", "{}"),
+        ("apps/docs/package.json", "{}"),
+        ("apps/blog/biome.json", "{}"),
+    ]);
+    let root = |path: &str| repository.path(path);
+    assert_eq!(configured(&root("apps/docs")), Some(Formatter::Prettier));
+    assert_eq!(configured(&root("apps/blog")), Some(Formatter::Biome));
+    let setup = Setup::find(&root("apps/docs"), Formatter::Prettier);
+    assert_eq!(setup.folder.to_text(), repository.root);
+    assert_eq!(
+        usable(&root("apps/blog")),
+        [Formatter::Prettier, Formatter::Biome]
+    );
+}
+
+#[test]
+fn fields_have_to_say_the_same() {
+    let page = "---\ntitle: 'A'\ntags: [a,b]\n---\n\n*Hi*\n";
+    let formatted = "---\ntitle: \"A\"\ntags: [a, b]\n---\n\n_Hi_\n";
+    assert!(says_the_same("a.md", page, formatted));
+    // What Biome 2.6 makes of it.
+    let heading = "---\n\n## title: 'A'\n\n*Hi*\n";
+    assert!(!says_the_same("a.md", page, heading));
+    assert!(!says_the_same("a.md", page, &page.replace("'A'", "B")));
+    assert!(says_the_same("a.json", "{\"a\":1}", "{ \"a\": 1 }\n"));
+    assert!(!says_the_same("a.json", "{\"a\":1}", "{ \"a\": 2 }\n"));
+}
+
+/// Stand-ins for the formatters, as sites have their own.
+#[cfg(unix)]
+mod running {
+    use super::*;
+
+    const ITALICS: &str = "sed 's/\\*\\([A-Za-z]*\\)\\*/_\\1_/g'";
+
+    fn ready(script: &str) -> Fixture {
+        let site = site(&[(".prettierrc", "{}"), ("a.md", "Hi\n")]);
+        site.install("prettier", script);
+        use_in(&site.backend, &site.root);
+        site
+    }
+
+    #[test]
+    fn what_is_saved_is_formatted() {
+        let site = ready(ITALICS);
+        let saved = save_formatted(&site.path("a.md"), "Hi\n", "Hi *you*\n");
+        assert_eq!(saved, Ok(SaveOutcome::Formatted("Hi _you_\n".into())));
+        assert_eq!(site.read("a.md"), "Hi _you_\n");
+        // The next save starts from there.
+        let saved = save_formatted(&site.path("a.md"), "Hi _you_\n", "Hi *all*\n");
+        assert_eq!(saved, Ok(SaveOutcome::Formatted("Hi _all_\n".into())));
+        // With a change from elsewhere.
+        site.write("a.md", "New\n\nHi _all_\n");
+        let base = "Hi _all_\n";
+        let saved = save_over(&site.path("a.md"), base, "Hi _all_\n\n*Bye*\n");
+        assert_eq!(saved, Ok("New\n\nHi _all_\n\n_Bye_\n".into()));
+    }
+
+    #[test]
+    fn several_files_keep_their_order() {
+        let site = ready(ITALICS);
+        let files = (0..20).map(|n| (site.path(&format!("{n}.md")), format!("*a* {n}\n")));
+        let expected: Vec<_> = (0..20).map(|n| format!("_a_ {n}\n")).collect();
+        assert_eq!(format_all(files.collect()), expected);
+    }
+
+    #[test]
+    fn settings_count() {
+        let site = ready(ITALICS);
+        site.install("biome", "tr a-z A-Z");
+        let text = || formatted(&site.path("a.md"), "*a*\n".into());
+        assert_eq!(text(), "_a_\n");
+        settings::set_formatter(&site.backend, &site.root, Some(Formatter::Biome)).unwrap();
+        assert_eq!(text(), "*A*\n");
+        settings::set_formatter(&site.backend, &site.root, None).unwrap();
+        assert_eq!(text(), "_a_\n");
+        settings::set_format_on_save(&site.backend, false).unwrap();
+        assert_eq!(text(), "*a*\n");
+    }
+
+    #[test]
+    fn a_file_is_saved_whatever_the_formatter_does() {
+        for script in [
+            "echo broken >&2; exit 2",
+            "exit 0",
+            "echo ---; echo; echo '## title: A'",
+            "exec missing-program",
+        ] {
+            let site = ready(script);
+            let page = "---\ntitle: A\n---\n\n*Hi*\n";
+            let saved = save_formatted(&site.path("a.md"), "Hi\n", page);
+            assert_eq!(saved, Ok(SaveOutcome::Saved), "{script}");
+            assert_eq!(site.read("a.md"), page, "{script}");
+        }
+    }
+
+    #[test]
+    fn one_that_hangs_is_stopped() {
+        let site = ready("sleep 30");
+        let setup = Setup::find(&site.root, Formatter::Prettier);
+        let wait = Duration::from_millis(100);
+        let result = run(&site.backend, &setup, &site.path("a.md"), "Hi\n", wait);
+        assert_eq!(result, Err("Prettier took too long".into()));
+    }
+
+    #[test]
+    fn a_broken_setup_is_told() {
+        let site = ready("echo \"[error] Cannot find package 'plugin'\" >&2; exit 2");
+        let error = check(&site.backend, &site.root).unwrap_err();
+        assert!(error.contains("Cannot find package 'plugin'"), "{error}");
+        settings::set_format_on_save(&site.backend, false).unwrap();
+        assert_eq!(check(&site.backend, &site.root), Ok(()));
+    }
+
+    #[test]
+    fn packages_that_are_not_installed_yet_are_no_mistake() {
+        let package = r#"{"devDependencies": {"prettier": "3"}}"#;
+        let site = site(&[("package.json", package)]);
+        let setup = Setup::find(&site.root, Formatter::Prettier);
+        if setup.program(&site.backend).is_none() {
+            assert_eq!(check(&site.backend, &site.root), Ok(()));
+            assert!(prettier::installed(&site.backend).is_none());
+        }
+    }
+}
+
+/// Downloads Prettier, so it's run by hand.
+#[test]
+#[ignore = "needs the network and Node.js"]
+fn a_site_without_prettier_gets_one() {
+    let site = site(&[(".prettierrc", r#"{"singleQuote": true}"#)]);
+    use_in(&site.backend, &site.root);
+    assert_eq!(check(&site.backend, &site.root), Ok(()));
+    let text = formatted(&site.path("a.md"), "---\na: \"b\"\n---\n*c*\n".into());
+    assert_eq!(text, "---\na: 'b'\n---\n\n_c_\n");
+}

@@ -8,6 +8,8 @@ use git2::{merge_file, FileFavor, MergeFileInput, MergeFileOptions};
 pub enum SaveOutcome {
     /// The file holds exactly what was saved.
     Saved,
+    /// The file holds this text: what was saved, as the site formats it.
+    Formatted(String),
     /// The file had changed elsewhere, in other lines. It now holds both
     /// changes: this text.
     Merged(String),
@@ -37,15 +39,63 @@ pub fn save_text_file(path: &str, base: &str, content: &str) -> Result<SaveOutco
     }
 }
 
-/// The same, when there's no one to ask: where both changed the same lines,
-/// `content` has them.
-pub fn save_over(path: &str, base: &str, content: &str) -> Result<(), String> {
+/// The same with `content` formatted, if the site formats what's saved. Blocks.
+pub fn save_formatted(path: &str, base: &str, content: &str) -> Result<SaveOutcome, String> {
+    let formatted = formatted(path, content.to_string());
+    if formatted == content {
+        return save_text_file(path, base, content);
+    }
+    match save_text_file(path, base, &formatted)? {
+        SaveOutcome::Saved => return Ok(SaveOutcome::Formatted(formatted)),
+        SaveOutcome::Conflict(_) => {}
+        outcome => return Ok(outcome),
+    }
+    // Formatting changes more lines than the edit did, which may be all there is to
+    // the conflict.
     match save_text_file(path, base, content)? {
-        SaveOutcome::Saved | SaveOutcome::Merged(_) => Ok(()),
+        SaveOutcome::Merged(merged) => {
+            let text = self::formatted(path, merged.clone());
+            if text != merged {
+                write_text_file(path.to_string(), text.clone())?;
+            }
+            Ok(SaveOutcome::Merged(text))
+        }
+        outcome => Ok(outcome),
+    }
+}
+
+/// The same, when there's no one to ask: where both changed the same lines,
+/// `content` has them. Returns what the file has now.
+pub fn save_over(path: &str, base: &str, content: &str) -> Result<String, String> {
+    match save_formatted(path, base, content)? {
+        SaveOutcome::Saved => Ok(content.to_string()),
+        SaveOutcome::Formatted(text) | SaveOutcome::Merged(text) => Ok(text),
         SaveOutcome::Conflict(disk) => {
-            write_text_file(path.to_string(), merge_over(base, content, &disk))
+            let merged = formatted(path, merge_over(base, content, &disk));
+            write_text_file(path.to_string(), merged.clone())?;
+            Ok(merged)
         }
     }
+}
+
+/// `content` as the site has files at `path` formatted. Phones can't run a
+/// formatter. Blocks.
+pub fn formatted(path: &str, content: String) -> String {
+    #[cfg(feature = "desktop")]
+    return crate::format::formatted(path, content);
+    #[cfg(not(feature = "desktop"))]
+    {
+        let _ = path;
+        content
+    }
+}
+
+/// The same for several files, by their paths. Blocks.
+pub fn format_all(files: Vec<(String, String)>) -> Vec<String> {
+    #[cfg(feature = "desktop")]
+    return crate::format::format_all(files);
+    #[cfg(not(feature = "desktop"))]
+    files.into_iter().map(|(_, content)| content).collect()
 }
 
 /// Both sides' changes to `base`, unless they touch the same lines.

@@ -389,8 +389,12 @@ fn verify(client: &Client, request: &PublishRequest) -> Result<VerifiedChanges, 
         if current != write.previous.as_bytes() {
             return Err(changed(&write.path));
         }
-        writes.push((path, write.content.clone()));
+        writes.push(path);
     }
+    let texts = request.writes.iter().zip(&writes);
+    let texts = texts.map(|(write, path)| (path.to_text(), write.content.clone()));
+    let texts = crate::save::format_all(texts.collect());
+    let writes = writes.into_iter().zip(texts).collect();
     let hashes: HashMap<PathBuf, &str> = request
         .uploads
         .iter()

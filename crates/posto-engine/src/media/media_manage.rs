@@ -18,7 +18,7 @@ use super::public_media_files::is_public_media_file;
 use crate::current_file::FileChanges;
 use crate::file_paths::names_for_question;
 use posto_backend::media::deletes::DeleteIntent;
-use posto_backend::save::{save_text_file, SaveOutcome};
+use posto_backend::save::{save_formatted, SaveOutcome};
 use posto_core::media::sources::cdn_object_for_url;
 use posto_core::project::entry_ids::{EntryFile, EntryIdSource};
 use posto_core::project::media_library::ImageLibraryAsset;
@@ -494,7 +494,7 @@ pub fn save_library_edit(edit: LibraryEdit) -> Result<MediaOutcome, String> {
         })
     };
     let write =
-        |before: &str, after: &str| match save_text_file(&asset.metadata_path, before, after)? {
+        |before: &str, after: &str| match save_formatted(&asset.metadata_path, before, after)? {
             SaveOutcome::Conflict(_) => Err(format!(
                 "{} changed while it was saved.",
                 asset.metadata_path

@@ -18,6 +18,8 @@ struct Disk {
     /// Writes to a path that had no file, which would bring back a renamed
     /// or deleted one.
     resurrections: Vec<String>,
+    /// The site formats what's saved.
+    formats: bool,
 }
 
 impl Disk {
@@ -53,8 +55,15 @@ impl Disk {
                     }
                     _ => {}
                 }
-                self.files.insert(path.clone(), content.clone());
-                Ok(StepOutput::Done)
+                let written = match self.formats {
+                    true => content.replace('*', "_"),
+                    false => content.clone(),
+                };
+                self.files.insert(path.clone(), written.clone());
+                Ok(match written == *content {
+                    true => StepOutput::Done,
+                    false => StepOutput::Formatted(written),
+                })
             }
             StepKind::Read { path } => self
                 .files
@@ -316,6 +325,50 @@ fn reloading_replaces_clean_content_after_queued_saves() {
         content: "theirs".into()
     }));
     assert!(!file.has_unsaved_changes());
+}
+
+#[test]
+fn the_editor_keeps_its_text_when_a_save_formats_it() {
+    let mut disk = site();
+    disk.formats = true;
+    let mut file = CurrentFile::new();
+    open(&mut file, &mut disk, "/site/post.md");
+    for text in ["some *text*", "some *more* text"] {
+        edit_after_pause(&mut file, text.into());
+        let mut events = settle(&mut file, &mut disk);
+        let written = text.replace('*', "_");
+        assert_eq!(disk.files["/site/post.md"], written);
+        assert!(events.contains(&FileEvent::Saved {
+            path: "/site/post.md".into(),
+            content: written
+        }));
+        // The watcher tells of the save.
+        file.reload_from_disk();
+        events.extend(settle(&mut file, &mut disk));
+        let replaced = |event: &FileEvent| matches!(event, FileEvent::Reloaded { .. });
+        assert!(!events.iter().any(replaced), "the caret would be lost");
+        assert_eq!(file.content(), text);
+        assert_eq!(file.save_state(), SaveState::Saved);
+        assert!(!file.has_unsaved_changes());
+    }
+    // A change from elsewhere still arrives.
+    disk.files.insert("/site/post.md".into(), "theirs".into());
+    file.reload_from_disk();
+    settle(&mut file, &mut disk);
+    assert_eq!(file.content(), "theirs");
+}
+
+#[test]
+fn a_formatted_file_opens_as_it_was_written() {
+    let mut disk = site();
+    disk.formats = true;
+    let mut file = CurrentFile::new();
+    open(&mut file, &mut disk, "/site/post.md");
+    edit_after_pause(&mut file, "some *text*".into());
+    file.close_file_after_save();
+    settle(&mut file, &mut disk);
+    open(&mut file, &mut disk, "/site/post.md");
+    assert_eq!(file.content(), "some _text_");
 }
 
 #[test]

@@ -13,7 +13,7 @@ use crate::current_file::FileChanges;
 use crate::data_entries::replace_document;
 use crate::editor_tabs::is_markdown;
 use crate::redirects::{Follow, HostFile};
-use posto_backend::save::{save_text_file, SaveOutcome};
+use posto_backend::save::{format_all, save_text_file, SaveOutcome};
 use posto_core::frontmatter::{parse_file, serialize_file, SetOptions};
 use posto_core::js::decode_uri_component;
 use posto_core::media::paths::{composed, resolve_media_for_value, resolve_relative_media_path};
@@ -1071,7 +1071,7 @@ fn replace(path: &str, before: &str, after: &str) -> Result<(), String> {
     }
     match save_text_file(path, before, after)? {
         SaveOutcome::Conflict(_) => Err(format!("{path} changed in the meantime. Try again.")),
-        SaveOutcome::Saved | SaveOutcome::Merged(_) => Ok(()),
+        _ => Ok(()),
     }
 }
 
@@ -1079,10 +1079,13 @@ fn replace(path: &str, before: &str, after: &str) -> Result<(), String> {
 pub fn apply_image_library_reference_updates(
     plan: &ImageLibraryReferenceUpdatePlan,
 ) -> Result<(), String> {
-    for (index, write) in plan.writes.iter().enumerate() {
-        if let Err(error) = replace(&write.path, &write.previous, &write.content) {
-            for done in &plan.writes[..index] {
-                let _ = replace(&done.path, &done.content, &done.previous);
+    let texts = plan.writes.iter();
+    let texts = texts.map(|write| (write.path.clone(), write.content.clone()));
+    let texts = format_all(texts.collect());
+    for (index, (write, text)) in plan.writes.iter().zip(&texts).enumerate() {
+        if let Err(error) = replace(&write.path, &write.previous, text) {
+            for (done, text) in plan.writes[..index].iter().zip(&texts) {
+                let _ = replace(&done.path, text, &done.previous);
             }
             return Err(error);
         }

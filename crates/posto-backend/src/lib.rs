@@ -54,7 +54,8 @@
 //!   server's process tree; `devserver::kill_stale_servers` at startup and
 //!   `devserver::kill_all_servers` at quit), `pages::list_pages` (what a
 //!   framework says its pages are), `watch::WatchSession` (one per
-//!   window), `themes` (imported themes), `env` (Node and package-manager checks and installs, and
+//!   window), `themes` (imported themes), `format` (formatting what's saved
+//!   with the site's formatter), `env` (Node and package-manager checks and installs, and
 //!   `env::fix_path_env` to call first thing at startup).
 //! - `mobile` feature: `repos`, repositories cloned into app data.
 //!
@@ -98,6 +99,8 @@ mod dev_toolbars;
 pub mod devserver;
 #[cfg(feature = "desktop")]
 pub mod env;
+#[cfg(feature = "desktop")]
+pub mod format;
 #[cfg(feature = "desktop")]
 pub mod pages;
 #[cfg(feature = "desktop")]

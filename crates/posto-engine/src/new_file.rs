@@ -45,7 +45,8 @@ pub struct NewFile {
 impl NewFile {
     /// Writes it. Blocks.
     pub fn create(&self) -> Result<(), String> {
-        posto_backend::fs::create_text_file(self.path.clone(), self.content.clone())?;
+        let content = posto_backend::save::formatted(&self.path, self.content.clone());
+        posto_backend::fs::create_text_file(self.path.clone(), content)?;
         for (from, to) in &self.files {
             posto_backend::fs::copy_new_file(from, to)?;
         }

@@ -15,6 +15,9 @@
 //!   file to its new name, as does everything in a folder that moves;
 //! - a reload after an outside change is read after our own saves, and is
 //!   dropped if anything was typed since it was asked for;
+//! - a save can write other text than the editor has, as the site's formatter
+//!   makes it. The editor keeps its own until the file is opened again, so the
+//!   caret and undo history stay;
 //! - a save never overwrites an outside change: both are kept when they touch
 //!   different lines, and otherwise the user chooses
 //!   ([`FileEvent::SaveConflict`]);
@@ -46,7 +49,7 @@ use crate::entry_files::{moves_with, rename_entry};
 use crate::file_paths::{is_at_or_below, move_entry, moved_key, moved_path};
 use crate::form::FormChange;
 use entry::{OpenEntry, Trail};
-use posto_backend::save::{merge_over, save_text_file, SaveOutcome};
+use posto_backend::save::{merge_over, save_formatted, SaveOutcome};
 use posto_core::project::entry_identity::EntryProblem;
 use posto_core::project::entry_merge::Both;
 use posto_core::{DataEntryRef, FileEntry};
@@ -169,6 +172,8 @@ pub enum StepOutput {
     Done,
     /// What a read returned.
     Text(String),
+    /// The write was formatted, and this is what the file holds.
+    Formatted(String),
     /// The file had changed elsewhere; a write kept that change too, and this
     /// is what the file holds.
     Merged(String),
@@ -194,6 +199,7 @@ impl Step {
                 entry,
             } => save(path, base, content, entry.as_ref()).map(|outcome| match outcome {
                 SaveOutcome::Saved => StepOutput::Done,
+                SaveOutcome::Formatted(text) => StepOutput::Formatted(text),
                 SaveOutcome::Merged(merged) => StepOutput::Merged(merged),
                 SaveOutcome::Conflict(disk) => StepOutput::Conflict(disk),
             }),
@@ -223,23 +229,23 @@ pub fn save(
     let whole = whole_entry(path, [base, content]);
     match entry.or(whole.as_ref()) {
         Some(entry) => save_data_document(path, base, content, entry),
-        None => save_text_file(path, base, content),
+        None => save_formatted(path, base, content),
     }
 }
 
 /// The same, when there's no one to ask: where both changed the same,
-/// `content` has it. Blocks.
+/// `content` has it. Returns what the file has now. Blocks.
 pub fn save_over(
     path: &str,
     base: &str,
     content: &str,
     entry: Option<&DataEntryRef>,
-) -> Result<(), String> {
+) -> Result<String, String> {
     let whole = whole_entry(path, [base, content]);
     match entry.or(whole.as_ref()) {
         Some(entry) => match save_data_document_over(path, base, content, entry)? {
             Some(merged) if merged.gone => Err(gone_message(path)),
-            _ => Ok(()),
+            merged => Ok(merged.map_or_else(|| content.to_string(), |merged| merged.text)),
         },
         None => posto_backend::save::save_over(path, base, content),
     }
@@ -1071,14 +1077,21 @@ impl CurrentFile {
                 });
                 self.forget_bases();
             }
-            Ok(_) => {
+            Ok(output) => {
                 self.conflicts.remove(&path);
-                self.bases.insert(path.clone(), content.clone());
+                let written = match output {
+                    StepOutput::Formatted(text) => text,
+                    _ => content.clone(),
+                };
+                self.bases.insert(path.clone(), written.clone());
                 if current {
-                    self.saved_content = content.clone();
+                    self.saved_content = content;
                     self.save_failed = false;
                 }
-                self.events.push(FileEvent::Saved { path, content });
+                self.events.push(FileEvent::Saved {
+                    path,
+                    content: written,
+                });
                 self.forget_bases();
             }
             Err(error) => {
@@ -1254,7 +1267,9 @@ impl CurrentFile {
             return;
         };
         let current = self.file_path.as_deref() == Some(path.as_str());
-        if current && edits == self.edits && !self.reload_blocked() && content != self.content {
+        // What the last save left there is no outside change.
+        let known = self.content == content || self.bases.get(&path) == Some(&content);
+        if current && edits == self.edits && !self.reload_blocked() && !known {
             self.set_content_from_disk(content);
         }
     }
