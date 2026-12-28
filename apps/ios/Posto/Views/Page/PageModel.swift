@@ -207,7 +207,7 @@ final class PageModel {
     /// The keyboard goes while a sheet is open, and comes back after.
     func present(_ next: PageSheet) {
         resumes = resumes || canvas?.isFirstResponder == true
-        canvas?.resignFirstResponder()
+        _ = canvas?.resignFirstResponder()
         sheet = next
     }
 
