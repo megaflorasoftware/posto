@@ -212,10 +212,13 @@ fn with_source(node: &Arc<Node>, char: char) -> Arc<Node> {
 
 impl StandIns<'_> {
     /// What a text has between components that follow each other in another, if
-    /// that's the same everywhere.
+    /// that's the same everywhere. For a single one, what's before it.
     pub fn space_between<'t>(&self, text: &'t str) -> Option<&'t str> {
         let mut found = None;
+        let mut first = None;
         let mut before: Option<(char, usize)> = None;
+        // Where the last tag above ends.
+        let mut tag = None;
         for (at, char) in text.char_indices() {
             if is_stand_in(char) {
                 if let Some((_, from)) = before.filter(|(a, _)| !self.are_outside(*a, char)) {
@@ -224,53 +227,115 @@ impl StandIns<'_> {
                         return None;
                     }
                 }
+                let line = |space: &&str| space.trim_start_matches([' ', '\t']).starts_with('\n');
+                first = first.or(tag.map(|from: usize| &text[from..at]).filter(line));
                 before = Some((char, at + char.len_utf8()));
             } else if !char.is_whitespace() {
                 before = None;
+                tag = (char == '>').then_some(at + 1);
             }
         }
-        found
+        found.or(first)
+    }
+
+    /// How components in others are indented, if they all are the same.
+    fn indentation(&self) -> &str {
+        let mut all = self.inside.values().map(|char| {
+            let text = &self.texts[(*char as u32 - FIRST) as usize];
+            &text[..text.len() - text.trim_start_matches([' ', '\t']).len()]
+        });
+        let first = all.next().unwrap_or("");
+        if all.all(|other| other == first) {
+            first
+        } else {
+            ""
+        }
     }
 
     /// The text with that between them, rather than the blank line it's written
-    /// with.
-    pub fn with_space_between(&self, text: &str, space: &str) -> String {
+    /// with. With `others`, also between them and components that have no stand-in,
+    /// which were edited or added.
+    pub fn with_space_between(&self, text: &str, space: &str, others: bool) -> String {
+        let is_inside = |char| !self.are_outside(char, char);
+        let indent = if others { self.indentation() } else { "" };
+        let parts: Vec<&str> = text.split("\n\n").collect();
+        // Whether what's above and below each blank line are of one list, and whether
+        // they could be.
+        let mut follows = Vec::with_capacity(parts.len());
+        let mut can = Vec::with_capacity(parts.len());
+        for pair in parts.windows(2) {
+            let above = pair[0].chars().next_back().filter(|c| is_stand_in(*c));
+            let below = pair[1].chars().next().filter(|c| is_stand_in(*c));
+            let are_components = ends_component(pair[0]) && starts_component(pair[1]);
+            can.push(others && are_components);
+            follows.push(match (above, below) {
+                (Some(above), Some(below)) => !self.are_outside(above, below),
+                (Some(above), None) => others && is_inside(above) && starts_component(pair[1]),
+                (None, Some(below)) => others && is_inside(below) && ends_component(pair[0]),
+                (None, None) => false,
+            });
+        }
+        // Those that were added can be next to each other.
+        for at in 1..follows.len() {
+            follows[at] |= can[at] && follows[at - 1];
+        }
+        for at in (1..follows.len()).rev() {
+            follows[at - 1] |= can[at - 1] && follows[at];
+        }
         let mut out = String::with_capacity(text.len());
-        let mut rest = text;
-        while let Some(at) = rest.find(is_stand_in) {
-            let Some(char) = rest[at..].chars().next() else {
-                break;
-            };
-            let end = at + char.len_utf8();
-            out.push_str(&rest[..end]);
-            rest = &rest[end..];
-            let next = rest.strip_prefix("\n\n");
-            let inside = |next: &&str| {
-                let next = next.chars().next().filter(|next| is_stand_in(*next));
-                next.is_some_and(|next| !self.are_outside(char, next))
-            };
-            if let Some(next) = next.filter(inside) {
-                out.push_str(space);
-                rest = next;
+        for (at, part) in parts.iter().enumerate() {
+            if at > 0 {
+                out.push_str(if follows[at - 1] { space } else { "\n\n" });
+                // Stand-ins have it in their text.
+                if follows[at - 1] && starts_component(part) {
+                    out.push_str(indent);
+                }
+            }
+            // The first is right below the tag of what holds it.
+            let starts = |at: &usize| starts_component(&part[at + 2..]);
+            let first = part.match_indices(">\n").map(|(at, _)| at).find(starts);
+            match first.filter(|_| others && follows.get(at) == Some(&true)) {
+                Some(at) => {
+                    out.push_str(&part[..at + 2]);
+                    out.push_str(indent);
+                    out.push_str(&part[at + 2..]);
+                }
+                None => out.push_str(part),
             }
         }
-        out + rest
+        out
     }
+}
+
+fn is_component_name(name: &str) -> bool {
+    name.starts_with(|char: char| char.is_ascii_uppercase())
+}
+
+fn starts_component(text: &str) -> bool {
+    text.strip_prefix('<').is_some_and(is_component_name)
+}
+
+/// Whether the last line ends one.
+fn ends_component(text: &str) -> bool {
+    let line = text.rsplit('\n').next().unwrap_or(text);
+    let closed = line.rfind("</").map(|at| &line[at + 2..]);
+    line.ends_with("/>") || line.ends_with('>') && closed.is_some_and(is_component_name)
 }
 
 /// How many lines have a component's opening or closing tag and text beside it,
 /// but not its other tag. MDX can't read a component with only one of its tags
 /// on a line of its own.
 pub(super) fn joined_tags(text: &str) -> usize {
-    let is_component = |name: &str| name.starts_with(|char: char| char.is_ascii_uppercase());
     let closes = |line: &str| {
         let at = line.rfind("</").filter(|_| line.ends_with('>'))?;
         let name = &line[at + 2..line.len() - 1];
-        let joined = is_component(name) && at > 0 && !line[..at].contains(&format!("<{name}"));
+        let joined = is_component_name(name) && at > 0 && !line[..at].contains(&format!("<{name}"));
         joined.then_some(())
     };
     let opens = |line: &str| {
-        let rest = line.strip_prefix('<').filter(|rest| is_component(rest))?;
+        let rest = line
+            .strip_prefix('<')
+            .filter(|rest| is_component_name(rest))?;
         let name = rest
             .split(|char: char| !char.is_alphanumeric() && char != '.')
             .next()?;

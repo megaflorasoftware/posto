@@ -735,13 +735,21 @@ impl Original {
         // that was moved stays the same.
         let kept = StandIns::new(nodes, was).and_then(|(stand_ins, ours)| {
             let render = |nodes: &[Arc<Node>]| self.render(&stand_ins.put_in(nodes), None);
-            let (mut base, mut theirs) = (render(&base), render(nodes));
-            // With as much space between them as the file has.
-            if let Some(space) = stand_ins.space_between(&ours) {
-                base = stand_ins.with_space_between(&base, space);
-                theirs = stand_ins.with_space_between(&theirs, space);
+            let (base, theirs) = (render(&base), render(nodes));
+            let with = |space: Option<(&str, bool)>| {
+                let spaced = |text: &str| match space {
+                    Some((space, others)) => stand_ins.with_space_between(text, space, others),
+                    None => text.to_string(),
+                };
+                let (base, theirs) = (spaced(&base), spaced(&theirs));
+                accept(stand_ins.take_out(&merge(&base, &ours, &theirs)?, &theirs)?)
+            };
+            // With as much space between them as the file has, and also around those
+            // that were added, if that still reads the same.
+            match stand_ins.space_between(&ours) {
+                Some(space) => with(Some((space, true))).or_else(|| with(Some((space, false)))),
+                None => with(None),
             }
-            accept(stand_ins.take_out(&merge(&base, &ours, &theirs)?, &theirs)?)
         });
         kept.or_else(|| {
             let (base, theirs) = (self.render_anew(&base), self.render_anew(nodes));

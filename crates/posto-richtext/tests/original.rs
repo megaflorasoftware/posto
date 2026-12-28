@@ -332,6 +332,48 @@ fn a_component_moved_out_keeps_its_source() {
     }
 }
 
+/// Formatters leave lists alone that have a blank line somewhere, so one that's added
+/// doesn't bring any.
+#[test]
+fn an_added_component_is_as_close_as_the_others() {
+    let added = || {
+        let doc = Editor::open("<New />\n", &BodySyntax::MDX)
+            .state
+            .doc
+            .clone();
+        let mut node = (*doc.content[0]).clone();
+        node.attrs.insert("raw".into(), serde_json::Value::Null);
+        Arc::new(node)
+    };
+    for (space, count) in [("\n", 2), ("\n  ", 2), ("\n\n", 2), ("\n  ", 1)] {
+        let items: Vec<_> = (0..count).map(|n| format!("<Item n=\"{n}\" />")).collect();
+        let list = |items: &[String]| {
+            let start = if space.contains("  ") { space } else { "\n" };
+            format!("<List>{start}{}\n</List>\n", items.join(space))
+        };
+        let body = list(&items);
+        for at in 0..=count {
+            for times in 1..=2 {
+                let mut editor = Editor::open(&body, &BodySyntax::MDX);
+                let mut place = 2;
+                let kept = editor.state.doc.content[0].content[0].content.clone();
+                place += kept[..at]
+                    .iter()
+                    .map(|node| node.node_size())
+                    .sum::<usize>();
+                for _ in 0..times {
+                    let mut tr = editor.state.tr();
+                    tr.replace_with(place, place, vec![added()]).unwrap();
+                    editor.state = editor.state.apply(tr);
+                }
+                let mut expected = items.clone();
+                expected.splice(at..at, vec!["<New />".to_string(); times]);
+                assert_eq!(editor.save(), list(&expected));
+            }
+        }
+    }
+}
+
 /// Editing text that shares a line with a tag is an edit like any other.
 #[test]
 fn text_beside_a_closing_tag_can_be_edited() {
