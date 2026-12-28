@@ -374,6 +374,66 @@ fn an_added_component_is_as_close_as_the_others() {
     }
 }
 
+/// What's added is laid out like what it's among, and nothing else changes, whatever
+/// holds it and whatever is below that.
+#[test]
+fn an_added_component_changes_only_its_own_line() {
+    let columns = "<Grid>\n  <Column>\n    <Item n=\"a\" />\n  </Column>\n  <Column>\n    <Item n=\"b\" />\n    <Item n=\"c\" />\n  </Column>\n</Grid>\n";
+    let slots = "<Two>\n  <Fragment slot=\"left\">\n    <Item n=\"a\" />\n  </Fragment>\n  <Fragment slot=\"right\">\n    <Item n=\"b\" />\n  </Fragment>\n</Two>\n";
+    let below = "<List>\n  <Item n=\"a\" />\n</List>\n\n<Card title=\"b\">\nWords.\n</Card>\n";
+    let text = "<List>\n  <Item n=\"a\" />\n\n  Text with <Badge n=\"b\" />\n\n  <Item n=\"c\" />\n</List>\n";
+    let new = Editor::open("<New />\n", &BodySyntax::MDX)
+        .state
+        .doc
+        .content[0]
+        .clone();
+    for body in [columns, slots, below, text] {
+        let state = Editor::open(body, &BodySyntax::MDX).state;
+        let mut places = Vec::new();
+        state.doc.descendants(|node, at, _, _| {
+            if node.attrs.get("name").and_then(|name| name.as_str()) == Some("Item") {
+                places.push(at + node.node_size());
+            }
+            true
+        });
+        for (place, item) in places.into_iter().zip(["a", "b", "c"]) {
+            let item = if body == text && item == "b" {
+                "c"
+            } else {
+                item
+            };
+            let mut editor = Editor::open(body, &BodySyntax::MDX);
+            let mut node = (*new).clone();
+            node.attrs.insert("raw".into(), serde_json::Value::Null);
+            let mut tr = editor.state.tr();
+            tr.replace_with(place, place, vec![Arc::new(node)]).unwrap();
+            editor.state = editor.state.apply(tr);
+            let expected: String = (body.lines())
+                .flat_map(|line| {
+                    let indent = &line[..line.len() - line.trim_start().len()];
+                    let is_it = line.contains(&format!("n=\"{item}\"")) && line.contains("<Item");
+                    let added = is_it.then(|| format!("{indent}<New />\n"));
+                    [Some(format!("{line}\n")), added]
+                })
+                .flatten()
+                .collect();
+            assert_eq!(editor.save(), expected);
+        }
+    }
+}
+
+/// MDX takes a component right below a line of text for part of that.
+#[test]
+fn a_component_below_text_keeps_its_distance() {
+    let body = "<List>\n<Card title=\"a\">Words</Card>\n<Item n=\"b\" />\n\nText with <Badge n=\"t\" />\n</List>\n";
+    let mut editor = Editor::open(body, &BodySyntax::MDX);
+    let slot = &editor.state.doc.content[0].content[0];
+    let size: usize = slot.content.iter().map(|node| node.node_size()).sum();
+    let moved = body_node_move_transaction(&editor.state, 2, 2 + size, true).unwrap();
+    editor.state = editor.state.apply(moved);
+    assert!(editor.save().contains("<Badge n=\"t\" />\n\n<Card"));
+}
+
 /// Editing text that shares a line with a tag is an edit like any other.
 #[test]
 fn text_beside_a_closing_tag_can_be_edited() {
