@@ -17,6 +17,10 @@ pub struct Sizes {
     /// The size and line of each heading.
     pub headings: [(f32, f32); 6],
     pub code_block: (f32, f32),
+    /// Between a quote's line and its text.
+    pub quote_side: f32,
+    /// Around code, above it and beside it.
+    pub code_space: (f32, f32),
 }
 
 impl Sizes {
@@ -34,6 +38,8 @@ impl Sizes {
             (15., 22.),
         ],
         code_block: (13., 20.),
+        quote_side: 15.,
+        code_space: (7.5, 11.25),
     };
     /// As large as text is on phones by itself.
     pub const PHONE: Self = Self {
@@ -50,6 +56,8 @@ impl Sizes {
             (17., 25.),
         ],
         code_block: (14.5, 21.),
+        quote_side: 16.,
+        code_space: (8., 12.),
     };
 }
 
@@ -120,7 +128,9 @@ pub struct Frame {
 impl Frame {
     fn new(look: &Style, radius: f32, padding: [f32; 4]) -> Self {
         let sides = [look.top, look.right, look.bottom, look.left];
-        let seen = sides.into_iter().flatten().filter(|line| line.width > 0.);
+        // Of lines as wide as each other, the last of these counts.
+        let seen = [look.left, look.bottom, look.top, look.right];
+        let seen = seen.into_iter().flatten().filter(|line| line.width > 0.);
         let widest = seen.max_by(|one, other| one.width.total_cmp(&other.width));
         Self {
             background: look.background,
@@ -269,11 +279,11 @@ impl Page<'_> {
             color: self.colors.get(Token::BackgroundModifierBorder),
         });
         let (side, above) = match is_box {
-            true => (16., self.size() * 0.6),
+            true => (self.sizes.quote_side, self.size() * 0.6),
             false => (0., 0.),
         };
         let radius = look.radius.map_or(0., corner);
-        Frame::new(&look, radius, [above, side, above, 16.])
+        Frame::new(&look, radius, [above, side, above, self.sizes.quote_side])
     }
 
     pub fn code_block(&self, around: &TextLook) -> TextLook {
@@ -297,7 +307,8 @@ impl Page<'_> {
     pub fn code_frame(&self, radius: f32) -> Frame {
         let look = self.look.get(Part::CodeBlock);
         let radius = look.radius.map_or(radius, corner);
-        let mut frame = Frame::new(look, radius, [8., 12., 8., 12.]);
+        let (above, side) = self.sizes.code_space;
+        let mut frame = Frame::new(look, radius, [above, side, above, side]);
         let usual = self.colors.get(Token::CodeBackground);
         frame.background.get_or_insert(usual);
         frame
@@ -483,5 +494,22 @@ mod tests {
         let corners = Corners::new(&look);
         assert_eq!((corners.small, corners.controls), (4., 14.));
         assert_eq!(corners.large, Corners::OWN.large);
+    }
+
+    #[test]
+    fn of_equal_lines_the_last_one_counts() {
+        let look = r##"{"h1": {
+            "left": {"width": 2, "color": "#ff0000"},
+            "bottom": {"width": 2, "dashed": true, "color": "#0000ff"}
+        }}"##;
+        page(
+            serde_json::from_str(look).unwrap(),
+            &Sizes::DESKTOP,
+            |page| {
+                let frame = page.heading_frame(1);
+                let expected = (Color::parse("#0000ff"), true);
+                assert_eq!((frame.color, frame.dashed), expected);
+            },
+        );
     }
 }

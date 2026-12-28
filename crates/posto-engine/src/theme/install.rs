@@ -15,13 +15,16 @@ const NO_THEME: &str = "There's no Obsidian theme in this repository.";
 
 /// Gets the list of themes there are. This blocks.
 pub fn fetch_list() -> Result<Vec<CommunityTheme>, String> {
-    let (list, downloads) = std::thread::scope(|scope| {
-        let counts = || themes::download_within(DOWNLOADS_URL.to_string(), COUNTS_TIME);
-        let downloads = scope.spawn(move || block_on(counts()));
-        let list = block_on(themes::download(LIST_URL.to_string()));
-        (list, downloads.join())
+    let downloads = std::thread::spawn(|| {
+        block_on(themes::download_within(
+            DOWNLOADS_URL.to_string(),
+            COUNTS_TIME,
+        ))
     });
-    let list = list?.ok_or("Obsidian's list of themes is gone")?;
+    // Without a list there's no need to wait for them.
+    let list = block_on(themes::download(LIST_URL.to_string()))?;
+    let list = list.ok_or("Obsidian's list of themes is gone")?;
+    let downloads = downloads.join();
     // Only what order they are in depends on these.
     let downloads = downloads.ok().and_then(Result::ok).flatten();
     read_list(&list, downloads.as_deref())

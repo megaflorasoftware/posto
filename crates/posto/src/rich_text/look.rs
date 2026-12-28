@@ -218,7 +218,17 @@ pub(super) fn marked(marks: &Marked, around: &TextStyle, cx: &App) -> (Font, Hsl
     let written = around.with(look, Some(plain.family.clone()));
     let mut font = written.font;
     if marks.bold || marks.italic {
-        font = visibly(font, &plain, cx);
+        // A link's weight says nothing about what else there is.
+        let own = Marks {
+            link: false,
+            ..*marks
+        };
+        let weight = FontWeight(page.marked(own, &around.look()).weight);
+        let seen = Font {
+            weight,
+            ..font.clone()
+        };
+        font.family = visibly(seen, &plain, cx).family;
     }
     if marks.code {
         font.family = cx.theme().mono_font_family.clone();
@@ -272,7 +282,7 @@ pub(super) fn rule(cx: &App) -> Div {
 #[cfg(test)]
 mod tests {
     use super::{block_gap, body, code_block, heading, heading_gap, marked, page_width};
-    use super::{color, Marked, TextStyle};
+    use super::{code_block_frame, color, quote_frame, Marked, TextStyle};
     use crate::rich_text::text_block::TextMetrics;
     use crate::theme::{hsla, ActiveColors as _, Color, Token};
     use gpui_kit::{px, FontWeight, TestAppContext};
@@ -343,6 +353,20 @@ mod tests {
                 };
                 assert!(reads(color(text), below), "{:?} {code}", color(text));
             }
+        });
+    }
+
+    #[gpui_kit::test]
+    fn frames_keep_their_distance_from_text(cx: &mut TestAppContext) {
+        use gpui_kit::{DefiniteLength, Styled as _};
+        cx.update(|cx| {
+            gpui_kit::init(cx);
+            let left = |mut frame: gpui_kit::Div| match frame.style().padding.left {
+                Some(DefiniteLength::Absolute(length)) => length.to_pixels(px(15.)),
+                other => panic!("{other:?}"),
+            };
+            let insets = (left(quote_frame(cx)), left(code_block_frame(cx)));
+            assert_eq!(insets, (px(15.), px(11.25)));
         });
     }
 }
