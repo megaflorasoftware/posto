@@ -186,6 +186,15 @@ fn an_entry_of_a_data_file_is_formatted() {
     assert_eq!(site.read("a.yml"), "# Mine\na: 2\n");
 }
 
+/// Its formatter would go on with that long after nobody waits for it any more.
+#[test]
+fn a_long_data_file_is_only_saved() {
+    let site = Site::new(&[(".prettierrc", "{}"), ("a.yml", "a: 1\n")]);
+    let long = format!("a:   {}\n", "b".repeat(200_000));
+    let saved = site.save("a.yml", "a: 1\n", None, &long);
+    assert_eq!((site.read("a.yml"), saved.disk), (long.clone(), long));
+}
+
 #[test]
 fn a_formatter_never_keeps_text_from_being_saved() {
     let site = Site::alone(&[PRETTIER, ("a.md", "\n* a\n")]);

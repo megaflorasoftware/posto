@@ -159,7 +159,7 @@ this at random.
   what isn't Markdown, and `posto_core::code` compares code word by word. If something
   changed, the formatter gets the text again with placeholders for tags, for exports
   and for the languages of code. If that doesn't help either, the file is written as it
-  was, and so are pages that can't be read and those over 100 kB. Jekyll and Nuxt read
+  was, and so are pages that can't be read and those over 100 kB (on iOS also data files over 200 kB). Jekyll and Nuxt read
   some Markdown in a way of their own, for which `reading::Dialect` has more rules. When
   in doubt, a page isn't formatted. `tests/real_formatters.rs` runs the real ones on pages of each
   framework.

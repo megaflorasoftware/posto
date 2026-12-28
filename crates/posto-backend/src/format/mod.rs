@@ -147,7 +147,12 @@ fn try_formatters(path: &str, content: &str, deadline: Instant) -> Result<Option
     if time_left(deadline).is_zero() {
         return Err(Failure::TooLong);
     }
-    if content.len() > LONGEST && data_document_format(path).is_none() {
+    let longest = match data_document_format(path) {
+        Some(_) if host::is_offered() => LONGEST_DATA_ON_PHONE,
+        Some(_) => usize::MAX,
+        None => LONGEST,
+    };
+    if content.len() > longest {
         return Ok(None);
     }
     for formatter in chosen(&backend, &root) {
@@ -266,6 +271,9 @@ pub fn format_all(files: Vec<(String, String)>) -> Vec<String> {
 /// The longest page that's formatted, in bytes. Comparing one that's four times as long can
 /// take half a minute, and few are half of it.
 const LONGEST: usize = 100_000;
+/// A phone's formatter goes on after nobody waits for it any more, and takes seconds and a
+/// lot of memory for a data file that's longer than this.
+const LONGEST_DATA_ON_PHONE: usize = 200_000;
 
 /// Runs what compares pages, which must never keep one from being saved. The parser stops
 /// the app for a few pages it can't read, very deep ones need room, and some take longer

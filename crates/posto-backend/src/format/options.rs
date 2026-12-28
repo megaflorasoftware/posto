@@ -190,7 +190,8 @@ fn editor_config(path: &str, top: &Path) -> Option<Options> {
                     None if section.contains('/') => section.to_string(),
                     None => format!("**/{section}"),
                 };
-                is_for_it = pattern(&glob, false)?.is_match(&relative);
+                // There, it's any text in a part of a name as well.
+                is_for_it = glob_with(&glob, false, ".*")?.is_match(&relative);
             } else if let Some((name, value)) = property(line).filter(|_| is_for_it) {
                 properties.insert(name.to_lowercase(), value.to_lowercase());
             }
@@ -204,9 +205,8 @@ fn property(line: &str) -> Option<(&str, &str)> {
     if line.starts_with(['#', ';']) {
         return None;
     }
+    // A comment after it is part of the value, which then is none that counts.
     let (name, value) = line.split_once('=')?;
-    let end = value.find(" #").or(value.find(" ;"));
-    let value = &value[..end.unwrap_or(value.len())];
     Some((name.trim(), value.trim()))
 }
 
@@ -257,6 +257,11 @@ fn prettier_options(properties: BTreeMap<String, String>) -> Options {
 /// A glob as a regular expression for whole paths. `None` for one with more to it than
 /// most have, as tools don't agree on those.
 fn pattern(glob: &str, ignores_case: bool) -> Option<Regex> {
+    glob_with(glob, ignores_case, "[^/]*")
+}
+
+/// The same, with what `**` is as a part of a name.
+fn glob_with(glob: &str, ignores_case: bool, stars: &str) -> Option<Regex> {
     let mut regex = String::from("^");
     let mut braces = 0;
     let mut rest = glob;
@@ -268,14 +273,18 @@ fn pattern(glob: &str, ignores_case: bool) -> Option<Regex> {
         rest = after;
         match ch {
             '*' if after.starts_with('*') => {
+                let before = glob[..glob.len() - after.len() - 1].chars().next_back();
                 rest = after.trim_start_matches('*');
-                let is_whole = regex.ends_with(['^', '/']);
-                match rest.strip_prefix('/').filter(|_| is_whole) {
-                    Some(name) => {
-                        rest = name;
+                let starts = |ch| ch == '/' || braces > 0 && "{,".contains(ch);
+                let ends = |ch| braces > 0 && ",}".contains(ch);
+                match rest.chars().next() {
+                    _ if !before.is_none_or(starts) => regex += stars,
+                    Some('/') => {
+                        rest = &rest[1..];
                         regex += "(?:.*/)?";
                     }
-                    None => regex += ".*",
+                    next if next.is_none_or(ends) => regex += ".*",
+                    _ => regex += stars,
                 }
             }
             '*' => regex += "[^/]*",
@@ -337,6 +346,10 @@ mod tests {
             ("**/*.md", "b/c/a.md"),
             ("b/**/*.md", "b/a.md"),
             ("b/**", "b/c/a.md"),
+            ("b/a**", "b/a.md"),
+            ("b/**.md", "b/a.md"),
+            ("{b/**,c}", "b/c/a.md"),
+            ("{**/a.md,b}", "a.md"),
             ("[ab]?.md", "bc.md"),
             ("{src/{a,b},c}/d", "src/b/d"),
             ("a\\*", "a*"),
@@ -347,11 +360,16 @@ mod tests {
             ("*.md", "b/a.md"),
             ("*.md", "a.mdx"),
             ("b/*.md", "b/c/a.md"),
+            ("b/c**", "b/c/a.md"),
+            ("b/**.md", "b/c/a.md"),
+            ("b/**c/a.md", "b/d/c/a.md"),
             ("[!a].md", "a.md"),
             ("a.md", "aXmd"),
         ] {
             assert!(!has(glob, path), "{glob} {path}");
         }
+        let any = glob_with("b/**.md", false, ".*").unwrap();
+        assert!(any.is_match("b/c/a.md"));
         for glob in ["!(a).md", "{a}.md", "{1..3}.md", "[a.md", "{a,b"] {
             assert!(pattern(glob, false).is_none(), "{glob}");
         }
@@ -377,7 +395,8 @@ mod tests {
             ),
             ("indent_size = 3", r#"{"tabWidth":3}"#),
             ("max_line_length = off", r#"{"printWidth":1000000000}"#),
-            ("max_line_length = 90 # wide", r#"{"printWidth":90}"#),
+            ("max_line_length = 90", r#"{"printWidth":90}"#),
+            ("max_line_length = 90 # wide", "{}"),
             (
                 "end_of_line = crlf\ncharset = utf-8",
                 r#"{"endOfLine":"crlf"}"#,
