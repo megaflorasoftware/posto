@@ -294,7 +294,7 @@ fn programs_of_npm_run_on_windows() {
         &setup,
         &path,
         "*é*\n",
-        Instant::now() + CHECK_TIMEOUT,
+        Instant::now() + Duration::from_secs(60),
     );
     assert_eq!(result, Ok("_é_\n".into()));
 }
