@@ -185,6 +185,8 @@ pub struct BodySession {
     /// They all look different now, as what they show was read again.
     stale: bool,
     events: Vec<Event>,
+    /// Of the last [`Update`].
+    version: u64,
 }
 
 /// What only the app can do.
@@ -220,6 +222,10 @@ pub struct Place {
 #[derive(Clone, Debug, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct Update {
+    /// Counts them. Updates can arrive in another order than they were made in, and
+    /// one only goes with the page that the one before it left. Ask for `draw` when
+    /// one is missing.
+    pub version: u64,
     /// These take the place of the blocks from `from` up to `to`.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub blocks: Option<Patch>,
@@ -267,6 +273,8 @@ pub struct NodeForm {
     pub unknown: Option<String>,
     /// Edited as text: HTML, a template tag, or props that can't be read.
     pub source: Option<String>,
+    /// That source is only to be read: it's of props that Posto doesn't understand.
+    pub fixed: bool,
     /// What's in a component that's among text, by slot.
     pub slots: Vec<SlotText>,
 }
@@ -479,6 +487,7 @@ impl BodySession {
             drawn: Vec::new(),
             stale: false,
             events: Vec::new(),
+            version: 0,
         };
         session.ids.update(&session.state.doc);
         session
@@ -512,6 +521,8 @@ impl BodySession {
             self.syntax = syntax;
             self.imports = loaded.imports;
             self.original = loaded.original;
+            self.slash = None;
+            self.composing = None;
             self.set_state(EditorState::new(loaded.doc, config));
         }
         self.reading(true)
@@ -602,7 +613,7 @@ impl BodySession {
             return;
         }
         let loaded = LoadedBody::load(body, &self.syntax);
-        self.imports = loaded.imports;
+        let before = std::mem::replace(&mut self.imports, loaded.imports);
         self.composed = None;
         if loaded.body != self.original.write(&self.state.doc) {
             self.original = loaded.original;
@@ -610,6 +621,8 @@ impl BodySession {
             self.composing = None;
             let state = self.state.reset_doc(loaded.doc);
             self.set_state(state);
+        } else {
+            self.imports.keep_dropped(before);
         }
     }
 }
@@ -627,8 +640,10 @@ impl BodySession {
             return;
         }
         let selection = self.state.selection;
+        // What's being composed makes way for what it became.
+        let composed = self.composing.take().map(|range| (range.start, range.end));
+        let range = range.or(composed);
         let (from, to) = range.unwrap_or((selection.from(), selection.to()));
-        self.composing = None;
         let ruled = (typed && selection.is_text())
             .then(|| handle_text_input(&self.state, from, to, text))
             .flatten();
@@ -1041,6 +1056,7 @@ impl BodySession {
                 None => NodeForm {
                     name: name.to_string(),
                     source: Some(attr(&node, "propsSource").trim().to_string()),
+                    fixed: true,
                     ..NodeForm::default()
                 },
             });
@@ -1105,6 +1121,7 @@ impl BodySession {
             required: rows.iter().filter(required).map(name_of).collect(),
             unknown: components::unknown_fields(schema),
             source: None,
+            fixed: false,
             slots: Vec::new(),
         }
     }
@@ -1460,11 +1477,13 @@ impl BodySession {
     fn update(&mut self, before: Option<&Arc<Node>>) -> Update {
         let edited = before.is_some_and(|before| **before != *self.state.doc);
         let blocks = self.patch();
+        self.version += 1;
         if self.facts.len() > 4 * self.drawn.len() + 400 {
             self.facts
                 .retain(|_, (node, _)| Arc::strong_count(node) > 1);
         }
         Update {
+            version: self.version,
             blocks,
             selection: self.state.selection,
             composing: self
@@ -1485,6 +1504,7 @@ impl BodySession {
     /// [`Update`].
     pub fn handle(&mut self, request: Request) -> Result<Answer, String> {
         let before = self.state.doc.clone();
+        let composes = matches!(request, Request::Compose { .. });
         match request {
             Request::Draw => self.drawn.clear(),
             Request::Refresh => {}
@@ -1579,6 +1599,10 @@ impl BodySession {
                 // It's what the file has, so there's nothing to save.
                 return Ok(Answer::Update(Box::new(self.update(None))));
             }
+        }
+        // Anything else that changes the text can be where it's composed.
+        if !composes && !Arc::ptr_eq(&before, &self.state.doc) {
+            self.composing = None;
         }
         Ok(Answer::Update(Box::new(self.update(Some(&before)))))
     }

@@ -117,6 +117,86 @@ fn composed_text_stays_one_step_until_it_ends() {
     assert_eq!(body(&mut session).trim(), "");
 }
 
+fn compose(session: &mut BodySession, text: &str) -> Update {
+    let selected = [text.len(), text.len()];
+    ask(
+        session,
+        json!({"op": "compose", "text": text, "selected": selected}),
+    )
+}
+
+fn caret(session: &mut BodySession, place: usize) {
+    ask(
+        session,
+        json!({"op": "select", "anchor": place, "head": place}),
+    );
+}
+
+#[test]
+fn text_takes_the_place_of_what_was_composed() {
+    let mut session = Site::new().open("x\n");
+    caret(&mut session, 2);
+    compose(&mut session, "\u{b4}");
+    let typed = json!({"op": "insert", "text": "\u{e9}", "typed": true});
+    assert_eq!(ask(&mut session, typed).composing, None);
+    assert_eq!(body(&mut session), "x\u{e9}\n");
+}
+
+#[test]
+fn another_edit_ends_composing() {
+    let mut session = Site::new().open("one two\n\nlast\n");
+    caret(&mut session, 8);
+    compose(&mut session, "nihao");
+    let list = json!({"op": "run", "commands": [{"name": "toggleBulletList"}]});
+    assert_eq!(ask(&mut session, list).composing, None);
+    compose(&mut session, "!");
+    assert_eq!(body(&mut session), "- one twonihao!\n\nlast\n");
+}
+
+#[test]
+fn props_that_cannot_be_read_are_only_shown() {
+    let mut session = Site::new().open(&format!("{IMPORTS}<Card title=x />\n"));
+    let drawn = ask(&mut session, json!({"op": "draw"})).blocks.unwrap();
+    let id = drawn.with[0].id.unwrap();
+    match session.handle(Request::Form { id }).unwrap() {
+        Answer::Form(form) => assert!(form.fixed && form.source.as_deref() == Some("title=x")),
+        other => panic!("{other:?}"),
+    }
+}
+
+#[test]
+fn undo_brings_a_component_back_with_its_import() {
+    let page = format!("{IMPORTS}One\n\n<Card title=\"a\" />\n\n<List />\n");
+    let mut session = Site::new().open(&page);
+    let drawn = ask(&mut session, json!({"op": "draw"})).blocks.unwrap();
+    let id = drawn.with[1].id.unwrap();
+    ask(
+        &mut session,
+        json!({"op": "act", "id": id, "act": "delete"}),
+    );
+    // Someone else changes how the imports are written.
+    let theirs = body(&mut session).replace('\'', "\"");
+    ask(&mut session, json!({"op": "setBody", "body": theirs}));
+    assert_eq!(body(&mut session), theirs);
+    ask(&mut session, json!({"op": "key", "key": "Mod-z"}));
+    let undone = body(&mut session);
+    assert!(undone.contains("<Card") && undone.contains("import Card"));
+}
+
+#[test]
+fn updates_are_numbered_in_the_order_they_were_made() {
+    let mut session = Site::new().open("One\n\nTwo\n");
+    let read = session.reading(true).read();
+    session.set_surroundings(read);
+    let refreshed = ask(&mut session, json!({"op": "refresh"}));
+    let typed = ask(&mut session, json!({"op": "key", "key": "Enter"}));
+    let drawn = ask(&mut session, json!({"op": "draw"}));
+    assert_eq!(typed.version, refreshed.version + 1);
+    assert_eq!(drawn.version, typed.version + 1);
+    let all = drawn.blocks.unwrap();
+    assert_eq!((all.from, all.to, all.with.len()), (0, 0, 3));
+}
+
 #[test]
 fn components_say_what_they_are_and_are_edited_by_their_props() {
     let text = format!("{IMPORTS}<List>\n  <Card title=\"First\" wide />\n  <Card title=\"Second\">Words</Card>\n</List>\n");

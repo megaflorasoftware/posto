@@ -28,6 +28,8 @@ pub struct ManagedImport {
     /// The body doesn't use it anymore, so it isn't written. It's kept for
     /// when undo brings its component back.
     pub dropped: bool,
+    /// It's among the imports that the file had when it was read.
+    read: bool,
 }
 
 /// The managed import list of one open file.
@@ -54,6 +56,7 @@ impl ManagedImports {
                     names,
                     pinned,
                     dropped: false,
+                    read: true,
                 }
             })
             .collect();
@@ -123,9 +126,23 @@ impl ManagedImports {
                 names: vec![name.clone()],
                 pinned: false,
                 dropped: false,
+                read: false,
             });
         }
         name
+    }
+
+    /// Takes over what `before` keeps for undo, when the file has other imports now
+    /// and the same body.
+    pub fn keep_dropped(&mut self, before: ManagedImports) {
+        let dropped = before.list.into_iter().filter(|imp| imp.dropped);
+        for mut imp in dropped {
+            let known = |name| self.list.iter().any(|other| other.names.contains(name));
+            if !imp.names.iter().any(known) {
+                imp.read = false;
+                self.list.push(imp);
+            }
+        }
     }
 
     /// `composeMarkdown`: the imports the body still uses above it. Call this
@@ -150,7 +167,7 @@ impl ManagedImports {
             imp.pinned &= !is_used;
             imp.dropped = !is_used && !imp.pinned || taken;
         }
-        let all = self.list.iter().all(|imp| !imp.dropped);
+        let all = self.list.iter().all(|imp| imp.dropped != imp.read);
         if let Some(source) = self.source.as_ref().filter(|_| all) {
             if body.is_empty() || source.ends_with('\n') {
                 return format!("{source}{body}");

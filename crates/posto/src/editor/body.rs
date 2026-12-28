@@ -290,11 +290,13 @@ impl BodyEditor {
             return;
         }
         let loaded = LoadedBody::load(body, &self.syntax);
-        self.imports = loaded.imports;
+        let before = std::mem::replace(&mut self.imports, loaded.imports);
         self.emitted = None;
         if loaded.body != self.serialize(cx) {
             self.original = loaded.original;
             self.rich.update(cx, |rich, cx| rich.reset(loaded.doc, cx));
+        } else {
+            self.imports.keep_dropped(before);
         }
         self.read_components(cx);
     }
