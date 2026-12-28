@@ -51,41 +51,74 @@ impl Fixture {
     }
 }
 
+const PRE_COMMIT: &str = "repos:
+  - repo: https://github.com/pre-commit/pre-commit-hooks
+    rev: v5.0.0
+    hooks:
+      - id: trailing-whitespace
+  - repo: https://github.com/hukkin/mdformat
+    rev: 1.0.0
+    hooks:
+      - id: mdformat
+        additional_dependencies: [mdformat-hugo==0.3.7]
+";
+
 #[test]
 fn a_site_says_which_formatter_it_uses() {
-    let check = |files: &[(&str, &str)], expected: Option<Formatter>| {
+    let check = |files: &[(&str, &str)], expected: &[Formatter]| {
         assert_eq!(configured(&site(files).root), expected, "{files:?}");
     };
-    check(&[("package.json", "{}")], None);
-    check(&[(".prettierrc", "{}")], Some(Formatter::Prettier));
+    check(&[("package.json", "{}")], &[]);
+    check(&[(".prettierrc", "{}")], &[Formatter::Prettier]);
     check(
         &[("package.json", r#"{"prettier": "@acme/config"}"#)],
-        Some(Formatter::Prettier),
+        &[Formatter::Prettier],
     );
     check(
         &[("package.json", r#"{"devDependencies": {"oxfmt": "1"}}"#)],
-        Some(Formatter::Oxfmt),
+        &[Formatter::Oxfmt],
     );
     check(
         &[("package.json", r#"{"devDependencies": {"vite-plus": "1"}}"#)],
-        Some(Formatter::VitePlus),
+        &[Formatter::VitePlus],
     );
-    check(&[("biome.jsonc", "{}")], Some(Formatter::Biome));
-    check(&[("dprint.json", "{}")], Some(Formatter::Dprint));
+    check(&[("biome.jsonc", "{}")], &[Formatter::Biome]);
+    check(&[("dprint.json", "{}")], &[Formatter::Dprint]);
     // With two of them it's the one that's run, or else the one with a file.
     let both = |scripts: &str| {
         format!(r#"{{"scripts": {scripts}, "devDependencies": {{"prettier": "3"}}}}"#)
     };
     check(
         &[("biome.json", "{}"), ("package.json", &both("{}"))],
-        Some(Formatter::Biome),
+        &[Formatter::Biome, Formatter::Prettier],
     );
     check(
         &[
             ("biome.json", "{}"),
             ("package.json", &both(r#"{"format": "prettier . --write"}"#)),
         ],
-        Some(Formatter::Prettier),
+        &[Formatter::Prettier, Formatter::Biome],
+    );
+    // Of these, having them isn't enough.
+    check(&[("deno.json", r#"{"tasks": {"dev": "vite"}}"#)], &[]);
+    check(
+        &[("deno.jsonc", "{\"fmt\": {} /* a */}")],
+        &[Formatter::Deno],
+    );
+    let eslint = |name: &str| format!(r#"{{"devDependencies": {{"eslint": "9", "{name}": "1"}}}}"#);
+    check(&[("package.json", &eslint("eslint-plugin-vue"))], &[]);
+    check(
+        &[("package.json", &eslint("@antfu/eslint-config"))],
+        &[Formatter::Eslint],
+    );
+    // As sites without Node.js have them.
+    check(
+        &[("pyproject.toml", "[tool.rumdl]\n"), (".taplo.toml", "")],
+        &[Formatter::Rumdl, Formatter::Taplo],
+    );
+    check(
+        &[(".pre-commit-config.yaml", PRE_COMMIT)],
+        &[Formatter::Mdformat],
     );
 }
 
@@ -97,8 +130,11 @@ fn a_project_uses_what_its_repository_does() {
         ("apps/blog/biome.json", "{}"),
     ]);
     let root = |path: &str| repository.path(path);
-    assert_eq!(configured(&root("apps/docs")), Some(Formatter::Prettier));
-    assert_eq!(configured(&root("apps/blog")), Some(Formatter::Biome));
+    assert_eq!(configured(&root("apps/docs")), [Formatter::Prettier]);
+    assert_eq!(
+        configured(&root("apps/blog")),
+        [Formatter::Biome, Formatter::Prettier]
+    );
     let setup = Setup::find(&root("apps/docs"), Formatter::Prettier);
     assert_eq!(setup.folder.to_text(), repository.root);
     assert_eq!(
@@ -118,6 +154,42 @@ fn fields_have_to_say_the_same() {
     assert!(!says_the_same("a.md", page, &page.replace("'A'", "B")));
     assert!(says_the_same("a.json", "{\"a\":1}", "{ \"a\": 1 }\n"));
     assert!(!says_the_same("a.json", "{\"a\":1}", "{ \"a\": 2 }\n"));
+}
+
+#[test]
+fn each_file_has_a_formatter_that_takes_it() {
+    let first = |path: &str| {
+        let mut all = [Formatter::Biome, Formatter::Taplo, Formatter::Prettier].into_iter();
+        all.find(|formatter| formatter.takes(path))
+    };
+    assert_eq!(first("/a/b.md"), Some(Formatter::Biome));
+    assert_eq!(first("/a/b.mdx"), Some(Formatter::Prettier));
+    assert_eq!(first("/a/data/b.toml"), Some(Formatter::Taplo));
+}
+
+#[test]
+fn harm_is_undone_or_refused() {
+    let page = "---\ntitle: A\n---\n\n{{% tip %}}\n* a\n{{% /tip %}}\n";
+    // Takes frontmatter and tags for Markdown.
+    let careless = |text: &str| {
+        let text = text.replace("---\ntitle: A\n---", "## title: A");
+        Ok(text.replace("* a\n{{", "- a\n  {{").replace("* a", "- a"))
+    };
+    assert_eq!(
+        format_with(&careless, "a.md", page).as_deref(),
+        Ok("---\ntitle: A\n---\n\n{{% tip %}}\n- a\n{{% /tip %}}\n")
+    );
+    let hopeless = |_: &str| Ok("# Nothing\n".to_string());
+    assert!(format_with(&hopeless, "a.md", page).is_err());
+    assert!(format_with(&hopeless, "a.json", "{\"a\": 1}").is_err());
+}
+
+#[test]
+fn eslint_reports_and_formats() {
+    let output = |json: &str| eslint_output(json.as_bytes(), "was");
+    assert_eq!(output(r#"[{"output": "is"}]"#), Some("is".into()));
+    assert_eq!(output(r#"[{"messages": []}]"#), Some("was".into()));
+    assert_eq!(output("Oops"), None);
 }
 
 /// Stand-ins for the formatters, as sites have their own.

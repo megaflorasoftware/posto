@@ -19,8 +19,8 @@ pub fn open(root: Option<String>, window: &mut Window, cx: &mut App) {
     });
 }
 
-/// What a site is formatted with: a formatter, or what it's set up for, which is
-/// the one in the label.
+/// What a site is formatted with: a formatter, or what it's set up for, which the
+/// label says.
 #[derive(Clone, PartialEq)]
 struct Choice {
     formatter: Option<Formatter>,
@@ -39,8 +39,12 @@ impl SearchableListItem for Choice {
     }
 }
 
-fn choices(configured: Option<Formatter>, usable: Vec<Formatter>) -> Vec<Choice> {
-    let found = configured.map_or("none found", Formatter::label);
+fn choices(configured: &[Formatter], usable: Vec<Formatter>) -> Vec<Choice> {
+    let found: Vec<_> = configured.iter().map(|one| one.label()).collect();
+    let found = match found.is_empty() {
+        true => "none found".to_string(),
+        false => found.join(", "),
+    };
     let automatic = Choice {
         formatter: None,
         label: format!("Automatic ({found})").into(),
@@ -86,7 +90,7 @@ impl SettingsView {
             return;
         };
         let listed = run(cx, move |backend| {
-            let choices = choices(format::configured(&root), format::usable(&root));
+            let choices = choices(&format::configured(&root), format::usable(&root));
             (choices, settings::get_formatter(&backend, &root))
         });
         cx.spawn_in(window, async move |this, cx| {
@@ -195,19 +199,19 @@ mod tests {
 
     #[test]
     fn automatic_says_what_it_comes_down_to() {
-        let labels = |configured, usable| -> Vec<String> {
+        let labels = |configured: &[Formatter], usable| -> Vec<String> {
             let choices = choices(configured, usable).into_iter();
             choices.map(|choice| choice.label.to_string()).collect()
         };
         assert_eq!(
             labels(
-                Some(Formatter::Biome),
+                &[Formatter::Biome, Formatter::Prettier],
                 vec![Formatter::Prettier, Formatter::Biome]
             ),
-            ["Automatic (Biome)", "Prettier", "Biome"]
+            ["Automatic (Biome, Prettier)", "Prettier", "Biome"]
         );
         assert_eq!(
-            labels(None, vec![Formatter::Prettier]),
+            labels(&[], vec![Formatter::Prettier]),
             ["Automatic (none found)", "Prettier"]
         );
     }

@@ -12,6 +12,7 @@ pub mod media;
 pub(crate) mod paths;
 pub mod posto;
 pub mod project;
+pub mod protect;
 pub mod schema;
 pub mod seo;
 pub mod shortcodes;

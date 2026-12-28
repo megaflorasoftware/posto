@@ -5,7 +5,7 @@
 //! so a change to either counts from the next save.
 //!
 //! A formatter never keeps a file from being saved. If it fails, takes too long or
-//! changes what the fields say, the file is written as it was given.
+//! does harm to the fields or to template tags, the file is written as it was given.
 
 mod prettier;
 mod tools;
@@ -17,6 +17,8 @@ use crate::env::setup_path;
 use crate::paths::PathExt as _;
 use crate::{settings, Backend};
 use posto_core::frontmatter::parse_entry;
+use posto_core::project::data_document::data_document_format;
+use posto_core::protect::{is_kept, Protected};
 use std::io::Write as _;
 use std::path::Path;
 use std::process::{Command, Stdio};
@@ -26,7 +28,7 @@ use std::time::Duration;
 use tools::Setup;
 
 /// How long a save waits for the formatter.
-const SAVE_TIMEOUT: Duration = Duration::from_secs(5);
+const SAVE_TIMEOUT: Duration = Duration::from_secs(10);
 /// The first run can have more to do: dprint downloads its plugins.
 const CHECK_TIMEOUT: Duration = Duration::from_secs(60);
 /// How many files are formatted at once, each by a process of its own.
@@ -67,10 +69,13 @@ fn site_of(path: &str) -> Option<(Backend, String)> {
         .map(|site| (site.backend.clone(), site.root.clone()))
 }
 
-/// The formatter to use for a site: the one chosen for it, or else the one it's set
-/// up for.
-pub fn chosen(backend: &Backend, root: &str) -> Option<Formatter> {
-    settings::get_formatter(backend, root).or_else(|| configured(root))
+/// The formatters to use for a site: the one chosen for it, or else those it's set up
+/// for.
+fn chosen(backend: &Backend, root: &str) -> Vec<Formatter> {
+    match settings::get_formatter(backend, root) {
+        Some(formatter) => vec![formatter],
+        None => configured(root),
+    }
 }
 
 /// `content` as the site has files at `path` formatted. Blocks.
@@ -78,16 +83,20 @@ pub fn formatted(path: &str, content: String) -> String {
     let Some((backend, root)) = site_of(path) else {
         return content;
     };
-    if !settings::get_format_on_save(&backend) {
+    if content.trim().is_empty() || !settings::get_format_on_save(&backend) {
         return content;
     }
-    let Some(formatter) = chosen(&backend, &root) else {
+    let mut formatters = chosen(&backend, &root).into_iter();
+    let Some(formatter) = formatters.find(|formatter| formatter.takes(path)) else {
         return content;
     };
-    match format(&backend, &root, formatter, path, &content) {
+    let setup = Setup::find(&root, formatter);
+    let format = |text: &str| run(&backend, &setup, path, text, SAVE_TIMEOUT);
+    match format_with(&format, path, &content) {
         Ok(formatted) => formatted,
         Err(error) => {
-            eprintln!("{path} was saved without formatting it: {error}");
+            let label = formatter.label();
+            eprintln!("{path} was saved without formatting it with {label}: {error}");
             content
         }
     }
@@ -113,14 +122,21 @@ pub fn format_all(files: Vec<(String, String)>) -> Vec<String> {
     done.into_iter().map(text).collect()
 }
 
-/// Gets the site's formatter ready, and says what's wrong if it can't run at all.
+/// Gets the site's formatters ready, and says what's wrong if one can't run at all.
 /// Blocks, and may download Prettier.
 pub fn check(backend: &Backend, root: &str) -> Result<(), String> {
-    let on = settings::get_format_on_save(backend);
-    let Some(formatter) = chosen(backend, root).filter(|_| on) else {
+    if !settings::get_format_on_save(backend) {
         return Ok(());
-    };
-    let setup = Setup::find(root, formatter);
+    }
+    let formatters = chosen(backend, root).into_iter();
+    let results: Vec<_> = formatters
+        .map(|formatter| check_one(backend, &Setup::find(root, formatter)))
+        .collect();
+    results.into_iter().collect()
+}
+
+fn check_one(backend: &Backend, setup: &Setup) -> Result<(), String> {
+    let formatter = setup.formatter;
     if setup.program(backend).is_none() {
         // The preview offers to install the site's packages.
         if setup.is_dependency {
@@ -138,11 +154,13 @@ pub fn check(backend: &Backend, root: &str) -> Result<(), String> {
         };
         return Err(format!("{label} can't format this site: {reason}"));
     }
-    let path = format!("{}/posto.json", setup.folder.to_text());
-    match (
-        formatter,
-        run(backend, &setup, &path, "{}\n", CHECK_TIMEOUT),
-    ) {
+    let (name, text) = match formatter {
+        Formatter::Mdformat | Formatter::Rumdl => ("posto.md", "Posto\n"),
+        Formatter::Taplo => ("posto.toml", "posto = 1\n"),
+        _ => ("posto.json", "{}\n"),
+    };
+    let path = format!("{}/{name}", setup.folder.to_text());
+    match (formatter, run(backend, setup, &path, text, CHECK_TIMEOUT)) {
         // Such as a plugin that isn't installed.
         (Formatter::Prettier, Err(error)) => {
             Err(format!("{label} can't format this site: {error}"))
@@ -152,26 +170,53 @@ pub fn check(backend: &Backend, root: &str) -> Result<(), String> {
     }
 }
 
-fn format(
-    backend: &Backend,
-    root: &str,
-    formatter: Formatter,
+/// `content` formatted, without harm to its fields and to what isn't Markdown in it.
+/// If the formatter does any, it gets the text again without what it doesn't know.
+fn format_with(
+    format: &dyn Fn(&str) -> Result<String, String>,
     path: &str,
     content: &str,
 ) -> Result<String, String> {
-    if content.trim().is_empty() {
+    let formatted = format(content)?;
+    let keeps_fields = says_the_same(path, content, &formatted);
+    let is_page = data_document_format(path).is_none();
+    if keeps_fields && (!is_page || is_kept(content, &formatted)) {
+        return Ok(formatted);
+    }
+    if !is_page {
+        return Err("it would change what the file says".to_string());
+    }
+    // Biome and a plain mdformat take frontmatter for Markdown.
+    let body = parse_entry(path, content).body;
+    let (head, text) = match content.strip_suffix(&body).filter(|_| !keeps_fields) {
+        Some(head) => {
+            let start = body.len() - body.trim_start_matches(['\r', '\n']).len();
+            (&content[..head.len() + start], &body[start..])
+        }
+        None => ("", content),
+    };
+    if text.trim().is_empty() {
         return Ok(content.to_string());
     }
-    let setup = Setup::find(root, formatter);
-    let formatted = run(backend, &setup, path, content, SAVE_TIMEOUT)?;
-    if !says_the_same(path, content, &formatted) {
-        return Err(format!("{} would change its fields", formatter.label()));
-    }
-    Ok(formatted)
+    let formatted = match Protected::new(text) {
+        Some(protected) => protected.restore(&format(&protected.text)?),
+        None => Some(format(text)?),
+    };
+    let is_harmless =
+        |formatted: &String| says_the_same(path, content, formatted) && is_kept(content, formatted);
+    let formatted = formatted
+        .map(|formatted| format!("{head}{formatted}"))
+        .filter(is_harmless)
+        .ok_or("it would change more than the layout")?;
+    // It often does no harm to its own layout, which is then what it would leave as
+    // it is, as when a site checks that its files are formatted.
+    Ok(format(&formatted)
+        .ok()
+        .filter(is_harmless)
+        .unwrap_or(formatted))
 }
 
-/// Whether the fields are the same in both. Biome 2.6 takes a page's frontmatter for
-/// Markdown, and makes a heading of it.
+/// Whether the fields are the same in both.
 fn says_the_same(path: &str, before: &str, after: &str) -> bool {
     let [before, after] = [before, after].map(|text| parse_entry(path, text));
     before.error == after.error
@@ -192,11 +237,18 @@ fn run(
     let (program, first) = setup
         .program(backend)
         .ok_or_else(|| format!("{label} isn't installed"))?;
+    // ESLint leaves out what isn't in its folder, which it knows without links.
+    let folder = setup.folder.canonical();
+    let folder = folder.unwrap_or_else(|_| setup.folder.clone());
+    let path = match path.strip_prefix(&setup.folder.to_text()) {
+        Some(rest) => format!("{}{rest}", folder.to_text()),
+        None => path.to_string(),
+    };
     let mut command = Command::new(program);
     command
         .args(first)
-        .args(setup.formatter.arguments(path))
-        .current_dir(&setup.folder)
+        .args(setup.formatter.arguments(&path))
+        .current_dir(folder)
         .env("PATH", setup_path(backend))
         .env("NO_COLOR", "1")
         .stdin(Stdio::piped())
@@ -208,10 +260,9 @@ fn run(
         .map_err(|error| format!("{label} couldn't be started: {error}"))?;
     let id = child.id();
     let input = child.stdin.take();
-    let content = content.to_string();
-    let is_blank = content.trim().is_empty();
+    let text = content.to_string();
     // It may start writing before it has read everything.
-    std::thread::spawn(move || input.map(|mut input| input.write_all(content.as_bytes())));
+    std::thread::spawn(move || input.map(|mut input| input.write_all(text.as_bytes())));
     let (sender, receiver) = mpsc::channel();
     std::thread::spawn(move || sender.send(child.wait_with_output()));
     let output = match receiver.recv_timeout(timeout) {
@@ -221,17 +272,32 @@ fn run(
             return Err(format!("{label} took too long"));
         }
     };
+    if setup.formatter == Formatter::Eslint {
+        return eslint_output(&output.stdout, content).ok_or_else(|| first_line(&output.stderr));
+    }
     if !output.status.success() {
-        let error = String::from_utf8_lossy(&output.stderr);
-        let line = error.lines().map(str::trim).find(|line| !line.is_empty());
-        return Err(line.unwrap_or("it gave no reason").to_string());
+        return Err(first_line(&output.stderr));
     }
     let formatted = String::from_utf8(output.stdout)
         .map_err(|_| format!("{label} returned something that isn't text"))?;
-    if formatted.trim().is_empty() && !is_blank {
+    if formatted.trim().is_empty() && !content.trim().is_empty() {
         return Err(format!("{label} returned nothing"));
     }
     Ok(formatted)
+}
+
+fn first_line(error: &[u8]) -> String {
+    let error = String::from_utf8_lossy(error);
+    let line = error.lines().map(str::trim).find(|line| !line.is_empty());
+    line.unwrap_or("it gave no reason").to_string()
+}
+
+/// What ESLint made of `content`. It also reports what it can't fix, which doesn't
+/// matter here, and has no output for a file that's right or that it doesn't take.
+fn eslint_output(output: &[u8], content: &str) -> Option<String> {
+    let files: Vec<serde_json::Value> = serde_json::from_slice(output).ok()?;
+    let fixed = files.first().and_then(|file| file["output"].as_str());
+    Some(fixed.unwrap_or(content).to_string())
 }
 
 #[cfg(test)]

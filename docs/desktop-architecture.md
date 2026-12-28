@@ -121,16 +121,25 @@ then, so moving one only changes where it is.
 ## Formatting on save
 
 `posto_backend::format` has the site's own formatter read what's about to be
-written: Prettier, Oxfmt, Vite+, Biome or dprint, whichever `format/tools.rs` finds
-in the site's folder or those around it in the repository. People can turn it off,
-or choose another for a site, in Settings. A site that configures Prettier without
-installing it gets Posto's, which is downloaded once. Phones can't run any.
+written. `format/tools.rs` has a row for each: Prettier, Oxfmt, Vite+, Biome, dprint,
+Deno, mdformat, rumdl, Taplo and ESLint, of which only the rules for layout run. It
+finds them in the packages, configuration files and `.pre-commit-config.yaml` of the
+site's folder and those around it in the repository. If there are several, a file
+gets the first that takes its kind.
+
+People can turn it off, or choose one for a site, in Settings. A site that
+configures Prettier without installing it gets Posto's, which is downloaded once, and
+`uv` runs Python hooks that aren't installed. Phones can't run any.
 
 - Write files with `save::save_formatted`, `save_over` or `formatted`, and several
   at once with `format_all`, which runs a few formatters side by side.
-- A save never fails because of a formatter. If it fails, takes too long or changes
-  what a file's fields say, the file is written as it was. Biome 2.6 does the last:
-  it takes frontmatter for Markdown.
+- A save never fails because of a formatter. If it fails or takes too long, the file
+  is written as it was.
+- Most formatters take template tags, shortcodes, MDC and even frontmatter for
+  Markdown. `posto_core::protect` tells when that did harm. The formatter then gets
+  the text again with placeholders for those, and if that doesn't help either, the
+  file is written as it was. `tests/real_formatters.rs` runs the real ones on pages of
+  each framework.
 - The editor doesn't show what the formatter made of its text until the file is
   opened again. Replacing the text would lose the caret and the undo history, so
   `CurrentFile` knows what the file has (`bases`) apart from what the editor has.
