@@ -1,0 +1,238 @@
+use super::*;
+use posto_core::project::detect::ProjectType;
+
+struct Site {
+    dir: tempfile::TempDir,
+}
+
+impl Site {
+    fn new() -> Self {
+        let dir = tempfile::tempdir().unwrap();
+        let site = Self { dir };
+        site.write("astro.config.mjs", "export default {}");
+        site.write(
+            "src/components/Card.astro",
+            "---\ntype Props = { title: string; wide?: boolean };\n---\n<slot />",
+        );
+        site.write("src/components/List.astro", "<slot />");
+        site
+    }
+
+    fn write(&self, name: &str, text: &str) {
+        let path = self.dir.path().join(name);
+        std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+        std::fs::write(path, text).unwrap();
+    }
+
+    fn open(&self, body: &str) -> BodySession {
+        use posto_backend::paths::PathExt as _;
+        let root = self.dir.path().to_text();
+        let context = BodyContext {
+            path: format!("{root}/src/pages/index.mdx"),
+            root,
+            project: ProjectType::Astro.into(),
+            config: SiteConfig::default(),
+            collection: None,
+            values: Map::new(),
+        };
+        let mut session = BodySession::new(context, body);
+        let read = session.reading(true).read();
+        session.set_surroundings(read);
+        session
+    }
+}
+
+const IMPORTS: &str = "import Card from '../components/Card.astro';\nimport List from '../components/List.astro';\n\n";
+
+fn ask(session: &mut BodySession, request: Value) -> Update {
+    let request = serde_json::from_value(request).unwrap();
+    match session.handle(request).unwrap() {
+        Answer::Update(update) => *update,
+        other => panic!("{other:?}"),
+    }
+}
+
+fn body(session: &mut BodySession) -> String {
+    match session.handle(Request::Body).unwrap() {
+        Answer::Body { body } => body,
+        other => panic!("{other:?}"),
+    }
+}
+
+use serde_json::json;
+
+#[test]
+fn an_edit_brings_only_the_block_it_is_in() {
+    let mut session = Site::new().open("One\n\nTwo\n\nThree\n");
+    let all = ask(&mut session, json!({"op": "draw"})).blocks.unwrap();
+    assert_eq!((all.from, all.to), (0, 0));
+    let update = ask(
+        &mut session,
+        json!({"op": "insert", "range": [9, 9], "text": "!", "typed": true}),
+    );
+    let patch = update.blocks.unwrap();
+    assert_eq!((patch.from, patch.to, patch.with.len()), (1, 2, 1));
+    assert_eq!(patch.with[0].runs[0].text, "Two!");
+    assert!(update.edited && update.can_undo);
+    assert_eq!(body(&mut session), "One\n\nTwo!\n\nThree\n");
+    // Its own text coming back changes nothing.
+    let back = ask(
+        &mut session,
+        json!({"op": "setBody", "body": "One\n\nTwo!\n\nThree\n"}),
+    );
+    assert!(back.blocks.is_none() && back.can_undo);
+}
+
+#[test]
+fn what_is_typed_becomes_formatting_and_keys_delete() {
+    let mut session = Site::new().open("");
+    for text in ["#", " ", "H", "é"] {
+        ask(
+            &mut session,
+            json!({"op": "insert", "text": text, "typed": true}),
+        );
+    }
+    ask(&mut session, json!({"op": "key", "key": "Backspace"}));
+    let update = ask(&mut session, json!({"op": "draw"}));
+    let block = &update.blocks.unwrap().with[0];
+    assert_eq!((block.kind, block.level), (BlockKind::Heading, Some(1)));
+    assert_eq!(block.runs[0].text, "H");
+    assert_eq!(update.active.heading, Some(1));
+}
+
+#[test]
+fn composed_text_stays_one_step_until_it_ends() {
+    let mut session = Site::new().open("");
+    for text in ["に", "にほ", "日本"] {
+        let end = text.len();
+        ask(
+            &mut session,
+            json!({"op": "compose", "text": text, "selected": [end, end]}),
+        );
+    }
+    let update = ask(&mut session, json!({"op": "endComposing"}));
+    assert_eq!(update.composing, None);
+    assert_eq!(body(&mut session).trim(), "日本");
+    ask(&mut session, json!({"op": "key", "key": "Mod-z"}));
+    assert_eq!(body(&mut session).trim(), "");
+}
+
+#[test]
+fn components_say_what_they_are_and_are_edited_by_their_props() {
+    let text = format!("{IMPORTS}<List>\n  <Card title=\"First\" wide />\n  <Card title=\"Second\">Words</Card>\n</List>\n");
+    let mut session = Site::new().open(&text);
+    let update = ask(&mut session, json!({"op": "draw"}));
+    assert!(!update.unread);
+    let blocks = update.blocks.unwrap().with;
+    let list = blocks[0].component.as_ref().unwrap();
+    assert!(list.container && list.named);
+    let cards: Vec<_> = list.slots[0].children.iter().collect();
+    let first = cards[0].component.as_ref().unwrap();
+    assert_eq!(first.label.as_deref(), Some("First"));
+    assert_eq!(first.values, "wide on");
+    assert!(!first.named && !first.container && first.has_props);
+
+    let id = cards[0].id.unwrap();
+    let Answer::Form(form) = session.handle(Request::Form { id }).unwrap() else {
+        panic!("no form");
+    };
+    assert_eq!(form.values["title"], "First");
+    assert_eq!((form.required, form.unknown), (vec!["title".into()], None));
+    let values = json!({"title": "Changed", "wide": true});
+    ask(
+        &mut session,
+        json!({"op": "setForm", "id": id, "values": values}),
+    );
+    let saved = body(&mut session);
+    assert_eq!(saved, text.replace("First", "Changed"));
+}
+
+#[test]
+fn a_component_is_inserted_with_a_slash_and_imported() {
+    let mut session = Site::new().open("Some text\n");
+    ask(
+        &mut session,
+        json!({"op": "select", "anchor": 10, "head": 10}),
+    );
+    let mut update = None;
+    for text in [" ", "/", "c", "a", "r"] {
+        let request = json!({"op": "insert", "text": text, "typed": true});
+        update = Some(ask(&mut session, request));
+    }
+    let found = update.unwrap().slash.unwrap();
+    assert_eq!(found[0].label, "Card");
+    let update = ask(&mut session, json!({"op": "pick", "index": found[0].index}));
+    assert!(update.unread && update.slash.is_none());
+    assert!(matches!(update.events[..], [Event::Added { .. }]));
+    let saved = body(&mut session);
+    assert!(
+        saved.starts_with("import Card from") && saved.contains("Some text\n\n<Card"),
+        "{saved}"
+    );
+}
+
+#[test]
+fn a_component_moves_to_the_places_that_take_it() {
+    let text = format!(
+        "{IMPORTS}<Card title=\"A\" />\n\n<List>\n  <Card title=\"B\" />\n</List>\n\nEnd\n"
+    );
+    let mut session = Site::new().open(&text);
+    let blocks = ask(&mut session, json!({"op": "draw"}))
+        .blocks
+        .unwrap()
+        .with;
+    let id = blocks[0].id.unwrap();
+    let Answer::Places { places } = session.handle(Request::Places { id }).unwrap() else {
+        panic!("no places");
+    };
+    let slot = &blocks[1].component.as_ref().unwrap().slots[0];
+    let inside = blocks[0].size + slot.at + 1;
+    assert!(
+        places.contains(&inside) && !places.contains(&0),
+        "{places:?}"
+    );
+    let update = ask(&mut session, json!({"op": "move", "id": id, "to": inside}));
+    assert_eq!(update.events, [Event::Moved { id }]);
+    let saved = body(&mut session);
+    let at = |text: &str| saved.find(text).unwrap();
+    assert!(
+        at("<List>") < at("\"A\"") && at("\"A\"") < at("\"B\""),
+        "{saved}"
+    );
+    ask(&mut session, json!({"op": "key", "key": "Mod-z"}));
+    assert_eq!(body(&mut session), text);
+}
+
+#[test]
+fn a_component_among_text_has_a_form_too() {
+    let mut session =
+        Site::new().open(&format!("{IMPORTS}See <Card title=\"x\">it</Card> here.\n"));
+    let blocks = ask(&mut session, json!({"op": "draw"}))
+        .blocks
+        .unwrap()
+        .with;
+    let chip = blocks[0]
+        .runs
+        .iter()
+        .find_map(|run| run.chip.as_ref())
+        .unwrap();
+    assert_eq!(
+        (chip.kind, chip.label.as_str()),
+        (ChipKind::Component, "Card")
+    );
+    let Answer::Form(form) = session.handle(Request::Form { id: chip.id }).unwrap() else {
+        panic!("no form");
+    };
+    assert_eq!(form.slots, [(None, "it".to_string())]);
+    let id = chip.id;
+    let slots = json!([[null, "them"]]);
+    ask(
+        &mut session,
+        json!({"op": "setForm", "id": id, "values": {"title": "y"}, "slots": slots}),
+    );
+    let saved = body(&mut session);
+    assert!(
+        saved.contains("See <Card title=\"y\">them</Card> here."),
+        "{saved}"
+    );
+}

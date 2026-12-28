@@ -2,15 +2,11 @@
 //! are, and which props its components take.
 
 use super::body::{BodyEditor, BodyEvent};
-use super::components::unknown_fields;
-use super::facts::read_facts;
 use super::props::{unparsed_props, ChipEvent, ChipForm, DocumentContext, PropsEvent, PropsForm};
-use super::slash::slash_items;
-use super::usage::Usage;
 use crate::form::FormLayout;
 use crate::media::MediaIndex;
 use crate::rich_text::components::Facts;
-use crate::rich_text::{NodeHost, NodeId, NodeRef, SlashItem};
+use crate::rich_text::{NodeHost, NodeId, NodeRef};
 use crate::ui::{preview_image, ImagePreview};
 use gpui_kit::{prelude::*, *};
 use posto_core::mdx::MdxProp;
@@ -18,6 +14,10 @@ use posto_core::media::sources::is_remote_media_url;
 use posto_core::project::adapter::{ComponentFields, ComponentRef};
 use posto_core::shortcodes::{inline_component, TagForm};
 use posto_core::{BodySyntax, Field};
+use posto_engine::body::components::unknown_fields;
+use posto_engine::body::facts::read_facts;
+use posto_engine::body::slash::{slash_items, SlashItem};
+use posto_engine::body::Usage;
 use posto_engine::component_props::{split_content, with_content};
 use posto_engine::form::Control;
 use posto_engine::media::files::Reference;
@@ -138,7 +138,7 @@ impl NodeHost for BodyHost {
         let name = name.unwrap_or_default().to_string();
         let Some(form) = form else {
             return Facts {
-                name: name.into(),
+                name,
                 has_props: shown,
                 ..Facts::default()
             };
@@ -147,12 +147,13 @@ impl NodeHost for BodyHost {
         let components = self.components();
         let (rows, mut facts) = {
             let fields = fields.read(cx);
-            let facts = read_facts(&name, components.get(&name), fields);
-            (fields.rows(), facts)
+            let rows = fields.rows();
+            let given = |prop: &str| fields.is_given(prop);
+            let facts = read_facts(&name, components.get(&name), &rows, given);
+            (rows, facts)
         };
         let site = self.document.borrow().site.clone();
         facts.has_props = shown;
-        // By what a prop takes, not by its name. The one shown isn't said too.
         let pictured = rows.iter().find_map(|row| {
             let (path, picks) = match &row.control {
                 Control::Image(image) => (image.preview_path.clone()?, image.media.is_some()),
@@ -170,9 +171,7 @@ impl NodeHost for BodyHost {
             Some((row.name.clone(), path, picks))
         });
         if let Some((prop, path, picks)) = pictured {
-            facts.picks_picture = picks;
-            facts.values.retain(|(name, _)| **name != *prop);
-            facts.picture = Some((prop, path));
+            facts.show_picture(prop, path, picks);
         }
         facts
     }
@@ -203,7 +202,7 @@ impl NodeHost for BodyHost {
     }
 
     fn unknown_fields(&self, component: &str, _: &App) -> Option<SharedString> {
-        unknown_fields(self.components.borrow().get(component))
+        unknown_fields(self.components.borrow().get(component)).map(SharedString::from)
     }
 
     fn inline_component(&self, source: &str) -> Option<String> {

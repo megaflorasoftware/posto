@@ -7,67 +7,14 @@ use crate::ui::Palette;
 use gpui_kit::assets::IconName;
 use gpui_kit::*;
 use posto_backend::NativeIo;
-use posto_core::mdx::import_bindings;
-use posto_core::project::adapter::{ComponentFields, ComponentRef, ComponentSchemaSource};
-use posto_core::shortcodes::{inline_tags, TagForm};
-use posto_core::SiteConfig;
+use posto_core::project::adapter::ComponentRef;
+use posto_core::shortcodes::TagForm;
+use posto_engine::body::components;
 use posto_engine::spotlight::SpotlightItem;
 use posto_richtext::commands::{Command, Content, InsertOptions};
-use serde_json::{json, Value};
-use std::collections::HashMap;
-
-/// The schemas of the components these statements import. Blocks.
-pub fn load_components(
-    source: &dyn ComponentSchemaSource,
-    document_path: &str,
-    imports: &[String],
-    config: &SiteConfig,
-) -> HashMap<String, ComponentFields> {
-    let mut components = HashMap::new();
-    for import in imports
-        .iter()
-        .flat_map(|statement| import_bindings(statement))
-    {
-        let component = source.imported_component(document_path, &import, &NativeIo);
-        let Some(component) = component else {
-            continue;
-        };
-        // One broken import doesn't hide the schemas of the rest.
-        if let Ok(Some(fields)) = source.component_fields(&component, &NativeIo, Some(config)) {
-            components.insert(import.local, fields);
-        }
-    }
-    components
-}
-
-/// What to say when a component's props aren't all known.
-pub fn unknown_fields(schema: Option<&ComponentFields>) -> Option<SharedString> {
-    let Some(schema) = schema else {
-        return Some(
-            "We're not sure what the fields for this component should be. \
-             If you're a developer, add a type definition to this component."
-                .into(),
-        );
-    };
-    let reasons = schema.diagnostics.iter().map(|reason| &*reason.message);
-    let reasons = reasons.collect::<Vec<_>>().join("\n\n");
-    (!reasons.is_empty()).then(|| reasons.into())
-}
+use serde_json::Value;
 
 impl BodyEditor {
-    /// Whether the caret is inside written text, where an insertion has to be
-    /// inline. An empty paragraph is replaced by a block instead.
-    fn inserts_inline(&self, cx: &App) -> bool {
-        let state = self.rich.read(cx).state();
-        state
-            .doc
-            .resolve(state.selection.from())
-            .is_ok_and(|position| {
-                let parent = position.parent();
-                parent.is_textblock() && parent.content_size() > 0
-            })
-    }
-
     pub(super) fn insert(&mut self, content: Value, window: &mut Window, cx: &mut Context<Self>) {
         let insert = Command::InsertContent {
             content: Content::Json(content),
@@ -79,10 +26,7 @@ impl BodyEditor {
     }
 
     pub(super) fn insert_html(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        let content = match self.inserts_inline(cx) {
-            true => json!({"type": "htmlInline", "attrs": {"source": "<span></span>"}}),
-            false => json!({"type": "htmlBlock", "attrs": {"source": "<div>\n</div>"}}),
-        };
+        let content = components::new_html(self.inserts_inline(cx));
         self.insert(content, window, cx);
     }
 
@@ -97,16 +41,11 @@ impl BodyEditor {
         let Some((name, form)) = self.import_component(component, cx) else {
             return;
         };
-        let content = if self.inserts_inline(cx) {
-            let schema = self.host.components().get(&name).cloned();
-            let schema = schema.as_ref();
-            let verbatim = schema.is_some_and(|schema| schema.verbatim_content);
-            let markdown = schema.is_some_and(|schema| schema.has_default_slot == Some(true));
-            let tags = inline_tags(&name, form, verbatim || markdown);
-            let tag = |source: String| json!({"type": "mdxRawInline", "attrs": {"source": source}});
-            tags.into_iter().map(tag).collect()
-        } else {
-            self.new_component(&name, form)
+        let known = self.host.components();
+        let schema = known.get(&name);
+        let content = match self.inserts_inline(cx) {
+            true => components::new_inline(&name, form, schema),
+            false => components::new_block(&name, form, schema),
         };
         self.insert(content, window, cx);
     }
@@ -125,37 +64,8 @@ impl BodyEditor {
         Some((name, source.form()))
     }
 
-    /// An empty component as a block, with a section for each of its slots.
-    fn new_component(&self, name: &str, form: TagForm) -> Value {
-        let empty = |slot: Option<&str>| {
-            json!({
-                "type": "mdxSlot",
-                "attrs": {"slot": slot},
-                "content": [{"type": "paragraph"}]
-            })
-        };
-        let schema = self.host.components().get(name).cloned();
-        // Until its source has been read, assume it takes children. The
-        // editor matches the sections to the component once it has.
-        let slots = match &schema {
-            Some(schema) => {
-                let default = schema
-                    .has_default_slot
-                    .unwrap_or(false)
-                    .then(|| empty(None));
-                let named = schema.slots.iter().flatten().map(|slot| empty(Some(slot)));
-                default.into_iter().chain(named).collect()
-            }
-            None => vec![empty(None)],
-        };
-        let mut attrs = json!({"name": name, "props": [], "propsSource": "", "raw": null});
-        if form != TagForm::Jsx {
-            attrs["form"] = json!(form);
-        }
-        if schema.is_some_and(|schema| schema.verbatim_content) {
-            attrs["content"] = json!("");
-        }
-        json!({"type": "mdxComponent", "attrs": attrs, "content": slots})
+    fn inserts_inline(&self, cx: &App) -> bool {
+        components::inserts_inline(self.rich.read(cx).state())
     }
 
     /// Adds a component at a place in the page.
@@ -168,7 +78,9 @@ impl BodyEditor {
         let Some((name, form)) = self.import_component(&add.component, cx) else {
             return;
         };
-        let Ok(node) = serde_json::from_value(self.new_component(&name, form)) else {
+        let known = self.host.components();
+        let node = components::new_block(&name, form, known.get(&name));
+        let Ok(node) = serde_json::from_value(node) else {
             return;
         };
         self.rich.update(cx, |rich, cx| {
@@ -208,10 +120,7 @@ impl BodyEditor {
             target: None,
         };
         let usage = self.host.usage();
-        // What's usual there comes first.
-        let usual = inside;
-        let usual_in = usual.map(str::to_string);
-        let usual = usual.map_or(Vec::new(), |inside| usage.of_name(inside));
+        let inside = inside.map(str::to_string);
         let first = place.is_none().then(html).into_iter().collect();
         let has_html = place.is_none();
         let framework = self.site.read(cx).data.info.kind.framework();
@@ -238,36 +147,13 @@ impl BodyEditor {
         .open(window, cx);
         let palette = palette.downgrade();
         cx.spawn(async move |_, cx| {
-            let mut components = listed.await;
-            let rank = |component: &ComponentRef| {
-                let same = |known: &ComponentRef| known.path == component.path;
-                usual.iter().position(same).unwrap_or(usize::MAX)
-            };
-            components.sort_by_key(|component| rank(component));
-            let items = components.into_iter().map(|component| {
-                let path = component.path.strip_prefix(&root);
-                let path = path.unwrap_or(&component.path).trim_start_matches('/');
-                let description = match (path, framework) {
-                    ("", Some(framework)) => format!("Comes with {framework}"),
-                    (path, _) => path.to_string(),
-                };
-                let holds = usage.of(&component);
-                let holds: Vec<_> = holds.iter().take(2).map(|holds| &*holds.name).collect();
-                let description = match &usual_in {
-                    Some(inside) if rank(&component) != usize::MAX => {
-                        format!("Often in {inside} · {description}")
-                    }
-                    _ if !holds.is_empty() => {
-                        format!("Holds {} · {description}", holds.join(", "))
-                    }
-                    _ => description,
-                };
-                SpotlightItem {
-                    id: format!("{}#{}", component.path, component.name),
-                    label: component.name.clone(),
-                    description,
-                    target: Some(component),
-                }
+            let inside = inside.as_deref();
+            let choices = components::choices(listed.await, &root, framework, &usage, inside);
+            let items = choices.into_iter().map(|choice| SpotlightItem {
+                id: format!("{}#{}", choice.component.path, choice.component.name),
+                label: choice.component.name.clone(),
+                description: choice.description,
+                target: Some(choice.component),
             });
             let items = has_html.then(html).into_iter().chain(items).collect();
             palette
@@ -275,43 +161,5 @@ impl BodyEditor {
                 .ok();
         })
         .detach();
-    }
-}
-
-#[cfg(test)]
-mod tests {
-    use super::{load_components, unknown_fields, SiteConfig};
-    use posto_backend::paths::PathExt as _;
-    use posto_core::project::astro::ASTRO_COMPONENT_BLOCKS;
-
-    #[test]
-    fn a_components_unread_props_are_explained() {
-        let dir = tempfile::tempdir().unwrap();
-        let write = |name: &str, script: &str| {
-            let source = format!("---\n{script}\n---\n<slot />");
-            std::fs::write(dir.path().join(name), source).unwrap();
-        };
-        write("Known.astro", "type Props = { title: string };");
-        write("Plain.astro", "");
-        write(
-            "Card.astro",
-            "import type { Size } from 'ui';\ntype Props = { size: Size };",
-        );
-        let imports = ["Known", "Plain", "Card", "Gone"]
-            .map(|name| format!("import {name} from './{name}.astro';"));
-        let components = load_components(
-            &ASTRO_COMPONENT_BLOCKS,
-            &dir.path().join("post.mdx").to_text(),
-            &imports,
-            &SiteConfig::default(),
-        );
-        let said = |name| unknown_fields(components.get(name));
-        assert_eq!([said("Known"), said("Plain")], [None, None]);
-        let card = said("Card").unwrap();
-        assert!(
-            card.contains("props of Card weren't found: Size."),
-            "{card}"
-        );
-        assert!(said("Gone").unwrap().starts_with("We're not sure"));
     }
 }

@@ -8,6 +8,7 @@ use crate::theme::{ActiveColors as _, Token};
 use gpui_kit::assets::IconName;
 use gpui_kit::component::{h_flex, v_flex, ActiveTheme as _, Icon, Sizable as _};
 use gpui_kit::{prelude::*, *};
+use posto_engine::body::components::are_alike;
 use posto_richtext::model::{Node, NodeKind};
 use serde_json::Value;
 
@@ -136,12 +137,7 @@ impl Frame<'_> {
             return self.stacked(slot, start, style, px(8.), window, cx);
         }
         // Their names only tell them apart when they aren't all the same.
-        let mut names = slot
-            .content
-            .iter()
-            .filter_map(|node| node.attrs.get("name"));
-        let first = names.next();
-        let alike = names.all(|name| Some(name) == first);
+        let alike = are_alike(slot);
         let mut position = start;
         let mut blocks = Vec::new();
         let mut rows = Vec::new();
@@ -301,7 +297,7 @@ impl Frame<'_> {
             .text_xs()
             .text_color(cx.color(Token::TextMuted))
             .when(!open, |values| {
-                values.child(div().min_w_0().truncate().child(part.values_line()))
+                values.child(div().min_w_0().truncate().child(part.facts.values_line()))
             })
             .when(part.facts.has_props, |values| {
                 values.child(Icon::new(chevron(open)).xsmall())

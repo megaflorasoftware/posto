@@ -8,7 +8,6 @@ use super::find::Find;
 use super::input_context::InputContext;
 use super::keys::{self, Press, TextFieldKey};
 use super::movement::{moved, Motion};
-use super::node_ids::{NodeId, NodeIds};
 use super::nodes::{DraggedNode, NodeHost};
 use super::rich_clipboard;
 use super::spelling::{self, IgnoreSpelling, Misspellings};
@@ -20,6 +19,7 @@ use gpui_kit::base::input::{self, CorrectSpelling, LearnSpelling};
 use gpui_kit::component::native_menu::NativeMenu;
 use gpui_kit::{prelude::*, *};
 use posto_core::project::adapter::ComponentRef;
+use posto_engine::body::{NodeId, NodeIds};
 use posto_richtext::clipboard;
 use posto_richtext::commands::keymap::{self, Direction, KeyView};
 use posto_richtext::commands::media::body_node_move_transaction;
@@ -1244,10 +1244,8 @@ fn follow_selection(editor: &Entity<RichText>, window: &mut Window) {
 // Single ranges are what the tests expect, not typos for arrays.
 #[allow(clippy::single_range_in_vec_init)]
 mod spelling_tests {
-    use super::slash::SlashItem;
     use super::RichText;
     use crate::rich_text::components::Facts;
-    use crate::rich_text::node_ids::NodeId;
     use crate::rich_text::nodes::{NodeHost, NodeRef};
     use crate::rich_text::spelling::IgnoreSpelling;
     use crate::spelling::Spelling;
@@ -1258,6 +1256,8 @@ mod spelling_tests {
         VisualTestContext, Window,
     };
     use posto_core::project::adapter::ComponentRef;
+    use posto_engine::body::slash::SlashItem;
+    use posto_engine::body::NodeId;
     use posto_richtext::document::LoadedBody;
     use posto_richtext::markdown::BodySyntax;
     use posto_richtext::model::Node;

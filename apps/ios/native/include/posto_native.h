@@ -50,6 +50,14 @@ int32_t posto_init(const char *config_json, PostoEventCallback on_event, void *e
 // only need to live for the duration of this call.
 void posto_invoke(uint64_t request_id, const char *command, const char *args_json, PostoResponseCallback callback, void *context);
 
+// Answers one request about an open Markdown body in place, on the thread that
+// asks: {"op": "open", "context": {...}, "body": "..."} gives {"editor": <id>},
+// which the other requests name. See apps/ios/native/src/editor.rs. Works
+// without posto_init. The answer is {"ok": ...} or {"error": "<message>"}, and
+// has to be given to posto_editor_free.
+char *posto_editor(const char *request_json);
+void posto_editor_free(char *answer);
+
 #ifdef __cplusplus
 }
 #endif
