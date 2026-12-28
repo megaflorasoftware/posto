@@ -1,11 +1,11 @@
-//! Turns the fonts packed in a stylesheet into ones that GPUI can load: not
+//! Turns the fonts packed in a stylesheet into ones that apps can load: not
 //! compressed, and with names of their own, so none is mistaken for an installed
 //! font or for that of another theme.
 
+use crate::theme::faces::{faces, Face};
+use crate::theme::{PackedFont, ThemeFile};
 use base64::engine::general_purpose::STANDARD_NO_PAD;
 use base64::Engine as _;
-use posto_engine::theme::faces::{faces, Face};
-use posto_engine::theme::{PackedFont, ThemeFile};
 use sha2::{Digest, Sha256};
 use std::borrow::Cow;
 use std::collections::BTreeSet;
@@ -286,7 +286,7 @@ fn checksum(data: &[u8]) -> u32 {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use posto_engine::theme::reader::{read_theme, sides};
+    use crate::theme::reader::{read_theme, sides};
 
     /// Fonts made for this, with an a and an m that are boxes.
     const WOFF: &[u8] = include_bytes!("fixtures/boxes.woff");

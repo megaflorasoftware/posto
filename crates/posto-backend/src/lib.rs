@@ -47,6 +47,7 @@
 //!   `media::publish::PublishSource` convert from posto-core's `CdnSource`.
 //! - [`settings`]: last and recent sites, work directories, developer mode,
 //!   the chosen themes. Shared by every window; writes are serialized.
+//! - [`themes`]: themes from the web, and those that were installed.
 //! - [`workspace`]: project markers for detection.
 //! - [`secrets`]: the platform credential store.
 //! - `desktop` feature: `devserver::DevServerSession` (one per window: the
@@ -54,7 +55,7 @@
 //!   server's process tree; `devserver::kill_stale_servers` at startup and
 //!   `devserver::kill_all_servers` at quit), `pages::list_pages` (what a
 //!   framework says its pages are), `watch::WatchSession` (one per
-//!   window), `themes` (imported themes), `env` (Node and package-manager checks and installs, and
+//!   window), `env` (Node and package-manager checks and installs, and
 //!   `env::fix_path_env` to call first thing at startup).
 //! - `mobile` feature: `repos`, repositories cloned into app data.
 //!
@@ -104,7 +105,6 @@ pub mod pages;
 mod proxy;
 #[cfg(feature = "desktop")]
 mod static_files;
-#[cfg(feature = "desktop")]
 pub mod themes;
 #[cfg(feature = "desktop")]
 pub mod watch;

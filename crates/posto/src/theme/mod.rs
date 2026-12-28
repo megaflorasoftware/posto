@@ -20,6 +20,7 @@ use gpui_kit::{
 };
 use posto_backend::settings::{self, Appearance, ThemeChoice};
 use posto_backend::{themes, Backend};
+use posto_engine::theme::page::Corners;
 use posto_engine::theme::{bundled, Look, ThemeColors, ThemeFile, DEFAULT_THEME};
 use std::collections::{BTreeMap, HashSet};
 use std::sync::{Arc, Mutex, OnceLock, PoisonError};
@@ -39,46 +40,6 @@ pub const TRAFFIC_LIGHT_INSET: Pixels = if cfg!(target_os = "macos") {
 } else {
     px(8.)
 };
-
-/// How round corners are.
-#[derive(Clone, Copy, Debug, PartialEq)]
-struct Corners {
-    small: Pixels,
-    controls: Pixels,
-    rows: Pixels,
-    large: Pixels,
-}
-
-impl Corners {
-    const OWN: Self = Self {
-        small: px(4.),
-        controls: px(6.),
-        rows: px(6.),
-        large: px(10.),
-    };
-    /// Beyond these, what's in a corner would be cut off.
-    const MOST: Self = Self {
-        small: px(4.),
-        controls: px(14.),
-        rows: px(14.),
-        large: px(20.),
-    };
-
-    fn new(look: &Look) -> Self {
-        let first = |parts: [Part; 2], own: Pixels, most: Pixels| {
-            let mut set = parts.iter().filter_map(|part| look.get(*part).radius);
-            set.next().map_or(own, |radius| px(radius).min(most))
-        };
-        let (own, most) = (Self::OWN, Self::MOST);
-        let controls = first([Part::Button, Part::Input], own.controls, most.controls);
-        Self {
-            small: controls.min(most.small),
-            controls,
-            rows: first([Part::Row, Part::Row], own.rows, most.rows),
-            large: first([Part::Dialog, Part::Menu], own.large, most.large),
-        }
-    }
-}
 
 /// The themes there are, and the colors of the one in use. gpui-kit knows which
 /// of light and dark it is now.
@@ -240,6 +201,9 @@ pub trait ActiveColors {
     /// What the theme changes of a part, beside its [`Token`]s.
     fn look(&self, part: Part) -> &Style;
 
+    /// The same for all parts.
+    fn all_looks(&self) -> &Look;
+
     /// The font the theme has for a part. A page always has one.
     fn font(&self, part: Part) -> Option<SharedString>;
 
@@ -270,24 +234,28 @@ impl ActiveColors for App {
         active(self).look.get(part)
     }
 
+    fn all_looks(&self) -> &Look {
+        &active(self).look
+    }
+
     fn font(&self, part: Part) -> Option<SharedString> {
         active(self).fonts.get(&part).cloned()
     }
 
     fn radius_small(&self) -> Pixels {
-        active(self).corners.small
+        px(active(self).corners.small)
     }
 
     fn radius(&self) -> Pixels {
-        active(self).corners.controls
+        px(active(self).corners.controls)
     }
 
     fn radius_row(&self) -> Pixels {
-        active(self).corners.rows
+        px(active(self).corners.rows)
     }
 
     fn radius_large(&self) -> Pixels {
-        active(self).corners.large
+        px(active(self).corners.large)
     }
 }
 

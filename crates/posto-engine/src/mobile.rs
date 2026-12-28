@@ -9,11 +9,13 @@ mod entries;
 mod media;
 mod references;
 mod sidebar;
+mod themes;
 
 pub use entries::*;
 pub use media::*;
 pub use references::*;
 pub use sidebar::*;
+pub use themes::*;
 
 use crate::changes;
 use crate::field_templates::{update_settings_file, write_field_template};

@@ -114,6 +114,14 @@ mod project {
     }
 }
 
+/// The app's themes, which only iOS has beside the desktop.
+mod themes {
+    pub use posto_engine::mobile::{
+        choose_theme, install_theme, list_themes, remove_theme, search_themes, theme_license,
+        theme_picture,
+    };
+}
+
 /// A command `posto_invoke` accepts, as declared in src-tauri.
 #[derive(Debug)]
 pub struct Command {
@@ -134,7 +142,7 @@ macro_rules! commands {
     ($($kind:tt $module:ident::$name:ident($($param:ident),*);)*) => {
         /// Every command `posto_invoke` accepts: src-tauri's
         /// `generate_handler!` list, minus the in-app browser commands that
-        /// Swift handles natively.
+        /// Swift handles natively, and then those that only iOS has.
         pub const COMMANDS: &[Command] = &[$(Command {
             module: stringify!($module),
             name: stringify!($name),
@@ -276,6 +284,13 @@ commands! {
     sync repos::doctor_repo(backend, root, expected_url);
     sync repos::list_repos(backend);
     sync repos::remove_repo(app, backend, root);
+    sync themes::list_themes(backend);
+    sync themes::choose_theme(backend, id, appearance);
+    sync themes::remove_theme(backend, id);
+    sync themes::search_themes(backend, query);
+    sync themes::theme_picture(backend, url);
+    sync themes::install_theme(backend, repo);
+    sync themes::theme_license(backend, id);
 }
 
 /// Runs `command` and returns the response JSON for the host:

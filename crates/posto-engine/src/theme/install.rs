@@ -1,12 +1,31 @@
 //! Turns an Obsidian theme on GitHub into one of Posto's.
 
+use super::community::{
+    license_urls, manifest_url, read_list, stylesheet_urls, CommunityTheme, DOWNLOADS_URL, LIST_URL,
+};
 use super::packed::unpack;
+use crate::theme::reader::{read_theme, sides, Sides};
+use crate::theme::ThemeFile;
 use posto_backend::{block_on, themes};
-use posto_engine::theme::community::{license_urls, manifest_url, stylesheet_urls, CommunityTheme};
-use posto_engine::theme::reader::{read_theme, sides, Sides};
-use posto_engine::theme::ThemeFile;
+use std::time::Duration;
 
+/// How long the list waits for how often each was downloaded.
+const COUNTS_TIME: Duration = Duration::from_secs(3);
 const NO_THEME: &str = "There's no Obsidian theme in this repository.";
+
+/// Gets the list of themes there are. This blocks.
+pub fn fetch_list() -> Result<Vec<CommunityTheme>, String> {
+    let (list, downloads) = std::thread::scope(|scope| {
+        let counts = || themes::download_within(DOWNLOADS_URL.to_string(), COUNTS_TIME);
+        let downloads = scope.spawn(move || block_on(counts()));
+        let list = block_on(themes::download(LIST_URL.to_string()));
+        (list, downloads.join())
+    });
+    let list = list?.ok_or("Obsidian's list of themes is gone")?;
+    // Only what order they are in depends on these.
+    let downloads = downloads.ok().and_then(Result::ok).flatten();
+    read_list(&list, downloads.as_deref())
+}
 
 /// Gets the theme and works out what it looks like, and the fonts that come with
 /// it. `listed` tells whether it's from Obsidian's list, which knows what the theme

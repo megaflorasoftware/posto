@@ -2,8 +2,6 @@
 //! to install others.
 
 mod credits;
-mod import;
-mod packed;
 mod search;
 
 use crate::theme::{self, hsla, ActiveColors as _, Token};

@@ -57,6 +57,11 @@ impl ThemeFile {
             .eq_ignore_ascii_case(repo)
     }
 
+    /// Whether it was installed from a repository, rather than coming with Posto.
+    pub fn is_installed(&self) -> bool {
+        self.id.contains('/')
+    }
+
     /// What one may do with it, in paragraphs. `None` if it isn't known, and
     /// nothing if the theme doesn't say.
     pub fn license(&self) -> Option<Vec<String>> {
