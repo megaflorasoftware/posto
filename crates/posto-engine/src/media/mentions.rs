@@ -124,7 +124,8 @@ fn starts(text: &str) -> impl Iterator<Item = usize> + '_ {
         let from = at + c.len_utf8();
         let is_whole = text[from..].starts_with(['.', '/', '@', '~', '#']);
         let is_value = c == ' ' && text[..at].ends_with([':', '-']);
-        let opens = "\"'`(<".contains(c) || is_value;
+        let is_next = c == ' ' && text[..at].ends_with(',');
+        let opens = "\"'`(<[".contains(c) || is_value || is_next;
         is_done = is_whole || "\"`<".contains(c) || is_value;
         let counts = std::mem::take(&mut is_first) || opens || is_whole;
         Some(counts.then_some(from))
@@ -295,6 +296,8 @@ mod tests {
         assert!(in_folder("a b", "![](</a b/cat.png>)"));
         assert!(in_folder("a b", "cover: /a b/cat.png"));
         assert!(in_folder("a,b", "![](/a,b/cat.png)"));
+        assert!(in_folder("a b", "gallery: [a b/cat.png, c.png]"));
+        assert!(in_folder("a b", "gallery: [c.png, a b/cat.png]"));
         assert!(in_folder("a (b)", "<img src=\"/a (b)/cat.png\">"));
         // What's before an address isn't a folder that ".." leaves.
         let beside = MentionedImage {
