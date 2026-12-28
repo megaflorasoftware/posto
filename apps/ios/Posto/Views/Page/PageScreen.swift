@@ -53,6 +53,8 @@ struct PageHeader: View {
     }
 
     private var document: DocumentModel { model.document }
+    // It's in the page's scroll view, which has none of the app's surroundings.
+    private var palette: Palette { ThemeStore.shared.palette }
 
     private var details: [Detail] {
         guard let form = document.view.form, form.parseError == nil else { return [] }
@@ -69,7 +71,7 @@ struct PageHeader: View {
             if let notice = model.problem ?? document.view.configError ?? document.view.formUnavailableMessage {
                 Label(notice, systemImage: "exclamationmark.triangle.fill")
                     .font(.footnote)
-                    .foregroundStyle(.orange)
+                    .foregroundStyle(palette.warning)
             }
             Button { model.present(.details) } label: {
                 VStack(spacing: 0) {
@@ -95,9 +97,9 @@ struct PageHeader: View {
 
     private func row(_ label: String, _ value: String, failed: Bool) -> some View {
         HStack(alignment: .firstTextBaseline, spacing: 12) {
-            Text(label).foregroundStyle(.secondary)
+            Text(label).foregroundStyle(palette.muted)
             Spacer(minLength: 0)
-            Text(value).foregroundStyle(failed ? AnyShapeStyle(.red) : AnyShapeStyle(.primary)).lineLimit(1)
+            Text(value).foregroundStyle(failed ? palette.error : palette.text ?? .primary).lineLimit(1)
         }
         .font(.subheadline)
         .frame(minHeight: 38)

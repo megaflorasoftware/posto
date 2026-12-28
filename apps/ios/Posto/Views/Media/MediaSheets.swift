@@ -368,7 +368,7 @@ struct MoveSheet: View {
 
     var body: some View {
         NavigationStack {
-            List(targets ?? [], id: \.self) { target in
+            ThemedList { ForEach(targets ?? [], id: \.self) { target in
                 Button {
                     self.target = target
                     Task { await move() }
@@ -377,7 +377,7 @@ struct MoveSheet: View {
                         .foregroundStyle(.primary)
                 }
                 .disabled(target == media.directory)
-            }
+            } }
             .overlay { if targets == nil { ProgressView() } }
             .navigationTitle("Move To")
             .inlineNavigationTitle()

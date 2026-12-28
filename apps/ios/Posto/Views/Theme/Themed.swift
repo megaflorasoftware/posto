@@ -14,7 +14,7 @@ struct ThemedRoot: ViewModifier {
         let palette = themes.palette
         content
             .environment(\.palette, palette)
-            .environment(\.pageStyle, PageStyle.of(themes.style, dark: scheme == .dark, id: "\(themes.chosen)-\(size)"))
+            .environment(\.pageStyle, PageStyle.of(themes.style, dark: scheme == .dark, id: "\(themes.chosen)-\(themes.version)-\(size)"))
             .tint(palette.isSystem ? nil : palette.accent)
             .task {
                 await themes.load()

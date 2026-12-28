@@ -154,6 +154,8 @@ final class ThemeStore {
     private(set) var palette = Palette.system
     /// Nothing for Posto's own.
     private(set) var style: ThemeStyle?
+    /// Counts the styles, as an update of a theme has the same name.
+    private(set) var version = 0
 
     // Reads the theme before anything is drawn, with or without an account.
     @ObservationIgnored private let backend = try? RustBackend()
@@ -195,6 +197,7 @@ final class ThemeStore {
         let next = themes.style.own ? nil : themes.style
         if next != style {
             style = next
+            version += 1
             palette = next.map(Palette.init) ?? .system
         }
         applyAppearance()
