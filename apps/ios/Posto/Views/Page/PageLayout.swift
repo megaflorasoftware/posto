@@ -338,7 +338,7 @@ final class PageSection {
                     attachment.bounds = CGRect(origin: .zero, size: Self.fit(image.path.flatMap(sizes), width: width))
                     attributes[.baselineOffset] = 0
                 } else if let chip = run.chip {
-                    let wide = (chip.label as NSString).size(withAttributes: [.font: style.mono(13)]).width + 34
+                    let wide = (chip.label as NSString).size(withAttributes: [.font: style.mono(13)]).width + 46
                     attachment.bounds = CGRect(x: 0, y: text.font.descender, width: min(wide, width), height: min(text.line - 2, 24))
                 }
                 let string = NSMutableAttributedString(attachment: attachment)
@@ -426,7 +426,7 @@ final class PageSection {
             var own = text
             if let checked = item.checked {
                 if checked, let done = style.doneColor { own.color = done }
-                add("check", item, CGRect(x: x - 9, y: top + (text.line - 44) / 2, width: 44, height: 44), .checkbox(checked, at: item.at))
+                add("check", item, CGRect(x: x - 13, y: top + (text.line - 44) / 2, width: 44, height: 44), .checkbox(checked, at: item.at))
             } else {
                 let marker = block.kind == .orderedList ? "\(first + index)." : "•"
                 var written = text

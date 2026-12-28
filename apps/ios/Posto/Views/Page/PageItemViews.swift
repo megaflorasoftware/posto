@@ -143,7 +143,7 @@ private final class PageCheckView: PageItemView {
 
     override func show(_ content: PageItem.Content, in section: PageSection, canvas: PageCanvas) {
         guard case .checkbox(let checked, let at) = content else { return }
-        let configuration = UIImage.SymbolConfiguration(pointSize: 20, weight: .regular)
+        let configuration = UIImage.SymbolConfiguration(pointSize: 18, weight: .regular)
         button.setImage(UIImage(systemName: checked ? "checkmark.circle.fill" : "circle", withConfiguration: configuration), for: .normal)
         button.tintColor = checked ? canvas.style.accent : canvas.style.faint
         button.accessibilityValue = checked ? "On" : "Off"
