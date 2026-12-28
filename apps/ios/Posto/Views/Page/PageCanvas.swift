@@ -186,6 +186,9 @@ final class PageCanvas: UIView, UITextInput {
     /// The caret, while the character before it is only selected here. The system does
     /// that before it deletes one, but what Backspace does depends on where the caret is.
     private var heldCaret: PageSelection?
+    /// The system hears of a change before it's here. It can have an edit of its own to
+    /// make then, a correction, but that would be one of text that's gone.
+    private var isChanging = false
     /// The part of the canvas that's on the screen.
     var visible = CGRect.zero { didSet { if visible != oldValue { tile() } } }
     var accessory: UIView?
@@ -245,7 +248,7 @@ final class PageCanvas: UIView, UITextInput {
         let expected = expected
         self.expected = nil
         heldCaret = nil
-        let before = (length: length, caret: offset(selection.head), wasInCode: isInCode)
+        let before = (length: length, caret: offset(selection.head), anchor: offset(selection.anchor), kind: selection.kind, wasInCode: isInCode, place: caretPlace, composing: markedTextRange as? PageRange)
         var tellsText = false
         if let patch = update.blocks {
             let range = isWhole ? 0..<sections.count : patch.from..<patch.to
@@ -265,11 +268,16 @@ final class PageCanvas: UIView, UITextInput {
             tellsText = switch expected {
             case .text(let expected, _): length != expected
             case .deletion: length >= before.length
-            case .selection, nil: true
+            // All of the page can be drawn again for how it looks.
+            case .selection, nil: !sections[range].lazy.flatMap(\.leaves).map(\.text).elementsEqual(next.lazy.flatMap(\.leaves).map(\.text))
             }
+            // What's composed ends with any other edit.
+            if expected == nil, before.composing != nil, update.composing == nil { tellsText = true }
             if tellsText {
+                isChanging = true
                 inputDelegate?.textWillChange(self)
                 inputDelegate?.selectionWillChange(self)
+                isChanging = false
             }
             sections.replaceSubrange(range, with: next)
             settle()
@@ -281,16 +289,25 @@ final class PageCanvas: UIView, UITextInput {
         composing = update.composing.map { $0[0]..<$0[1] }
         canUndo = update.canUndo
         canRedo = update.canRedo
-        if moved || update.blocks != nil { endsLine = false }
         let caret = offset(selection.head)
+        if moved || update.blocks != nil {
+            endsLine = false
+            if case .selection(let from, let to) = expected, let at = column?.at, at == from || at == to {} else { column = nil }
+        }
         let isAsExpected = switch expected {
         case .text(_, let expected): expected == nil || selection.isText && caret == expected
-        case .deletion: selection.isText && before.length - length == before.caret - caret
+        case .deletion: selection.isText && length < before.length && before.length - length == before.caret - caret
         case .selection(let from, let to): selection.isText && offset(selection.from) == from && offset(selection.to) == to
-        case nil: !moved && update.blocks == nil
+        case nil:
+            selection.kind == before.kind && caret == before.caret && offset(selection.anchor) == before.anchor
+                && (composing == nil) == (before.composing == nil) && (composing != nil || caretPlace == before.place)
         }
-        if !tellsText, !isAsExpected { inputDelegate?.selectionWillChange(self) }
-        if update.blocks != nil || moved {
+        if !tellsText, !isAsExpected {
+            isChanging = true
+            inputDelegate?.selectionWillChange(self)
+            isChanging = false
+        }
+        if update.blocks != nil || moved || (composing == nil) != (before.composing == nil) {
             if animated {
                 UIView.animate(withDuration: 0.28, delay: 0, usingSpringWithDamping: 0.9, initialSpringVelocity: 0) { self.tile(all: true) }
             } else {
@@ -306,6 +323,8 @@ final class PageCanvas: UIView, UITextInput {
             Task { if isFirstResponder { reloadInputViews() } }
         }
     }
+
+    private var caretPlace: CGPoint { caret(offset(selection.head)).origin }
 
     private func view(of leaf: PageLeaf) -> PageItemView? { views.values.first { $0.leaf === leaf } }
 
@@ -595,13 +614,14 @@ final class PageCanvas: UIView, UITextInput {
     // MARK: Asking
 
     func ask(_ op: String, _ args: [String: JSONValue] = [:]) {
+        guard !isChanging else { return }
         select()
         delegate?.canvas(self, asks: op, args)
     }
 
     /// Selects what's only selected here, as it isn't about to be deleted.
     private func select() {
-        guard heldCaret != nil else { return }
+        guard heldCaret != nil, !isChanging else { return }
         heldCaret = nil
         let (anchor, head) = (JSONValue.number(Double(selection.anchor)), JSONValue.number(Double(selection.head)))
         expected = .selection(offset(selection.from), offset(selection.to))
@@ -710,10 +730,11 @@ final class PageCanvas: UIView, UITextInput {
         set {
             guard let range = newValue as? PageRange else { return }
             let old = (from: offset(selection.from), to: offset(selection.to))
-            if !selection.isText || (range.from, range.to) != old {
+            // Without any text, all of a page is as long as a caret.
+            if selection.kind != .text || (range.from, range.to) != old {
                 // The end that moves is the one to follow.
                 let movesStart = selection.isText && range.to == old.to && range.from != old.from
-                if movesStart, old.from == old.to, (step(old.to, by: -1) as? PagePosition)?.offset == range.from {
+                if movesStart, !isChanging, selection.kind == .text, old.from == old.to, (step(old.to, by: -1) as? PagePosition)?.offset == range.from {
                     heldCaret = selection
                     selection = PageSelection(kind: .text, anchor: selection.head, head: place(range.from))
                     endsLine = false
@@ -746,6 +767,10 @@ final class PageCanvas: UIView, UITextInput {
     func replace(_ range: UITextRange, withText text: String) {
         guard let range = range as? PageRange else { return }
         let places = JSONValue.array([.number(Double(place(range.from))), .number(Double(place(range.to)))])
+        if text.contains("\n") {
+            ask("select", ["anchor": .number(Double(place(range.from))), "head": .number(Double(place(range.to)))])
+            return ask("paste", ["text": .string(text), "plain": true])
+        }
         answer("insert", ["range": places, "text": .string(text)], writing(text, over: range.from..<range.to))
     }
 

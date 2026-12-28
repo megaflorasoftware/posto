@@ -191,20 +191,25 @@ final class PageModel {
     private func show(_ update: PageUpdate, animated: Bool = false) {
         // What was read in the background can arrive after a key that came later.
         guard update.version > version else { return }
+        var shown = update.version
         if update.version == version + 1 {
-            version = update.version
+            version = shown
             canvas?.show(update, animated: animated)
         } else {
             // One that this goes with isn't here yet, so take all of the page.
             guard let whole = try? core?.ask("draw", as: PageUpdate.self) else { return }
-            version = whole.version
+            shown = whole.version
+            version = shown
             canvas?.show(whole, isWhole: true)
         }
-        if formatting != update.active { formatting = update.active }
-        if canUndo != update.canUndo { canUndo = update.canUndo }
-        if canRedo != update.canRedo { canRedo = update.canRedo }
-        canvas?.isChoosing = update.slash?.isEmpty == false
-        if slash != update.slash { withAnimation(.snappy(duration: 0.2)) { slash = update.slash } }
+        // The keyboard can have made an edit of its own meanwhile.
+        if version == shown {
+            if formatting != update.active { formatting = update.active }
+            if canUndo != update.canUndo { canUndo = update.canUndo }
+            if canRedo != update.canRedo { canRedo = update.canRedo }
+            canvas?.isChoosing = update.slash?.isEmpty == false
+            if slash != update.slash { withAnimation(.snappy(duration: 0.2)) { slash = update.slash } }
+        }
         if update.edited {
             scheduleSave()
             if finding != nil { find(finding ?? "", keeping: true) }
