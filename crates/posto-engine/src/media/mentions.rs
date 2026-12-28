@@ -14,9 +14,6 @@ use std::path::{Component, Path, PathBuf};
 use super::site_text::list_site;
 use posto_backend::paths::PathExt as _;
 
-/// In how many places before an image's name to look for the start of its address.
-const STARTS: usize = 12;
-
 /// An image, by everything that can refer to it.
 #[derive(Clone, Debug, Default)]
 pub struct MentionedImage {
@@ -53,18 +50,10 @@ impl MentionedImage {
                 .next()
                 .is_none_or(|next| next.is_whitespace() || "\"'`)>?#,]".contains(next));
             let before = &text[..start];
-            let line = before.rfind('\n').map_or(0, |at| at + 1);
-            // Folders can have such characters in their names too, so it can start at
-            // any of them.
-            let starts = before[line..]
-                .char_indices()
-                .rev()
-                .filter(|(_, c)| c.is_whitespace() || "\"'`(<,[".contains(*c))
-                .map(|(index, c)| line + index + c.len_utf8());
-            let starts = starts.chain([line]).take(STARTS);
-            ends && starts
-                .into_iter()
-                .any(|from| self.is_at(document, &format!("{}{name}", &before[from..])))
+            ends && starts(before).any(|from| {
+                let reference = format!("{}{name}", &before[from..]);
+                self.is_at(document, &reference)
+            })
         })
     }
 
@@ -116,6 +105,36 @@ impl MentionedImage {
         page.match_indices(stem)
             .any(|(start, _)| page[start + stem.len()..].starts_with(['-', '.', '_']))
     }
+}
+
+/// Where the address that a text ends in can start: the nearest place first. Folders can
+/// have spaces, commas and brackets in their names, so if it isn't whole yet, it goes on
+/// up to what it's in: quotes, brackets, or the value of a field.
+fn starts(text: &str) -> impl Iterator<Item = usize> + '_ {
+    const LONGEST: usize = 1000;
+    let mut is_done = false;
+    let mut is_first = true;
+    let places = text.char_indices().rev().take(LONGEST);
+    let places = places.take_while(|(_, c)| *c != '\n');
+    let places = places.filter(|(_, c)| c.is_whitespace() || "\"'`(<,[".contains(*c));
+    let places = places.map_while(move |(at, c)| {
+        if is_done {
+            return None;
+        }
+        let from = at + c.len_utf8();
+        let is_whole = text[from..].starts_with(['.', '/', '@', '~', '#']);
+        let is_value = c == ' ' && text[..at].ends_with([':', '-']);
+        let opens = "\"'`(<".contains(c) || is_value;
+        is_done = is_whole || "\"`<".contains(c) || is_value;
+        let counts = std::mem::take(&mut is_first) || opens || is_whole;
+        Some(counts.then_some(from))
+    });
+    let found: Vec<usize> = places.flatten().collect();
+    // Nothing before it on its line.
+    let alone = found
+        .is_empty()
+        .then(|| text.rfind('\n').map_or(0, |at| at + 1));
+    found.into_iter().chain(alone)
 }
 
 /// Whether `id` is a value in the document: in quotes, or a whole value of its
@@ -260,6 +279,38 @@ mod tests {
         assert!(!has("![Sea](./fjord.png)"));
         assert!(!has("see fjord.png"));
         assert!(!has("![Sea](../../media/north/fjord.png.txt)"));
+    }
+
+    #[test]
+    fn folders_can_have_any_name() {
+        let in_folder = |folder: &str, text: &str| {
+            let image = MentionedImage {
+                root: "/site".into(),
+                path: Some(format!("/site/public/{folder}/cat.png")),
+                ..MentionedImage::default()
+            };
+            image.in_document("/site/src/posts/trip/index.md", text)
+        };
+        assert!(in_folder("a b", "![](/a%20b/cat.png)"));
+        assert!(in_folder("a b", "![](</a b/cat.png>)"));
+        assert!(in_folder("a b", "cover: /a b/cat.png"));
+        assert!(in_folder("a,b", "![](/a,b/cat.png)"));
+        assert!(in_folder("a (b)", "<img src=\"/a (b)/cat.png\">"));
+        // What's before an address isn't a folder that ".." leaves.
+        let beside = MentionedImage {
+            path: Some("/site/src/posts/trip/images/cat.png".into()),
+            root: "/site".into(),
+            ..MentionedImage::default()
+        };
+        let document = "/site/src/posts/trip/index.md";
+        for text in [
+            "![a](../../images/cat.png)",
+            "<img src=\"../../images/cat.png\">",
+            "cover: ../../images/cat.png",
+        ] {
+            assert!(!beside.in_document(document, text), "{text}");
+        }
+        assert!(!in_folder("photos", "# See old/photos/cat.png"));
     }
 
     #[test]
