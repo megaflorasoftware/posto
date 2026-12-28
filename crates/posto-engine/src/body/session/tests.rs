@@ -174,6 +174,19 @@ fn typing_never_replaces_a_page_of_components() {
 }
 
 #[test]
+fn a_caret_elsewhere_ends_composing() {
+    let mut session = Site::new().open("one two\n");
+    caret(&mut session, 5);
+    compose(&mut session, "nihao");
+    caret(&mut session, 1);
+    ask(
+        &mut session,
+        json!({"op": "insert", "text": "X", "typed": true}),
+    );
+    assert_eq!(body(&mut session), "Xone nihaotwo\n");
+}
+
+#[test]
 fn another_edit_ends_composing() {
     let mut session = Site::new().open("one two\n\nlast\n");
     caret(&mut session, 8);

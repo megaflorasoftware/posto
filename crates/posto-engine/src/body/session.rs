@@ -1578,6 +1578,12 @@ impl BodySession {
             Request::EndComposing => self.composing = None,
             Request::Key { key } => self.key(&key),
             Request::Select { anchor, head } => {
+                let is_within = |range: &Range<usize>| {
+                    [anchor, head]
+                        .iter()
+                        .all(|at| (range.start..=range.end).contains(at))
+                };
+                self.composing = self.composing.take().filter(is_within);
                 self.select(Selection::text(&before, anchor, head));
             }
             Request::SelectNode { id } => {
