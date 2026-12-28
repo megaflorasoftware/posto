@@ -50,12 +50,14 @@ impl Disk {
                             OnConflict::Ask => merge(&base.text, content, disk),
                             OnConflict::KeepOurs => Some(merge_over(&base.text, content, disk)),
                         };
+                        let theirs = disk.clone();
                         return Ok(match merged {
                             Some(merged) => {
                                 self.files.insert(path.clone(), merged.clone());
                                 StepOutput::Merged {
                                     text: merged,
                                     ours: content.clone(),
+                                    theirs,
                                 }
                             }
                             None => StepOutput::Conflict(disk.clone()),
@@ -92,6 +94,10 @@ impl Disk {
                 .remove(&file.path)
                 .map(|_| StepOutput::Done)
                 .ok_or_else(|| "missing".into()),
+            StepKind::Restore { path, content, .. } => {
+                self.files.insert(path.clone(), content.clone());
+                Ok(StepOutput::Text(content.clone()))
+            }
             StepKind::Exclusive => Ok(StepOutput::Done),
         }
     }
@@ -995,7 +1001,11 @@ fn the_version_on_disk_stays_whatever_was_to_be_saved() {
         let events = settle(&mut file, &mut disk);
         let asks = |event: &FileEvent| matches!(event, FileEvent::SaveConflict { .. });
         assert!(!events.iter().any(asks), "it has been answered");
-        let theirs = POST.replace("One", "Theirs");
+        // What the save that ran found there.
+        let theirs = match writes_anyway {
+            true => POST.to_string(),
+            false => POST.replace("One", "Theirs"),
+        };
         assert_eq!(disk.files["/s/post.md"], theirs);
         assert_eq!(file.content(), theirs);
         assert_eq!(file.save_state(), SaveState::Saved);
@@ -1018,6 +1028,48 @@ fn an_answer_while_the_file_is_read_again_keeps_both() {
     assert_eq!(disk.files["/s/post.md"], both);
     assert_eq!(file.content(), both);
     assert_eq!(file.save_state(), SaveState::Saved);
+}
+
+/// It changed again, so that the save that's given up kept that too.
+#[test]
+fn a_newer_version_on_disk_is_what_comes_back() {
+    let (mut disk, mut file) = disputed();
+    settle(&mut file, &mut disk);
+    edit_after_pause(&mut file, POST.replace("One", "Ours, longer"));
+    let save = hold(&mut file);
+    let newer = POST.replace("Third.", "Pulled.");
+    disk.files.insert("/s/post.md".into(), newer.clone());
+    let result = disk.run(&save);
+    file.resolve_conflict("/s/post.md", false);
+    file.finish(save.id, result);
+    settle(&mut file, &mut disk);
+    assert_eq!(disk.files["/s/post.md"], newer);
+    assert_eq!(file.content(), newer);
+}
+
+#[test]
+fn edits_that_cannot_be_written_are_kept_for_a_file_that_is_not_open() {
+    let (mut disk, mut file) = disputed();
+    open(&mut file, &mut disk, "/s/other.md");
+    file.resolve_conflict("/s/post.md", true);
+    let save = hold(&mut file);
+    file.finish(save.id, Err("read-only".into()));
+    settle(&mut file, &mut disk);
+    let ours = POST.replace("One", "Ours");
+    let left = file.unwritten();
+    assert_eq!((left.len(), &left[0].content), (1, &ours));
+    // It's tried again, and still can't be.
+    file.flush_pending_save();
+    let save = hold(&mut file);
+    file.finish(save.id, Err("read-only".into()));
+    settle(&mut file, &mut disk);
+    assert_eq!(file.unwritten().len(), 1);
+    // Back in the editor, and written now that it's possible.
+    disk.files.insert("/s/post.md".into(), POST.into());
+    open(&mut file, &mut disk, "/s/post.md");
+    assert_eq!(file.content(), ours);
+    assert_eq!(disk.files["/s/post.md"], ours);
+    assert_eq!(file.unwritten(), []);
 }
 
 #[test]

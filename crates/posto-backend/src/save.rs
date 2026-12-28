@@ -8,7 +8,8 @@
 //! instead, if it's sure what they are there. If not, someone has to choose.
 
 use crate::fs::{read_text_file_optional, write_text_file};
-use crate::merge::{carry, combine};
+use crate::merge::{carry, combine, with_front_of};
+use posto_core::frontmatter::parse_entry;
 use std::sync::{Mutex, PoisonError};
 
 pub use crate::merge::{merge, merge_over};
@@ -58,6 +59,8 @@ pub enum SaveOutcome {
         text: String,
         /// What it would hold without the other change.
         ours: String,
+        /// What it held.
+        theirs: String,
     },
     /// The same lines changed elsewhere. Nothing was written; the file holds this
     /// text.
@@ -162,11 +165,20 @@ pub fn save(path: &str, base: &Base, content: &str, saving: Saving) -> Result<Sa
         };
         let clean = formatted.into_iter().chain(&carried);
         let clean = clean.map(Versions::merge).find(Option::is_some).flatten();
+        // Both can add the same field, in two places.
+        let has_error = |text: &str| parse_entry(path, text).error.is_some();
+        let is_broken = |text: &String| has_error(text) && !has_error(content) && !has_error(disk);
+        let clean = clean.filter(|text| !is_broken(text));
         clean.or_else(|| {
-            keeps.then(|| match formatted {
-                Some(versions) => combine(&versions.base, &versions.ours, &versions.theirs),
-                None => combine(&base.text, content, disk),
-            })
+            keeps
+                .then(|| match formatted {
+                    Some(versions) => combine(&versions.base, &versions.ours, &versions.theirs),
+                    None => combine(&base.text, content, disk),
+                })
+                .map(|text| match is_broken(&text) {
+                    true => with_front_of(content, &text),
+                    false => text,
+                })
         })
     })
 }
@@ -238,6 +250,7 @@ pub fn save_with(
             return Ok(SaveOutcome::Merged {
                 text,
                 ours: ours.to_string(),
+                theirs: disk.to_string(),
             });
         }
     }
@@ -340,10 +353,45 @@ mod tests {
             saved,
             SaveOutcome::Merged {
                 text: both.clone(),
-                ours
+                ours,
+                theirs: BASE.replace("Third.", "Third, pulled."),
             }
         );
         assert_eq!(std::fs::read_to_string(&path).unwrap(), both);
+    }
+
+    /// Two of the same field are a mistake in it.
+    #[test]
+    fn a_field_that_both_added_is_there_once() {
+        let add = |after: &str, line: &str| BASE.replace(after, &format!("{after}{line}\n"));
+        let theirs = add("title: One\n", "description: Theirs");
+        let ours = add("draft: true\n", "description: Ours");
+        let (_dir, path) = file(&theirs);
+        let asked = save_text_file(&path, BASE, &ours).unwrap();
+        assert_eq!(asked, SaveOutcome::Conflict(theirs));
+        let saving = Saving {
+            on_conflict: OnConflict::KeepOurs,
+            format: Formatting::Never,
+        };
+        save(&path, &BASE.into(), &ours, saving).unwrap();
+        assert_eq!(std::fs::read_to_string(&path).unwrap(), ours);
+    }
+
+    /// A site can come with a link in the place of anything that Posto writes.
+    #[cfg(unix)]
+    #[test]
+    fn a_link_that_is_there_already_is_not_followed() {
+        let (dir, path) = file(BASE);
+        let outside = dir.path().join("outside");
+        std::fs::write(&outside, "mine\n").unwrap();
+        let link = dir.path().join(".post.md.posto-tmp");
+        std::os::unix::fs::symlink(&outside, link).unwrap();
+        save_text_file(&path, BASE, "new\n").unwrap();
+        assert_eq!(std::fs::read_to_string(&outside).unwrap(), "mine\n");
+        assert!(!std::fs::symlink_metadata(&path).unwrap().is_symlink());
+        assert_eq!(std::fs::read_to_string(&path).unwrap(), "new\n");
+        // Nothing is left behind.
+        assert_eq!(std::fs::read_dir(dir.path()).unwrap().count(), 3);
     }
 
     #[test]

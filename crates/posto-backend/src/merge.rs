@@ -8,9 +8,10 @@
 
 use git2::{merge_file, FileFavor, MergeFileInput, MergeFileOptions};
 use regex::Regex;
-use similar::{capture_diff_slices, Algorithm};
+use similar::{capture_diff_slices_deadline, Algorithm};
 use std::ops::Range;
 use std::sync::LazyLock;
+use std::time::{Duration, Instant};
 
 /// Both sides' changes to `base`, unless they touch the same lines.
 pub fn merge(base: &str, ours: &str, theirs: &str) -> Option<String> {
@@ -61,13 +62,19 @@ fn merge_files(base: &str, ours: &str, theirs: &str, ours_wins: bool) -> Option<
 /// `base` with the changes of both. A paragraph that both changed is as in `ours`, and
 /// what both added in one place is all there.
 pub fn combine(base: &str, ours: &str, theirs: &str) -> String {
-    let (base, own, other) = (lines(base), lines(ours), lines(theirs));
+    // Comparing more than this takes minutes when all of it is different.
+    const MOST: usize = 20_000;
+    let texts = [base, ours, theirs];
+    if texts.iter().any(|text| text.matches('\n').count() > MOST) {
+        return merge_over(base, ours, theirs);
+    }
+    let [base, own, other] = texts.map(Lines::new);
     let (own, other) = (Side::new(&base, own), Side::new(&base, other));
     let combined = join(&base, &own, &other);
     // What was typed exists nowhere else, so nothing of it may be missing.
     let mut left = lines(&combined).into_iter().map(without_ending);
     let is_whole = own
-        .new_lines(&base)
+        .new_lines(&base.all)
         .iter()
         .all(|line| left.any(|other| other == *line));
     match is_whole {
@@ -121,14 +128,22 @@ fn letters(line: &str) -> impl Iterator<Item = char> + '_ {
 fn keys(lines: &[&str]) -> Vec<String> {
     const NEAR: usize = 12;
     let own: Vec<String> = lines.iter().map(|line| letters(line).collect()).collect();
+    // The last letters above each line, and the first ones below it.
+    let near = |keys: &mut dyn Iterator<Item = Vec<char>>| -> Vec<String> {
+        let mut last: Vec<char> = Vec::new();
+        let near = keys.map(|key| {
+            let now = last.iter().collect();
+            last.extend(key);
+            last.drain(..last.len().saturating_sub(NEAR));
+            now
+        });
+        near.collect()
+    };
+    let above = near(&mut own.iter().map(|key| key.chars().collect()));
+    let mut below = near(&mut own.iter().rev().map(|key| key.chars().rev().collect()));
+    below.reverse();
     let key = |(at, key): (usize, &String)| match key.is_empty() {
-        true => {
-            let above = own[..at].iter().rev().flat_map(|key| key.chars().rev());
-            let below = own[at + 1..].iter().flat_map(|key| key.chars());
-            let above: String = above.take(NEAR).collect();
-            let below: String = below.take(NEAR).collect();
-            format!("{above}\n{}\n{below}", is_blank(lines[at]))
-        }
+        true => format!("{}\n{}\n{}", above[at], is_blank(lines[at]), below[at]),
         false => key.clone(),
     };
     own.iter().enumerate().map(key).collect()
@@ -148,31 +163,99 @@ fn words(text: &str) -> (Vec<char>, Vec<usize>) {
     (words, breaks)
 }
 
-/// Lines that don't go on with the text of the one above them.
+/// Lines that don't go on with the text of the one above them. Links, code and tags can be
+/// in the middle of a text that's wrapped.
 static STARTS: LazyLock<Regex> = LazyLock::new(|| {
-    let starts = r#"^\s*(?:(?:[-*+]|\d+[.)])(?:\s|$)|#{1,6}\s|[|>{<]|```|~~~|:{2,}|"?[\w-]+"?\s*[:=](?:\s|$))"#;
-    Regex::new(starts).expect("a pattern")
+    let starts = [
+        r"(?:[-*+]|\d+[.)])(?:\s|$)",
+        r"#{1,6}\s",
+        r"\|",
+        r"```|~~~",
+        r":{2,}\w",
+        r"\{[:.#]",
+        r"<!--|</?[A-Z]",
+        r"</?(?i:address|article|aside|blockquote|center|dd|details|div|dl|dt|figcaption|figure|\
+            footer|form|h[1-6]|header|hr|iframe|li|main|nav|ol|p|pre|script|section|style|summary|\
+            table|tbody|td|tfoot|th|thead|tr|ul|video)\b",
+    ];
+    Regex::new(&format!(r"^\s*(?:{})", starts.join("|"))).expect("a pattern")
 });
 
-/// Whether what's before the line at `at` can change apart from what's after it.
-fn is_edge(lines: &[&str], at: usize) -> bool {
-    at == 0
-        || at >= lines.len()
-        || is_blank(lines[at])
-        || is_blank(lines[at - 1])
-        || STARTS.is_match(lines[at])
+/// A line with nothing but a tag.
+static TAG: LazyLock<Regex> = LazyLock::new(|| {
+    Regex::new(r"^\s*(?:\{%[^%]*%\}|\{\{[<%].*[>%]\}\}|:{2,})\s*$").expect("a pattern")
+});
+
+/// A field, in the lines that a page starts with.
+static FIELD: LazyLock<Regex> =
+    LazyLock::new(|| Regex::new(r#"^\s*"?[\w-]+"?\s*[:=]"#).expect("a pattern"));
+
+/// How many lines the fields of a page are in.
+fn front(lines: &[&str]) -> usize {
+    let first = lines.first().map_or("", |line| line.trim_end());
+    if first != "---" && first != "+++" {
+        return 0;
+    }
+    let last = lines
+        .iter()
+        .skip(1)
+        .position(|line| line.trim_end() == first);
+    last.map_or(0, |last| last + 2)
 }
 
-/// The paragraphs, items and the like in some of the lines.
-fn units(lines: &[&str], part: &Range<usize>) -> Vec<Range<usize>> {
-    let mut units: Vec<Range<usize>> = Vec::new();
-    for at in part.clone() {
-        match units.last_mut().filter(|_| !is_edge(lines, at)) {
-            Some(unit) => unit.end = at + 1,
-            None => units.push(at..at + 1),
-        }
+/// `text` with the fields of `other`.
+pub fn with_front_of(other: &str, text: &str) -> String {
+    let (own, text) = (lines(other), lines(text));
+    let (own, body) = (&own[..front(&own)], &text[front(&text)..]);
+    own.concat() + &body.concat()
+}
+
+/// A text by its lines.
+struct Lines<'a> {
+    all: Vec<&'a str>,
+    /// How many of them have its fields.
+    front: usize,
+}
+
+impl<'a> Lines<'a> {
+    fn new(text: &'a str) -> Self {
+        let all = lines(text);
+        let front = front(&all);
+        Self { all, front }
     }
-    units
+
+    /// Whether what's before the line at `at` can change apart from what's after it.
+    fn is_edge(&self, at: usize) -> bool {
+        /// How many quotes a line is in, and the rest of it.
+        fn quoted(line: &str) -> (usize, &str) {
+            let rest = line.trim_start_matches([' ', '\t', '>']);
+            let quote = &line[..line.len() - rest.len()];
+            (quote.matches('>').count(), rest)
+        }
+        if at == 0 || at >= self.all.len() || at == self.front {
+            return true;
+        }
+        let ((above, before), (depth, line)) = (quoted(self.all[at - 1]), quoted(self.all[at]));
+        is_blank(before)
+            || is_blank(line)
+            || depth > above
+            || STARTS.is_match(line)
+            || TAG.is_match(line)
+            || TAG.is_match(before)
+            || at < self.front && FIELD.is_match(line)
+    }
+
+    /// The paragraphs, items and the like in some of the lines.
+    fn units(&self, part: &Range<usize>) -> Vec<Range<usize>> {
+        let mut units: Vec<Range<usize>> = Vec::new();
+        for at in part.clone() {
+            match units.last_mut().filter(|_| !self.is_edge(at)) {
+                Some(unit) => unit.end = at + 1,
+                None => units.push(at..at + 1),
+            }
+        }
+        units
+    }
 }
 
 /// Whether two texts have most of their words in common, or have none.
@@ -204,11 +287,14 @@ fn is_alike(a: &[&str], b: &[&str]) -> bool {
 type Pair = (Range<usize>, Range<usize>);
 
 /// Which lines are in the place of which, in order.
-fn pairs(base: &[&str], side: &[&str]) -> Vec<Pair> {
+fn pairs(base: &Lines, side: &Lines) -> Vec<Pair> {
+    const LONGEST: Duration = Duration::from_secs(1);
     let mut pairs = Vec::new();
     // Where `similar` says a change is in the new lines can be wrong for deletions.
     let mut at = 0;
-    for op in capture_diff_slices(Algorithm::Myers, &keys(base), &keys(side)) {
+    let end = Some(Instant::now() + LONGEST);
+    let (old, new) = (keys(&base.all), keys(&side.all));
+    for op in capture_diff_slices_deadline(Algorithm::Myers, &old, &new, end) {
         let old = op.old_range();
         let new = at..at + op.new_range().len();
         at = new.end;
@@ -222,15 +308,15 @@ fn pairs(base: &[&str], side: &[&str]) -> Vec<Pair> {
 
 /// Adds the pairs in lines that were changed, by what they're most like.
 fn add_changed(
-    base: &[&str],
-    side: &[&str],
+    base: &Lines,
+    side: &Lines,
     old: Range<usize>,
     new: Range<usize>,
     pairs: &mut Vec<Pair>,
 ) {
     /// Comparing more takes too long.
     const MOST: usize = 40_000;
-    let (olds, news) = (units(base, &old), units(side, &new));
+    let (olds, news) = (base.units(&old), side.units(&new));
     let (rows, columns) = (olds.len(), news.len());
     let mut add = |old: Range<usize>, new: Range<usize>| {
         if !old.is_empty() || !new.is_empty() {
@@ -243,9 +329,9 @@ fn add_changed(
     let alike: Vec<Vec<bool>> = olds
         .iter()
         .map(|old| {
-            let old = &base[old.clone()];
+            let old = &base.all[old.clone()];
             news.iter()
-                .map(|new| is_alike(old, &side[new.clone()]))
+                .map(|new| is_alike(old, &side.all[new.clone()]))
                 .collect()
         })
         .collect();
@@ -277,22 +363,22 @@ fn add_changed(
     add(old_at..old.end, new_at..new.end);
 }
 
-fn join(base: &[&str], ours: &Side, theirs: &Side) -> String {
+fn join(base: &Lines, ours: &Side, theirs: &Side) -> String {
     let mut out = Joined::default();
     let letters = |lines: &[&str]| -> String {
         let lines = lines.iter();
         lines.flat_map(|line| letters(line)).collect()
     };
     let mut from = 0;
-    for to in 0..=base.len() {
-        if !ours.is_edge[to] || !theirs.is_edge[to] || !is_edge(base, to) {
+    for to in 0..=base.all.len() {
+        if !ours.is_edge[to] || !theirs.is_edge[to] || !base.is_edge(to) {
             continue;
         }
         if to > from {
             let (own, other) = (ours.between(from, to), theirs.between(from, to));
             let is_apart = ours.is_apart(own.start) && theirs.is_apart(other.start);
             let (own, other) = (&ours.lines[own], &theirs.lines[other]);
-            let base = &base[from..to];
+            let base = &base.all[from..to];
             // Other line endings are only kept over what's no change at all.
             let is_theirs = own == base || is_same(own, base) && !is_same(other, base);
             out.add(if is_theirs { other } else { own }, is_apart);
@@ -351,15 +437,17 @@ struct Side<'a> {
 }
 
 impl<'a> Side<'a> {
-    fn new(base: &[&str], lines: Vec<&'a str>) -> Self {
-        let count = base.len() + 1;
+    fn new(base: &Lines, side: Lines<'a>) -> Self {
+        let count = base.all.len() + 1;
+        let pairs = pairs(base, &side);
+        let lines = side.all;
         let mut side = Self {
             is_edge: vec![true; count],
             before: vec![0; count],
             after: vec![lines.len(); count],
             lines,
         };
-        for (old, new) in pairs(base, &side.lines) {
+        for (old, new) in pairs {
             if old.is_empty() {
                 continue;
             }
@@ -413,6 +501,36 @@ mod tests {
                 "- a A\n- b B\n- c\n",
             ),
             ("a b\nc d\n", "a b A\nc d\n", "a b\nc D d\n", "a b A\nc d\n"),
+            (
+                "> a b\n> c d\n",
+                "> a b A\n> c d\n",
+                "> a b\n> c D d\n",
+                "> a b A\n> c d\n",
+            ),
+            (
+                "a b\n<i>c</i> d\n",
+                "a b A\n<i>c</i> d\n",
+                "a b\n<i>c</i> D d\n",
+                "a b A\n<i>c</i> d\n",
+            ),
+            (
+                "a\n{% b %}\nc d\n",
+                "a A\n{% b %}\nc d\n",
+                "a\n{% b %}\nc d D\n",
+                "a A\n{% b %}\nc d D\n",
+            ),
+            (
+                "a b\nNote: c d\n",
+                "a b A\nNote: c d\n",
+                "a b\nNote: c D d\n",
+                "a b A\nNote: c d\n",
+            ),
+            (
+                "---\na: b\nc: d\n---\n\ne\n",
+                "---\na: B\nc: d\n---\n\ne\n",
+                "---\na: b\nc: D\n---\n\ne\n",
+                "---\na: B\nc: D\n---\n\ne\n",
+            ),
             (
                 "a\n\nb\n",
                 "a\n\nx\n\nb\n",

@@ -329,6 +329,7 @@ mod running {
         let merged = SaveOutcome::Merged {
             text: "New\n\nHi _all_\n\n_Bye_\n".into(),
             ours: "Hi _all_\n\n_Bye_\n".into(),
+            theirs: "New\n\nHi _all_\n".into(),
         };
         assert_eq!(saved, Ok(merged));
     }
