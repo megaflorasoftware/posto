@@ -316,6 +316,7 @@ export class DocumentSession {
       const schema = this.currentSchema();
       const fields = await this.fieldsFor(content);
       if (content !== this.content || schema !== this.currentSchema()) continue;
+      this.leave();
       this.build(fields);
       return;
     }
@@ -665,9 +666,9 @@ export class DocumentSession {
     this.followEntry();
   }
 
-  /** Edits that a failed delete left in the form are saved after all. */
+  /** Edits that a failed delete left in the editor are saved after all. */
   keepEdits(): void {
-    if (this.openEntry && this.content !== this.openEntry.base) this.onEdit(this.content);
+    if (this.content !== this.made.text) this.onEdit(this.content);
   }
 
   /** Deletes its file, once the saves before that are done. What's typed meanwhile isn't

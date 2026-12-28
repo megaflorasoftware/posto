@@ -234,6 +234,30 @@ it.each([
   expect(disk.text).toBe("a: 0\nb: 0\nc: 3\n");
 });
 
+it("saves the last edit after all when its file couldn't be deleted", async () => {
+  const { disk, document } = await openText("/site/a.txt", false);
+  document.setRaw("a: 1\nb: 0\nc: 0\n", document.view().textRevision);
+  const failing = document.delete(() => Promise.reject(new Error("It's in use.")));
+  await expect(failing).rejects.toThrow("in use");
+  document.keepEdits();
+  await document.flushPendingSave();
+  expect(disk.text).toBe("a: 1\nb: 0\nc: 0\n");
+  expect(document.saveState).toBe("saved");
+});
+
+it("keeps what changed elsewhere when a text gets a form while someone is in it", async () => {
+  const { disk, document } = await openText("/site/a.txt", false);
+  const { textRevision } = document.view();
+  // As when a schema puts it in a collection.
+  await document.setTab("content");
+  await document.setTab("raw");
+  disk.text = disk.text.replace("b: 0", "b: 1");
+  expect(await document.reloadFromDisk()).toBe(true);
+  document.setRaw("a: 1\nb: 0\nc: 0\n", textRevision);
+  await document.flushPendingSave();
+  expect(disk.text).toBe("a: 1\nb: 1\nc: 0\n");
+});
+
 it("doesn't write a deleted file again for what's typed meanwhile", async () => {
   vi.useFakeTimers();
   const { disk, document } = await openText("/site/a.txt", false);

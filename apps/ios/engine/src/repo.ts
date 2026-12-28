@@ -615,9 +615,9 @@ export class RepoSession {
     try {
       await (document && isOpen ? document.delete(work) : work());
     } catch (error) {
+      if (isOpen) document?.keepEdits();
       if (file.dataEntry) {
-        if (isOpen) document?.keepEdits();
-        else if (await document?.reloadFromDisk()) this.documentChanged();
+        if (!isOpen && (await document?.reloadFromDisk())) this.documentChanged();
         void this.listFiles();
       }
       throw error;
@@ -637,7 +637,7 @@ export class RepoSession {
     if (!document || document.path !== path) return;
     const problem = await this.rename(document, (from) =>
       // Another file is open by now, or this one has another name.
-      from === path && this.document === document
+      from === path && this.document === document && !document.removed
         ? followFilenameTemplate(this.root, this.config, path, content)
         : Promise.resolve({ collection: null, folder: null, path: from, problem: null }),
     );
