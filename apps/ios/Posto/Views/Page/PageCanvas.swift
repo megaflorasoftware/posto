@@ -182,6 +182,10 @@ final class PageCanvas: UIView, UITextInput {
     }
 
     private var expected: Expected?
+
+    /// The caret, while the character before it is only selected here. The system does
+    /// that before it deletes one, but what Backspace does depends on where the caret is.
+    private var heldCaret: PageSelection?
     /// The part of the canvas that's on the screen.
     var visible = CGRect.zero { didSet { if visible != oldValue { tile() } } }
     var accessory: UIView?
@@ -240,6 +244,7 @@ final class PageCanvas: UIView, UITextInput {
     func show(_ update: PageUpdate, animated: Bool = false, isWhole: Bool = false) {
         let expected = expected
         self.expected = nil
+        heldCaret = nil
         let before = (length: length, caret: offset(selection.head), wasInCode: isInCode)
         var tellsText = false
         if let patch = update.blocks {
@@ -306,6 +311,7 @@ final class PageCanvas: UIView, UITextInput {
 
     /// Asks for what the system does by itself.
     private func answer(_ op: String, _ args: [String: JSONValue], _ expected: Expected?) {
+        select()
         self.expected = expected
         ask(op, args)
         self.expected = nil
@@ -558,6 +564,11 @@ final class PageCanvas: UIView, UITextInput {
         }
     }
 
+    /// A tap beside the text is one at the end or the start of its line.
+    override func point(inside point: CGPoint, with event: UIEvent?) -> Bool {
+        bounds.insetBy(dx: -20, dy: 0).contains(point)
+    }
+
     override func hitTest(_ point: CGPoint, with event: UIEvent?) -> UIView? {
         let hit = super.hitTest(point, with: event)
         guard let hit, hit !== self, hit.isDescendant(of: content) else { return hit }
@@ -583,7 +594,20 @@ final class PageCanvas: UIView, UITextInput {
 
     // MARK: Asking
 
-    func ask(_ op: String, _ args: [String: JSONValue] = [:]) { delegate?.canvas(self, asks: op, args) }
+    func ask(_ op: String, _ args: [String: JSONValue] = [:]) {
+        select()
+        delegate?.canvas(self, asks: op, args)
+    }
+
+    /// Selects what's only selected here, as it isn't about to be deleted.
+    private func select() {
+        guard heldCaret != nil else { return }
+        heldCaret = nil
+        let (anchor, head) = (JSONValue.number(Double(selection.anchor)), JSONValue.number(Double(selection.head)))
+        expected = .selection(offset(selection.from), offset(selection.to))
+        delegate?.canvas(self, asks: "select", ["anchor": anchor, "head": head])
+        expected = nil
+    }
 
     // MARK: The keyboard
 
@@ -640,6 +664,10 @@ final class PageCanvas: UIView, UITextInput {
     }
 
     func deleteBackward() {
+        if let caret = heldCaret {
+            heldCaret = nil
+            selection = caret
+        }
         let isEmpty = selection.isText && selection.from == selection.to
         answer("key", ["key": "Backspace"], isEmpty ? .deletion : writing(""))
     }
@@ -685,6 +713,13 @@ final class PageCanvas: UIView, UITextInput {
             if !selection.isText || (range.from, range.to) != old {
                 // The end that moves is the one to follow.
                 let movesStart = selection.isText && range.to == old.to && range.from != old.from
+                if movesStart, old.from == old.to, (step(old.to, by: -1) as? PagePosition)?.offset == range.from {
+                    heldCaret = selection
+                    selection = PageSelection(kind: .text, anchor: selection.head, head: place(range.from))
+                    endsLine = false
+                    Task { select() }
+                    return
+                }
                 let (from, to) = (JSONValue.number(Double(place(range.from))), JSONValue.number(Double(place(range.to))))
                 answer("select", ["anchor": movesStart ? to : from, "head": movesStart ? from : to], .selection(range.from, range.to))
             }
