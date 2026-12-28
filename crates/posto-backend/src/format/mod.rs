@@ -10,6 +10,7 @@
 mod prettier;
 mod reading;
 mod tools;
+mod trust;
 
 pub use tools::{configured, usable, Formatter};
 
@@ -20,12 +21,13 @@ use crate::{settings, Backend};
 use posto_core::frontmatter::parse_entry;
 use posto_core::project::data_document::data_document_format;
 use posto_core::protect::{is_kept, Protected};
+use std::cell::RefCell;
 use std::fmt;
 use std::io::{Read, Write as _};
 use std::path::Path;
 use std::process::{Child, Command, Stdio};
 use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
-use std::sync::{mpsc, Arc, Mutex, PoisonError, RwLock};
+use std::sync::{mpsc, Arc, Mutex, OnceLock, PoisonError, RwLock};
 use std::time::{Duration, Instant};
 use tools::{Program, Setup};
 
@@ -147,23 +149,57 @@ fn try_formatters(path: &str, content: &str, deadline: Instant) -> Result<Option
     Ok(None)
 }
 
-/// When formatting has to be done, for all of it.
-static LIMIT: Mutex<Option<Instant>> = Mutex::new(None);
+/// How long someone waits for formatters, which can get shorter while they run: when a
+/// window or the app closes, there's no time left.
+#[derive(Default)]
+pub struct Patience(Mutex<Option<Instant>>);
 
-/// While this is there, formatters are stopped at the time it was made with.
-pub struct Limit(());
+thread_local! {
+    /// Whose files are being saved on this thread.
+    static PATIENCE: RefCell<Option<Arc<Patience>>> = const { RefCell::new(None) };
+}
 
-impl Drop for Limit {
-    fn drop(&mut self) {
-        *LIMIT.lock().unwrap_or_else(PoisonError::into_inner) = None;
+impl Patience {
+    /// Formatters have to be done by then, those that are running included.
+    pub fn ends_at(&self, end: Instant) {
+        *self.0.lock().unwrap_or_else(PoisonError::into_inner) = Some(end);
+    }
+
+    /// Runs work that saves files, with this patience for all of it.
+    pub fn during<T>(self: &Arc<Self>, work: impl FnOnce() -> T) -> T {
+        with_patience(Some(self.clone()), work)
+    }
+
+    fn end(&self) -> Option<Instant> {
+        *self.0.lock().unwrap_or_else(PoisonError::into_inner)
     }
 }
 
-/// Stops formatters after `time`, those that are running included. For when something
-/// can't wait longer, such as quitting.
-pub fn limit(time: Duration) -> Limit {
-    *LIMIT.lock().unwrap_or_else(PoisonError::into_inner) = Some(Instant::now() + time);
-    Limit(())
+fn with_patience<T>(patience: Option<Arc<Patience>>, work: impl FnOnce() -> T) -> T {
+    /// Back to what it was, also after a panic.
+    struct Before(Option<Arc<Patience>>);
+    impl Drop for Before {
+        fn drop(&mut self) {
+            PATIENCE.set(self.0.take());
+        }
+    }
+    let _before = Before(PATIENCE.replace(patience));
+    work()
+}
+
+fn patience() -> Option<Arc<Patience>> {
+    PATIENCE.with_borrow(Clone::clone)
+}
+
+/// When formatting has to be done for the app to quit: soon, for all windows together.
+pub fn end_of_quitting() -> Instant {
+    static END: OnceLock<Instant> = OnceLock::new();
+    *END.get_or_init(end_of_closing)
+}
+
+/// The same for a window that closes.
+pub fn end_of_closing() -> Instant {
+    Instant::now() + Duration::from_secs(2)
 }
 
 /// Several files formatted, by their paths, or as they are. Blocks.
@@ -171,19 +207,22 @@ pub fn format_all(files: Vec<(String, String)>) -> Vec<String> {
     let next = AtomicUsize::new(0);
     // Once is enough to wait for one that hangs.
     let hangs = AtomicBool::new(false);
+    let patience = patience();
     let done: Vec<Mutex<Option<String>>> = files.iter().map(|_| Mutex::default()).collect();
     std::thread::scope(|scope| {
         for _ in 0..AT_ONCE.min(files.len()) {
-            scope.spawn(|| loop {
-                let at = next.fetch_add(1, Ordering::Relaxed);
-                let file = files.get(at).filter(|_| !hangs.load(Ordering::Relaxed));
-                let Some((path, content)) = file else {
-                    return;
-                };
-                match try_formatters(path, content, deadline()) {
-                    Ok(text) => *done[at].lock().unwrap_or_else(PoisonError::into_inner) = text,
-                    Err(_) => hangs.store(true, Ordering::Relaxed),
-                }
+            scope.spawn(|| {
+                with_patience(patience.clone(), || loop {
+                    let at = next.fetch_add(1, Ordering::Relaxed);
+                    let file = files.get(at).filter(|_| !hangs.load(Ordering::Relaxed));
+                    let Some((path, content)) = file else {
+                        return;
+                    };
+                    match try_formatters(path, content, deadline()) {
+                        Ok(text) => *done[at].lock().unwrap_or_else(PoisonError::into_inner) = text,
+                        Err(_) => hangs.store(true, Ordering::Relaxed),
+                    }
+                })
             });
         }
     });
@@ -245,10 +284,16 @@ fn check_one(backend: &Backend, setup: &Setup) -> Result<(), Trouble> {
     if setup.is_dependency && setup.program(backend).is_none() {
         return Ok(());
     }
-    if setup.runs_code && !setup.has_packages {
+    let (name, text) = match formatter {
+        Formatter::Mdformat | Formatter::Rumdl => ("posto.md", "Posto\n"),
+        Formatter::Taplo => ("posto.toml", "posto = 1\n"),
+        _ => ("posto.json", "{}\n"),
+    };
+    let path = format!("{}/{name}", setup.folder.to_text());
+    if setup.arguments(&path).is_none() {
         return match setup.can_install {
             true => Ok(()),
-            false => failed("its configuration runs code, for which the site has no packages"),
+            false => failed("its configuration could run code, and the site has no packages"),
         };
     }
     if formatter == Formatter::Prettier && setup.program(backend).is_none() {
@@ -260,12 +305,6 @@ fn check_one(backend: &Backend, setup: &Setup) -> Result<(), Trouble> {
     let Some(program) = setup.program(backend) else {
         return failed("it isn't installed");
     };
-    let (name, text) = match formatter {
-        Formatter::Mdformat | Formatter::Rumdl => ("posto.md", "Posto\n"),
-        Formatter::Taplo => ("posto.toml", "posto = 1\n"),
-        _ => ("posto.json", "{}\n"),
-    };
-    let path = format!("{}/{name}", setup.folder.to_text());
     let is_offline = program.1.iter().any(|argument| argument == "--offline");
     let end = Instant::now() + CHECK_TIMEOUT;
     match run_program(backend, setup, program, &path, text, end) {
@@ -360,11 +399,6 @@ fn run(
     content: &str,
     deadline: Instant,
 ) -> Result<String, Failure> {
-    // Opening a site that was only just cloned mustn't run anything of it.
-    if setup.runs_code && !setup.has_packages {
-        let why = "its configuration runs code, and the site's packages aren't installed";
-        return Err(why.to_string().into());
-    }
     let program = setup.program(backend);
     let program = program.ok_or_else(|| "it isn't installed".to_string())?;
     run_program(backend, setup, program, path, content, deadline)
@@ -384,14 +418,14 @@ fn run_program(
     // ESLint leaves out what isn't in its folder, which it knows without links.
     let folder = setup.folder.canonical();
     let folder = folder.unwrap_or_else(|_| setup.folder.clone());
-    let path = match path.strip_prefix(&setup.folder.to_text()) {
-        Some(rest) => format!("{}{rest}", folder.to_text()),
-        None => path.to_string(),
-    };
+    let path = setup.real_path(path);
+    let arguments = setup.arguments(&path).ok_or_else(|| {
+        "its configuration could run code, and the site's packages aren't installed".to_string()
+    })?;
     let mut command = Command::new(program);
     command
         .args(first)
-        .args(setup.arguments(&path))
+        .args(arguments)
         .current_dir(folder)
         .env("PATH", setup_path(backend))
         .env("NO_COLOR", "1")
@@ -414,7 +448,11 @@ fn run_program(
         match child.try_wait() {
             Ok(Some(status)) => break status,
             Ok(None) if time_left(deadline).is_zero() => {
-                std::thread::spawn(move || stop(child));
+                // Nothing is left to do it when the app is gone.
+                match patience().and_then(|patience| patience.end()) {
+                    Some(_) => kill(&mut child),
+                    None => drop(std::thread::spawn(move || stop(child))),
+                }
                 return Err(Failure::TooLong);
             }
             Ok(None) => std::thread::sleep(Duration::from_millis(3)),
@@ -437,10 +475,10 @@ fn run_program(
     Ok(formatted)
 }
 
-/// Until `deadline`, or until the limit if that's there and earlier.
+/// Until `deadline`, or until nobody waits any more.
 fn time_left(deadline: Instant) -> Duration {
-    let limit = *LIMIT.lock().unwrap_or_else(PoisonError::into_inner);
-    let end = limit.map_or(deadline, |limit| limit.min(deadline));
+    let end = patience().and_then(|patience| patience.end());
+    let end = end.map_or(deadline, |end| end.min(deadline));
     end.saturating_duration_since(Instant::now())
 }
 
@@ -454,6 +492,11 @@ fn stop(mut child: Child) {
         }
         std::thread::sleep(Duration::from_millis(20));
     }
+    kill(&mut child);
+}
+
+/// The same at once.
+fn kill(child: &mut Child) {
     force_kill_process_tree(child.id());
     let _ = child.kill();
     let _ = child.wait();

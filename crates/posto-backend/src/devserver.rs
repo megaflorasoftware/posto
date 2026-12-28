@@ -440,9 +440,8 @@ pub(crate) fn force_kill_process_tree(pid: u32) {
     if let Some(group) = unix_pid(pid) {
         let _ = rustix::process::kill_process_group(group, rustix::process::Signal::KILL);
     }
-    // There it's killed right away.
     #[cfg(windows)]
-    let _ = pid;
+    kill_process_tree(pid);
 }
 
 /// A process that can be signalled. 0 and 1 stand for more than one process

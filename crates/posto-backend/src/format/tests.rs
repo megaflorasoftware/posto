@@ -196,7 +196,7 @@ fn files_that_a_site_leaves_out_stay_as_they_are() {
     assert!(hook("content/a.md"));
     assert!(!hook("content/old.md") && !hook("a.md") && !hook("themes/a.md"));
     let setup = Setup::find(&site(hooks).root, Formatter::Mdformat);
-    assert_eq!(setup.arguments("a.md"), ["--number", "-"]);
+    assert_eq!(setup.arguments("a.md").unwrap(), ["--number", "-"]);
     let dprint = r#"{"plugins": ["https://plugins.dprint.dev/typescript-0.9.wasm"]}"#;
     assert!(!takes(
         &[("dprint.json", dprint)],
@@ -409,10 +409,16 @@ mod running {
         let end = start + Duration::from_millis(1500);
         assert_eq!(try_format(&site.path("a.md"), "Hi {{ a }}\n", end), None);
         assert!(start.elapsed() < Duration::from_millis(1900));
-        let _limit = limit(Duration::ZERO);
+        // Shortened while it runs.
+        let patience = Arc::new(Patience::default());
+        let end = Instant::now() + Duration::from_millis(300);
         let start = Instant::now();
-        assert_eq!(try_format(&site.path("a.md"), "Hi\n", deadline()), None);
-        assert!(start.elapsed() < Duration::from_millis(500));
+        let text = patience.during(|| {
+            patience.ends_at(end);
+            try_format(&site.path("a.md"), "Hi\n", deadline())
+        });
+        assert_eq!(text, None);
+        assert!(start.elapsed() < Duration::from_millis(900));
     }
 
     #[test]

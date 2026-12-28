@@ -3,7 +3,7 @@
 //! They come from the site's packages, from its configuration files, or from
 //! `.pre-commit-config.yaml`, which sites without Node.js often have instead.
 
-use super::prettier;
+use super::{prettier, trust};
 use crate::env::setup_path;
 use crate::paths::PathExt as _;
 use crate::Backend;
@@ -430,14 +430,14 @@ pub(super) struct Setup {
     pub folder: PathBuf,
     /// The site's packages include it, once they're installed.
     pub is_dependency: bool,
-    /// Its configuration runs code of the site or of its packages.
-    pub runs_code: bool,
     /// The site has installed packages, which only happens when someone wants that.
     pub has_packages: bool,
     /// It has packages to install.
     pub can_install: bool,
     /// The folders its program can be installed in.
     installs: Vec<PathBuf>,
+    /// The folder that all of the site's configuration is in.
+    top: PathBuf,
     /// Its hook, and the folder that's in.
     hook: Option<(PathBuf, Hook)>,
     /// Globs of files to format and of those to leave out, which not every formatter
@@ -457,16 +457,29 @@ impl Setup {
         let first = |is: &dyn Fn(&Folder) -> bool| folders.iter().find(|folder| is(folder));
         let used = first(&|folder| formatter.is_configured_in(folder))
             .or_else(|| first(&|folder| formatter.is_dependency_of(folder)));
-        let programs = match cfg!(windows) {
-            true => ["node_modules/.bin", ".venv/Scripts", "venv/Scripts"],
-            false => ["node_modules/.bin", ".venv/bin", "venv/bin"],
+        let python = if cfg!(windows) { "Scripts" } else { "bin" };
+        let programs = [
+            ("node_modules", ".bin"),
+            (".venv", python),
+            ("venv", python),
+        ];
+        let installed = |folder: &Folder| {
+            let path = folder.path.clone();
+            let programs = programs.into_iter();
+            let programs = programs.filter(|(name, _)| trust::is_installed(&folder.path, name));
+            let programs = programs.map(|(name, programs)| path.join(name).join(programs));
+            programs.collect::<Vec<_>>()
         };
+        let top = folders
+            .last()
+            .map_or(Path::new(root), |folder| &folder.path);
         let mut setup = Self {
             formatter,
             is_dependency: first(&|folder| formatter.is_dependency_of(folder)).is_some(),
             folder: used.map_or_else(|| PathBuf::from(root), |folder| folder.path.clone()),
-            runs_code: false,
-            has_packages: first(&|folder| folder.path.join("node_modules").is_dir()).is_some(),
+            has_packages: first(&|folder| trust::is_installed(&folder.path, "node_modules"))
+                .is_some(),
+            top: top.canonical().unwrap_or_else(|_| top.to_path_buf()),
             hook: folders.iter().find_map(|folder| {
                 let hook = folder.hook(formatter)?.clone();
                 Some((folder.path.clone(), hook))
@@ -476,10 +489,7 @@ impl Setup {
                 package.is_some_and(|package| package.dependencies().next().is_some())
             })
             .is_some(),
-            installs: folders
-                .iter()
-                .flat_map(|folder| programs.map(|programs| folder.path.join(programs)))
-                .collect(),
+            installs: folders.iter().flat_map(installed).collect(),
             include: Vec::new(),
             exclude: Vec::new(),
             config: String::new(),
@@ -498,19 +508,6 @@ impl Setup {
         let read = |file: &PathBuf| std::fs::read_to_string(file).unwrap_or_default();
         let config = file.as_ref().map(read).unwrap_or_default();
         match self.formatter {
-            Formatter::Prettier | Formatter::Oxfmt => {
-                let extension = file.as_ref().and_then(|file| file.extension());
-                let extension = extension.and_then(|extension| extension.to_str());
-                let is_script = extension.is_some_and(|extension| {
-                    ["js", "cjs", "mjs", "ts", "cts", "mts"].contains(&extension)
-                });
-                let key = folder.prettier_key.as_ref();
-                let key = key.filter(|_| self.formatter == Formatter::Prettier && file.is_none());
-                self.runs_code = is_script
-                    || config.contains("plugins")
-                    || key.is_some_and(|key| key.is_string() || key.get("plugins").is_some());
-            }
-            Formatter::Eslint | Formatter::VitePlus => self.runs_code = true,
             Formatter::Dprint => self.config = config,
             Formatter::Deno => {
                 let deno = &folder.deno;
@@ -562,9 +559,46 @@ impl Setup {
             || has(kind)
     }
 
-    pub fn arguments(&self, path: &str) -> Vec<String> {
-        let options = self.hook.as_ref().map(|(_, hook)| hook.options.as_slice());
-        self.formatter.arguments(path, options.unwrap_or_default())
+    /// A path in its folder without the links that lead to the folder.
+    pub fn real_path(&self, path: &str) -> String {
+        let folder = self.folder.canonical();
+        match (path.strip_prefix(&self.folder.to_text()), folder) {
+            (Some(rest), Ok(folder)) => format!("{}{rest}", folder.to_text()),
+            _ => path.to_string(),
+        }
+    }
+
+    /// What to give it to format the file at `path`. `None` if that could run something
+    /// of the site before its packages are installed.
+    pub fn arguments(&self, path: &str) -> Option<Vec<String>> {
+        let path = &self.real_path(path);
+        let hook = self.hook.as_ref();
+        let mut options = hook.map_or(Vec::new(), |(_, hook)| hook.options.clone());
+        if !self.has_packages {
+            let configs = self.formatter.configs();
+            let are_data = |is_code| trust::are_data(path, &self.top, configs, is_code);
+            let is_harmless = match self.formatter {
+                Formatter::Prettier => {
+                    let own = trust::prettier_arguments(path, &self.top, configs)?;
+                    options.splice(0..0, own);
+                    true
+                }
+                Formatter::Oxfmt | Formatter::Biome => are_data(trust::has_plugins),
+                Formatter::Dprint => are_data(trust::has_programs),
+                Formatter::Rumdl => {
+                    let configs = [configs, &[trust::PYPROJECT]].concat();
+                    trust::are_data(path, &self.top, &configs, trust::has_tools)
+                }
+                // They have nothing to run.
+                Formatter::Deno | Formatter::Mdformat | Formatter::Taplo => true,
+                Formatter::VitePlus | Formatter::Eslint => false,
+            };
+            let mut given = hook.iter().flat_map(|(_, hook)| &hook.options);
+            if !is_harmless || !given.all(|option| trust::is_plain_option(option)) {
+                return None;
+            }
+        }
+        Some(self.formatter.arguments(path, &options))
     }
 
     /// The program to run. The site's own, one that's installed for everything, or

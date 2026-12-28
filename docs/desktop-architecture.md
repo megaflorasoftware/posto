@@ -145,10 +145,14 @@ configures Prettier without installing it gets Posto's, which is downloaded once
   it was. `tests/real_formatters.rs` runs the real ones on pages of each framework.
 - What was edited and what the formatter changed are told apart by `save::Base`, which
   has the text that the editor had and the one that the file got for it. Merging a
-  formatted text with one that isn't takes every line of it for an edit.
+  formatted text with one that isn't takes every line of it for an edit. So edits are
+  first carried over, line by line, to what the file had.
 - Nothing of a site runs before its packages are installed, and Python packages are
-  only downloaded once someone agrees.
-- Quitting writes the text first and formats afterwards, for two seconds at most.
+  only downloaded once someone agrees. Until then `format/trust.rs` only lets a
+  formatter have a configuration whose every option is known to be data. Packages that
+  come with the repository don't count as installed.
+- Quitting writes the text first and formats afterwards, for two seconds at most. Each
+  window has its own `format::Patience`, so closing one doesn't stop the others' saves.
   Library entries are formatted in the background, as they're saved on the UI thread.
 - The editor doesn't show what the formatter made of its text until the file is
   opened again. Replacing the text would lose the caret and the undo history, so

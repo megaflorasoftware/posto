@@ -2,6 +2,7 @@
 
 use crate::ui::PublishedSizes;
 use gpui_kit::{prelude::*, *};
+use posto_backend::format::{end_of_closing, end_of_quitting, Patience};
 use posto_backend::save::tidy_while;
 use posto_core::project::layout::SiteLayout;
 use posto_core::project::media_library::image_srcset;
@@ -21,7 +22,7 @@ use std::collections::{BTreeSet, HashMap, HashSet};
 use std::path::Path;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::Arc;
-use std::time::Duration;
+use std::time::Instant;
 
 #[derive(Clone, Debug, Default)]
 pub struct FolderListing {
@@ -56,9 +57,6 @@ struct Tidying {
     paths: BTreeSet<String>,
     stopped: Arc<AtomicBool>,
 }
-
-/// How long formatting may take when the site or the app closes.
-const LAST_FORMATTING: Duration = Duration::from_secs(2);
 
 /// Something about an entry's save that the user has to know.
 pub enum EntryEvent {
@@ -97,11 +95,12 @@ pub struct MediaIndex {
 impl MediaIndex {
     pub fn new(root: String, cx: &mut Context<Self>) -> Self {
         cx.on_app_quit(|this, _| {
-            this.write_last();
+            this.write_last(end_of_quitting());
             async {}
         })
         .detach();
-        cx.on_release(|this, _| this.write_last()).detach();
+        cx.on_release(|this, _| this.write_last(end_of_closing()))
+            .detach();
         Self {
             root,
             stores: LibraryStores::default(),
@@ -517,15 +516,15 @@ impl MediaIndex {
     }
 
     /// Writes what's left when there's no one to ask any more.
-    fn write_last(&mut self) {
+    fn write_last(&mut self, end: Instant) {
         for path in self.edits.keys().cloned().collect::<Vec<_>>() {
             self.write_entry(path, Both::KeepOurs);
         }
-        let _limit = posto_backend::format::limit(LAST_FORMATTING);
         self.stop_tidying();
-        for path in std::mem::take(&mut self.untidy) {
-            tidy_while(&path, &|| true);
-        }
+        let patience = Arc::new(Patience::default());
+        patience.ends_at(end);
+        let paths = std::mem::take(&mut self.untidy);
+        patience.during(|| paths.iter().for_each(|path| tidy_while(path, &|| true)));
     }
 }
 
