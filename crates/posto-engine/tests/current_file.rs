@@ -1072,6 +1072,47 @@ fn edits_that_cannot_be_written_are_kept_for_a_file_that_is_not_open() {
     assert_eq!(file.unwritten(), []);
 }
 
+/// The question is about the first of two saves, and the second one fails.
+#[test]
+fn a_question_is_about_the_last_version() {
+    let (mut disk, mut file) = disputed();
+    let first = hold(&mut file);
+    let latest = POST
+        .replace("One", "Ours")
+        .replace("Third.", "Third, typed.");
+    edit_after_pause(&mut file, latest.clone());
+    file.open_file("/s/other.md");
+    let result = disk.run(&first);
+    file.finish(first.id, result);
+    let second = hold(&mut file);
+    file.finish(second.id, Err("not UTF-8".into()));
+    settle(&mut file, &mut disk);
+    assert_eq!(file.file_path(), Some("/s/other.md"));
+    assert_eq!(file.unwritten()[0].content, latest);
+    file.resolve_conflict("/s/post.md", true);
+    settle(&mut file, &mut disk);
+    assert_eq!(disk.files["/s/post.md"], latest);
+}
+
+/// "Use version on disk" while a save runs, and then the file is deleted.
+#[test]
+fn a_deleted_file_is_not_put_back() {
+    let (mut disk, mut file) = disputed();
+    settle(&mut file, &mut disk);
+    edit_after_pause(&mut file, POST.replace("One", "Ours, longer"));
+    let save = hold(&mut file);
+    disk.files.insert("/s/post.md".into(), POST.into());
+    let result = disk.run(&save);
+    file.resolve_conflict("/s/post.md", false);
+    file.delete_file(FileEntry {
+        path: "/s/post.md".into(),
+        ..Default::default()
+    });
+    file.finish(save.id, result);
+    settle(&mut file, &mut disk);
+    assert!(!disk.files.contains_key("/s/post.md"));
+}
+
 #[test]
 fn discarded_edits_stay_away() {
     let (mut disk, mut file) = disputed();

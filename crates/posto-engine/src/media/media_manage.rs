@@ -568,13 +568,21 @@ pub fn save_library_edit(edit: LibraryEdit) -> Result<MediaOutcome, String> {
     if left_behind == LeftBehind::Ask && !plan.left_behind.is_empty() {
         return Ok(MediaOutcome::Asks(plan.left_behind));
     }
+    let serialized = formatted(&target_metadata_path, serialized);
+    // Formatting it takes a while.
+    if posto_backend::fs::read_text_file(asset.metadata_path.clone())? != disk {
+        return Err(format!(
+            "{} changed while it was saved.",
+            asset.metadata_path
+        ));
+    }
     posto_backend::fs::rename_image_library_asset(
         library_root.clone(),
         image_path.clone(),
         asset.metadata_path.clone(),
         target_image_path.clone(),
         target_metadata_path.clone(),
-        formatted(&target_metadata_path, serialized),
+        serialized,
     )?;
     if let Err(error) = apply_image_library_reference_updates(&plan) {
         let _ = posto_backend::fs::rename_image_library_asset(

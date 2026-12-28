@@ -55,6 +55,7 @@ use posto_core::project::entry_merge::Both;
 use posto_core::{DataEntryRef, FileEntry};
 use serde::Serialize;
 use std::collections::{BTreeMap, VecDeque};
+use std::path::Path;
 use std::time::Duration;
 
 mod entry;
@@ -241,13 +242,16 @@ impl Step {
                 path,
                 written,
                 content,
-            } => posto_backend::save::save_text_file(path, written, content).map(|outcome| {
-                match outcome {
+            } if Path::new(path).exists() => {
+                let saved = posto_backend::save::save_text_file(path, written, content);
+                saved.map(|outcome| match outcome {
                     SaveOutcome::Merged { text, .. } => StepOutput::Text(text),
                     SaveOutcome::Conflict(disk) => StepOutput::Text(disk),
                     _ => StepOutput::Text(content.clone()),
-                }
-            }),
+                })
+            }
+            // It was deleted since then.
+            StepKind::Restore { .. } => Ok(StepOutput::Done),
         }
     }
 }
@@ -1332,8 +1336,15 @@ impl CurrentFile {
                 self.forget_bases();
             }
             Err(error) => {
+                // What's asked about is the last version of it.
+                if let Some(conflict) = self.conflicts.get_mut(&path) {
+                    conflict.ours = content.clone();
+                    conflict.entry = entry.clone();
+                }
                 if current {
                     self.save_failed = true;
+                } else if self.conflicts.contains_key(&path) {
+                    // It's kept there.
                 } else if !self.has_queued_save(&path) {
                     // The editor doesn't have them any more.
                     let edits = Conflict {
@@ -1355,7 +1366,8 @@ impl CurrentFile {
         if is_open && self.content == chosen && self.autosave.is_none() {
             match &result {
                 Ok(StepOutput::Text(text)) => self.set_content_from_disk(text.clone()),
-                _ => self.reload_from_disk(),
+                Ok(_) => {}
+                Err(_) => self.reload_from_disk(),
             }
         }
         match result {
@@ -1447,8 +1459,10 @@ impl CurrentFile {
     /// Forgets what's about a file or folder that's gone. Writing it would
     /// bring that back.
     fn removed(&mut self, gone: &str) {
-        self.queue
-            .retain(|(_, op)| !matches!(op, Op::Save { path, .. } if is_at_or_below(path, gone)));
+        self.queue.retain(|(_, op)| {
+            !matches!(op, Op::Save { path, .. } | Op::Restore { path, .. }
+                if is_at_or_below(path, gone))
+        });
         self.conflicts.retain(|path, _| !is_at_or_below(path, gone));
         self.unsaved.retain(|path, _| !is_at_or_below(path, gone));
         let open = self.file_path.as_deref();
