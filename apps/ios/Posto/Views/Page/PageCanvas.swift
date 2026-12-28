@@ -591,6 +591,8 @@ final class PageCanvas: UIView, UITextInput {
     override func hitTest(_ point: CGPoint, with event: UIEvent?) -> UIView? {
         let hit = super.hitTest(point, with: event)
         guard let hit, hit !== self, hit.isDescendant(of: content) else { return hit }
+        // Beside and below everything.
+        if hit === content { return self }
         // The text in a component is text.
         if text(at: point) != nil, !isOnAtom(point), !(hit is UIButton) { return self }
         return hit
