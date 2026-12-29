@@ -5,7 +5,7 @@ use super::{ServerStatus, SetupStep, StepId, StepStatus};
 use crate::backend::backend;
 use gpui_kit::{prelude::*, *};
 use posto_backend::devserver::DevServerSession;
-use posto_backend::{env, Backend};
+use posto_backend::{env, trust, Backend};
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Mutex, PoisonError};
 use std::time::{Duration, Instant};
@@ -100,12 +100,18 @@ impl DevServer {
                     Ok(())
                 })
                 .ok();
-                env::check_environment(&backend, root)
+                if !trust::is_trusted(&backend, &root) {
+                    return None;
+                }
+                Some(env::check_environment(&backend, root))
             }
         });
         self.task = Some(cx.spawn(async move |this, cx| {
             let environment = check.await;
             this.update(cx, |this, cx| {
+                let Some(environment) = environment else {
+                    return this.set_status(ServerStatus::Untrusted, cx);
+                };
                 let steps = match &environment {
                     Ok(environment) => setup_steps(environment),
                     Err(error) => vec![server_step(StepStatus::Error, error.clone())],

@@ -239,6 +239,7 @@ fn start(session: &DevServerSession, root: &str) -> u16 {
 fn check(sites: &Path, site: &RealSite, backend: &Backend) {
     let folder = sites.join(site.folder);
     let root = folder.to_string_lossy().into_owned();
+    posto_backend::trust::trust(backend, &root, &root).unwrap();
     let environment = check_environment(backend, root.clone()).unwrap();
     let session = DevServerSession::new(backend);
     let proxy = start(&session, &root);

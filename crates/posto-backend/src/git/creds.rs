@@ -127,6 +127,17 @@ pub fn platform_creds() -> impl CredentialProvider {
     MobileCreds
 }
 
+/// The configuration that says what to ask for credentials. A folder can come with a `.git`
+/// of its own, whose helpers would be any program, so the repository's counts once it's
+/// trusted.
+pub fn credential_config(repo: &Repository) -> Result<git2::Config, git2::Error> {
+    #[cfg(feature = "desktop")]
+    if !repo.workdir().is_some_and(crate::trust::is_known) {
+        return git2::Config::open_default();
+    }
+    repo.config()
+}
+
 /// How many candidate credentials one operation may offer before giving up.
 /// The cap matters: libgit2 re-asks the callback after every rejected
 /// credential, and a provider that keeps returning the same bad answer

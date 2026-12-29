@@ -20,6 +20,7 @@ fn site(files: &[(&str, &str)]) -> Fixture {
         root: root.to_text(),
         _dir: dir,
     };
+    trust_of::trust(&site.backend, &site.root, &site.root).unwrap();
     for (path, content) in files {
         site.write(path, content);
     }

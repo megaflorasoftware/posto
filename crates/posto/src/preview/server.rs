@@ -32,6 +32,8 @@ pub struct SetupStep {
 pub enum ServerStatus {
     #[default]
     Idle,
+    /// Nothing of the site may run before the user trusts it.
+    Untrusted,
     /// Checks and installs running, or waiting for the Install button.
     Setup {
         steps: Vec<SetupStep>,

@@ -26,6 +26,8 @@ pub enum PreviewEvent {
     Leaving,
     /// The site's dev server runs, perhaps again.
     ServerStarted,
+    /// The user trusts the site.
+    Trusted,
     /// The user wants to see the file, given in full, that keeps the site's
     /// dev server from starting.
     OpenFailed(String),
@@ -508,6 +510,15 @@ impl PreviewPane {
         }
         match self.server.read(cx).status().clone() {
             ServerStatus::Idle => div().into_any_element(),
+            ServerStatus::Untrusted => placeholder()
+                .child(
+                    Button::new("trust")
+                        .primary()
+                        .small()
+                        .label("Trust site")
+                        .on_click(cx.listener(|_, _, _, cx| cx.emit(PreviewEvent::Trusted))),
+                )
+                .into_any_element(),
             ServerStatus::Setup {
                 steps,
                 awaiting_install,

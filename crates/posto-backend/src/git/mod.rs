@@ -19,7 +19,7 @@ use std::time::{Duration, SystemTime};
 
 use crate::media::journal;
 use crate::paths::PathExt as _;
-use creds::{platform_creds, platform_signature, remote_callbacks};
+use creds::{credential_config, platform_creds, platform_signature, remote_callbacks};
 pub use left_out::LeftOut;
 use submodules::{is_submodule, restage, submodules_in};
 pub(crate) use unfinished_pull::Unfinished;
@@ -372,7 +372,7 @@ impl Client {
             Err(_) => "origin".to_string(),
         };
         let mut remote = self.repo.find_remote(&remote_name).map_err(err_str)?;
-        let config = self.repo.config().map_err(err_str)?;
+        let config = credential_config(&self.repo).map_err(err_str)?;
         let mut opts = FetchOptions::new();
         opts.remote_callbacks(remote_callbacks(config, platform_creds()));
         // Empty refspec list = the remote's configured fetch refspecs, which
@@ -1189,7 +1189,7 @@ impl Client {
         let head = self.repo.head().map_err(transport)?;
         let refname = head.name().map_err(transport)?.to_string();
         let mut remote = self.repo.find_remote("origin").map_err(transport)?;
-        let config = self.repo.config().map_err(transport)?;
+        let config = credential_config(&self.repo).map_err(transport)?;
         // Per-ref push failures (non-fast-forward, rejected hooks) surface
         // through this callback, not as an Err from push().
         let rejection = std::rc::Rc::new(std::cell::RefCell::new(None::<String>));
@@ -1247,7 +1247,7 @@ impl Client {
         let Ok(mut remote) = self.repo.find_remote("origin") else {
             return RemoteCommit::Unreachable;
         };
-        let Ok(config) = self.repo.config() else {
+        let Ok(config) = credential_config(&self.repo) else {
             return RemoteCommit::Unreachable;
         };
         let callbacks = remote_callbacks(config, platform_creds());

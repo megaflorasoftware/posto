@@ -152,6 +152,8 @@ fn routes_are_what_dev_servers_serve() {
         if only.as_ref().is_some_and(|only| *only != name) {
             continue;
         }
+        let root = site.path().to_string_lossy().into_owned();
+        posto_backend::trust::trust(&backend, &root, &root).unwrap();
         let found = check(&site.path(), &backend);
         wrong.extend(found.into_iter().map(|error| format!("{name}: {error}")));
     }

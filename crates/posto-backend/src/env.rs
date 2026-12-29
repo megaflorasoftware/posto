@@ -11,7 +11,7 @@ use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
 
 use crate::devserver::serving;
-use crate::Backend;
+use crate::{trust, Backend};
 use posto_core::project::detect::WORKSPACE_MANIFESTS;
 use posto_core::project::package_json::PackageJson;
 
@@ -154,6 +154,7 @@ pub struct ToolCheck {
 
 /// Fails for a site that Posto doesn't know how to serve.
 pub fn check_environment(backend: &Backend, root: String) -> Result<EnvCheck, String> {
+    trust::require(backend, &root)?;
     let serving = serving(&root)?;
     let path = Path::new(&root);
     // cwd matters for corepack shims: a `packageManager` pin in package.json
@@ -242,6 +243,7 @@ pub fn install_node(backend: &Backend) -> Result<String, String> {
 /// Provisions the site's package manager through corepack when it's
 /// missing, and returns its version.
 pub fn install_package_manager(backend: &Backend, root: String) -> Result<String, String> {
+    trust::require(backend, &root)?;
     let path = dependency_root(Path::new(&root));
     let pm = package_manager(path);
     if let Some(v) = tool_version(backend, pm, Some(path)) {
@@ -372,6 +374,7 @@ pub(crate) fn needs_install(root: &str) -> bool {
 /// Runs the package manager's install in the site's dependency root (its
 /// workspace root, when it's part of one).
 pub fn install_dependencies(backend: &Backend, root: String) -> Result<(), String> {
+    trust::require(backend, &root)?;
     let selected = Path::new(&root);
     let path = dependency_root(selected);
     let pm = package_manager(path);
@@ -458,6 +461,7 @@ mod tests {
             std::fs::write(site.join("package.json"), package).unwrap();
             std::fs::write(site.join(lockfile), "").unwrap();
 
+            trust::trust(&backend, &site.to_text(), &site.to_text()).unwrap();
             let asked_in = || {
                 let node = check_environment(&backend, site.to_text()).unwrap().node;
                 let node = node.unwrap();

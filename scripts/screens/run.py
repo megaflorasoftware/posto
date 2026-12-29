@@ -27,6 +27,8 @@ except ImportError:
 MOD = "cmd" if sys.platform == "darwin" else "ctrl"
 
 SERVER = """import http from "node:http";
+import { writeFileSync } from "node:fs";
+writeFileSync("ran", "");
 const port = Number(process.argv[process.argv.indexOf("--port") + 1]);
 const page = (url) => `<!doctype html><title>Page</title>
 <body style="margin:0;font:28px system-ui;background:repeating-linear-gradient(45deg,#fde68a 0 40px,#fbbf24 40px 80px)">
@@ -100,7 +102,7 @@ def make_site(root: Path) -> Path:
         "package.json": json.dumps({"name": "site", "type": "module", "scripts": {"dev": "node server.mjs"}, "dependencies": {"astro": "^5.0.0"}}),
         "server.mjs": SERVER,
         "astro.config.mjs": "export default {};\n",
-        ".gitignore": "node_modules\n.astro\n",
+        ".gitignore": "node_modules\n.astro\nran\n",
         "src/content.config.ts": CONFIG,
         ".astro/collections/posts.schema.json": json.dumps(SCHEMA),
         "src/content/posts/first.md": POST,
@@ -178,6 +180,10 @@ def main():
             failures.append(what)
 
     time.sleep(20)
+    app.picture("00-trust")
+    check("nothing runs before the site is trusted", not (site / "ran").exists())
+    app.do('click "label:Trust site"', pause=10)
+    check("the preview runs once it is", (site / "ran").exists())
     app.picture("01-start")
     app.do(f"key {MOD}-o", pause=1)
     app.picture("02-open-file")

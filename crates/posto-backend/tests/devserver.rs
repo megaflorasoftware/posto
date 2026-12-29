@@ -71,6 +71,48 @@ fn pid_files(backend: &Backend) -> Vec<PathBuf> {
         .unwrap_or_default()
 }
 
+/// Nothing is started for a site that isn't trusted.
+fn trust_all(backend: &Backend, folder: &Path) {
+    let folder = folder.to_string_lossy();
+    posto_backend::trust::trust(backend, &folder, &folder).unwrap();
+}
+
+#[test]
+fn nothing_runs_for_a_site_that_isnt_trusted() {
+    let _serial = serial();
+    let dir = tempfile::tempdir().unwrap();
+    let backend = Backend::new(AppDirs::in_root(&dir.path().join("app")));
+    let site = dir.path().join("site");
+    let ran = dir.path().join("ran");
+    let run = format!("touch {}", ran.display());
+    std::fs::create_dir_all(site.join("node_modules")).unwrap();
+    std::fs::create_dir_all(site.join(".posto")).unwrap();
+    std::fs::write(site.join("astro.config.mjs"), "").unwrap();
+    let package = serde_json::json!({ "scripts": { "dev": run } });
+    std::fs::write(site.join("package.json"), package.to_string()).unwrap();
+    let index = serde_json::json!({ "version": 1, "dev": { "command": run } });
+    std::fs::write(site.join(".posto/index.json"), index.to_string()).unwrap();
+
+    let session = DevServerSession::new(&backend);
+    let root = site.to_string_lossy().to_string();
+    let refused = |result: Result<(), String>| assert!(result.unwrap_err().contains("trusted"));
+    refused(session.start_dev_server(root.clone()).map(|_| ()));
+    refused(posto_backend::env::check_environment(&backend, root.clone()).map(|_| ()));
+    refused(posto_backend::env::install_dependencies(
+        &backend,
+        root.clone(),
+    ));
+    refused(posto_backend::env::install_package_manager(&backend, root.clone()).map(|_| ()));
+    refused(posto_backend::format::install(&backend, &root));
+    assert!(list_pages(&backend, &root).is_none());
+    std::thread::sleep(Duration::from_millis(300));
+    assert!(!ran.exists());
+
+    trust_all(&backend, &site);
+    session.start_dev_server(root).unwrap();
+    assert!(wait_for(|| ran.exists()));
+}
+
 fn sleeper() -> std::process::Child {
     Command::new("sleep")
         .arg("60")
@@ -84,6 +126,7 @@ fn sessions_kill_their_process_tree_when_dropped() {
     let _serial = serial();
     let dir = tempfile::tempdir().unwrap();
     let backend = Backend::new(AppDirs::in_root(dir.path()));
+    trust_all(&backend, dir.path());
     let first_site = sleepy_site(&dir.path().join("a"));
     let second_site = sleepy_site(&dir.path().join("b"));
 
@@ -115,6 +158,7 @@ fn a_site_that_is_served_already_says_so() {
     let _serial = serial();
     let dir = tempfile::tempdir().unwrap();
     let backend = Backend::new(AppDirs::in_root(dir.path()));
+    trust_all(&backend, dir.path());
     let site = dir.path().join("site");
     std::fs::create_dir_all(site.join("node_modules/.bin")).unwrap();
     std::fs::write(site.join("astro.config.mjs"), "").unwrap();
@@ -141,6 +185,7 @@ fn a_plain_html_site_is_served_without_a_process() {
     let _serial = serial();
     let dir = tempfile::tempdir().unwrap();
     let backend = Backend::new(AppDirs::in_root(dir.path()));
+    trust_all(&backend, dir.path());
     let site = dir.path().join("site");
     std::fs::create_dir_all(site.join("blog")).unwrap();
     std::fs::write(site.join("index.html"), "<title>Home</title>").unwrap();
@@ -174,6 +219,7 @@ fn quitting_kills_every_session_server() {
     let _serial = serial();
     let dir = tempfile::tempdir().unwrap();
     let backend = Backend::new(AppDirs::in_root(dir.path()));
+    trust_all(&backend, dir.path());
     let site = sleepy_site(dir.path());
     let session = DevServerSession::new(&backend);
     session
@@ -195,6 +241,7 @@ fn stale_servers_of_dead_apps_are_reaped() {
     let _serial = serial();
     let dir = tempfile::tempdir().unwrap();
     let backend = Backend::new(AppDirs::in_root(dir.path()));
+    trust_all(&backend, dir.path());
     let config = backend.dirs().config_dir().unwrap();
     std::fs::create_dir_all(pid_dir(&backend)).unwrap();
 
@@ -232,6 +279,7 @@ fn a_damaged_pid_file_kills_nothing() {
     let _serial = serial();
     let dir = tempfile::tempdir().unwrap();
     let backend = Backend::new(AppDirs::in_root(dir.path()));
+    trust_all(&backend, dir.path());
     let config = backend.dirs().config_dir().unwrap();
     std::fs::create_dir_all(pid_dir(&backend)).unwrap();
     // As groups, these are this test's own and every process there is.
@@ -249,6 +297,7 @@ fn a_framework_lists_its_pages_without_writing_in_the_site() {
     let _serial = serial();
     let dir = tempfile::tempdir().unwrap();
     let backend = Backend::new(AppDirs::in_root(dir.path()));
+    trust_all(&backend, dir.path());
     let site = dir.path().join("site");
     let programs = site.join("node_modules/.bin");
     std::fs::create_dir_all(&programs).unwrap();
