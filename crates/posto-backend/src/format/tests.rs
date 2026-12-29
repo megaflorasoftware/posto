@@ -386,7 +386,13 @@ mod running {
     #[test]
     fn one_that_hangs_is_stopped() {
         for script in ["sleep 30", "trap '' TERM; sleep 30; sleep 30"] {
-            let site = ready(&format!("echo $$ > \"$(dirname $0)/../../id\"; {script}"));
+            let site = ready(&format!(
+                "[ \"$1\" = first ] && exit; echo $$ > \"$(dirname $0)/../../id\"; {script}"
+            ));
+            // A Mac looks at new programs before they start, which takes a while when it's busy.
+            let program = site.path("node_modules/.bin/prettier");
+            let first = std::process::Command::new(program).arg("first").status();
+            assert!(first.unwrap().success());
             let setup = Setup::find(&site.root, Formatter::Prettier);
             let end = Instant::now() + Duration::from_secs(2);
             let result = run(&site.backend, &setup, &site.path("a.md"), "Hi\n", end);
