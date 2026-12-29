@@ -10,7 +10,7 @@
 use crate::fs::{link_target, read_text_file_optional, write_text_file};
 use crate::merge::{carry, combine, with_front_of};
 use posto_core::frontmatter::parse_entry;
-use std::path::Path;
+use std::path::{Component, Path, PathBuf};
 use std::sync::{Mutex, PoisonError};
 
 pub use crate::merge::{merge, merge_over};
@@ -118,20 +118,41 @@ const TRIES: usize = 5;
 /// link in the place of a page that's open, or of its folder.
 fn is_outside(path: &str) -> bool {
     let path = Path::new(path);
-    let Some(root) = path
+    let repositories = path
         .ancestors()
         .skip(1)
-        .find(|folder| folder.join(".git").exists())
-    else {
+        .filter(|folder| folder.join(".git").exists())
+        .map(Path::canonicalize);
+    let mut root: Option<PathBuf> = None;
+    for repository in repositories {
+        let Ok(repository) = repository else {
+            return true;
+        };
+        // One that isn't in the next is only there through a link in that.
+        root = match root {
+            Some(root) if root.starts_with(&repository) => Some(root),
+            _ => Some(repository),
+        };
+    }
+    let Some(root) = root else {
         return false;
     };
-    let target = link_target(path).unwrap_or_else(|_| path.to_path_buf());
-    // As much of it as is there.
-    let found = target.ancestors().find_map(|part| part.canonicalize().ok());
-    match (root.canonicalize(), found) {
-        (Ok(root), Some(found)) => !found.starts_with(root),
-        _ => true,
+    let Ok(target) = link_target(path) else {
+        return true;
+    };
+    // As much of it as is there. Folders that aren't are made.
+    for part in target.ancestors() {
+        if let Ok(found) = part.canonicalize() {
+            let missing = target.strip_prefix(part).unwrap_or(&target);
+            let goes_up = |part| matches!(part, Component::ParentDir);
+            return !found.starts_with(root) || missing.components().any(goes_up);
+        }
+        // A link to nothing, or one that can't be followed.
+        if part.symlink_metadata().is_ok() {
+            return true;
+        }
     }
+    true
 }
 
 /// Writes `content` if the file still has `disk`, and says whether it did. Blocks.
@@ -546,6 +567,71 @@ mod tests {
             let path = at(path).to_string_lossy().into_owned();
             save(&path, &BASE.into(), &edited, saving).unwrap();
             assert_eq!(std::fs::read_to_string(at(target)).unwrap(), edited);
+        }
+    }
+
+    /// Links that only seem to stay inside.
+    #[cfg(unix)]
+    #[test]
+    fn nothing_is_written_outside_by_a_detour() {
+        use std::os::unix::fs::symlink;
+        let dir = tempfile::tempdir().unwrap();
+        let at = |path: &str| dir.path().join(path);
+        std::fs::create_dir_all(at("site/posts")).unwrap();
+        std::fs::create_dir_all(at("home/other/inner")).unwrap();
+        for repo in ["site", "home/other", "home/other/inner"] {
+            git2::Repository::init(at(repo)).unwrap();
+        }
+        for (link, to) in [
+            // Saving makes the folder that isn't there, and then it leads out.
+            ("site/posts/a.md", "missing/../../../home/a.md"),
+            ("site/posts/b.md", "missing/deeper/../../../../home/b.md"),
+            ("site/gone", "../home/gone"),
+            // Repositories of their own.
+            ("site/linked", "../home/other"),
+        ] {
+            symlink(to, at(link)).unwrap();
+        }
+        let edited = BASE.replace("First.", "Ours.");
+        for path in [
+            "site/posts/a.md",
+            "site/posts/b.md",
+            "site/gone/a.md",
+            "site/linked/a.md",
+            "site/linked/inner/a.md",
+        ] {
+            let path = at(path).to_string_lossy().into_owned();
+            let error = save_text_file(&path, BASE, &edited).unwrap_err();
+            assert!(error.contains("outside the site"), "{path}: {error}");
+        }
+        for path in ["a.md", "b.md", "gone", "other/a.md", "other/inner/a.md"] {
+            assert!(!at("home").join(path).exists(), "{path}");
+        }
+    }
+
+    /// A page that's gone is written again, in its folder too, wherever the site is.
+    #[cfg(unix)]
+    #[test]
+    fn a_site_behind_a_link_or_in_another_repository_is_saved() {
+        use std::os::unix::fs::symlink;
+        let dir = tempfile::tempdir().unwrap();
+        let at = |path: &str| dir.path().join(path);
+        std::fs::create_dir_all(at("real/site/sub")).unwrap();
+        for repo in ["real/site", "real/site/sub"] {
+            git2::Repository::init(at(repo)).unwrap();
+        }
+        symlink("real", at("linked")).unwrap();
+        symlink("real/site", at("opened")).unwrap();
+        for path in [
+            "real/site/new/a.md",
+            "real/site/sub/new/b.md",
+            "linked/site/c.md",
+            "opened/d.md",
+            "opened/sub/e.md",
+        ] {
+            let path = at(path).to_string_lossy().into_owned();
+            save_text_file(&path, BASE, "new\n").unwrap();
+            assert_eq!(std::fs::read_to_string(&path).unwrap(), "new\n");
         }
     }
 
