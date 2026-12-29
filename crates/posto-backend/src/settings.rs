@@ -129,6 +129,47 @@ pub fn get_recent_roots(backend: &Backend) -> Vec<String> {
         .unwrap_or_default()
 }
 
+/// The folders whose sites may run something. Before there was that, all did, so those
+/// that were opened then have it.
+pub(crate) fn get_trusted_roots(backend: &Backend) -> Vec<String> {
+    trusted_roots(&read_settings(backend))
+}
+
+fn trusted_roots(settings: &serde_json::Value) -> Vec<String> {
+    let text = |value: &serde_json::Value| value.as_str().map(str::to_string);
+    if let Some(trusted) = settings.get("trusted_roots") {
+        let trusted = trusted.as_array().into_iter().flatten();
+        return trusted.filter_map(text).collect();
+    }
+    let recent = settings["recent_roots"].as_array().into_iter().flatten();
+    let recent = recent.chain(settings.get("last_root")).filter_map(text);
+    let mut opened = Vec::new();
+    for root in recent {
+        let site = settings["work_dirs"].get(&root).and_then(text);
+        // Any other folder can have projects that were never opened.
+        if site.is_none() || crate::trust::is_repository(&root) {
+            opened.push(root);
+        }
+        opened.extend(site);
+    }
+    opened
+}
+
+pub(crate) fn add_trusted_roots(
+    backend: &Backend,
+    roots: impl IntoIterator<Item = String>,
+) -> Result<(), String> {
+    change(backend, |settings| {
+        let mut trusted = trusted_roots(settings);
+        for root in roots {
+            if !trusted.contains(&root) {
+                trusted.push(root);
+            }
+        }
+        settings["trusted_roots"] = serde_json::json!(trusted);
+    })
+}
+
 /// Whether developer mode is on (off when unset).
 pub fn get_developer_mode(backend: &Backend) -> bool {
     read_settings(backend)
@@ -241,6 +282,8 @@ pub fn set_last_root(backend: &Backend, root: String, work_dir: Option<String>) 
         let _ = std::fs::create_dir_all(dir);
     }
     let mut settings = read_settings(backend);
+    // Before this one is among those that were opened.
+    settings["trusted_roots"] = serde_json::json!(trusted_roots(&settings));
     let mut recents: Vec<String> = settings
         .get("recent_roots")
         .and_then(serde_json::Value::as_array)

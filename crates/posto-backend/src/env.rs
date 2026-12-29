@@ -11,7 +11,7 @@ use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
 
 use crate::devserver::serving;
-use crate::Backend;
+use crate::{trust, Backend};
 use posto_core::project::detect::WORKSPACE_MANIFESTS;
 use posto_core::project::package_json::PackageJson;
 
@@ -154,6 +154,7 @@ pub struct ToolCheck {
 
 /// Fails for a site that Posto doesn't know how to serve.
 pub fn check_environment(backend: &Backend, root: String) -> Result<EnvCheck, String> {
+    trust::require(backend, &root)?;
     let serving = serving(&root)?;
     let path = Path::new(&root);
     // cwd matters for corepack shims: a `packageManager` pin in package.json
@@ -161,12 +162,21 @@ pub fn check_environment(backend: &Backend, root: String) -> Result<EnvCheck, St
     let node = serving.needs_node.then(|| {
         let packages = dependency_root(path);
         let pm = package_manager(packages);
+        let needs_install = needs_install(&root);
+        // Yarn and pnpm start what a site's own files name, whatever they're asked, and
+        // nobody has agreed to that yet.
+        let own = backend.dirs().data_dir().ok();
+        let own = own.filter(|own| std::fs::create_dir_all(own).is_ok());
+        let folder = match needs_install {
+            true => own.unwrap_or_else(std::env::temp_dir),
+            false => packages.to_path_buf(),
+        };
         NodeCheck {
             version: tool_version(backend, "node", None),
             package_manager: pm.to_string(),
-            package_manager_version: tool_version(backend, pm, Some(packages)),
+            package_manager_version: tool_version(backend, pm, Some(&folder)),
             package_manager_missing: (pm == "bun").then_some(BUN_MISSING),
-            needs_install: needs_install(&root),
+            needs_install,
         }
     });
     let tool = serving.tool.map(|tool| ToolCheck {
@@ -233,6 +243,7 @@ pub fn install_node(backend: &Backend) -> Result<String, String> {
 /// Provisions the site's package manager through corepack when it's
 /// missing, and returns its version.
 pub fn install_package_manager(backend: &Backend, root: String) -> Result<String, String> {
+    trust::require(backend, &root)?;
     let path = dependency_root(Path::new(&root));
     let pm = package_manager(path);
     if let Some(v) = tool_version(backend, pm, Some(path)) {
@@ -363,6 +374,7 @@ pub(crate) fn needs_install(root: &str) -> bool {
 /// Runs the package manager's install in the site's dependency root (its
 /// workspace root, when it's part of one).
 pub fn install_dependencies(backend: &Backend, root: String) -> Result<(), String> {
+    trust::require(backend, &root)?;
     let selected = Path::new(&root);
     let path = dependency_root(selected);
     let pm = package_manager(path);
@@ -428,6 +440,41 @@ mod tests {
         assert_eq!(manager(&named("npm@11.0.0"), &["yarn.lock"]), "npm");
         // Nothing Posto knows how to run.
         assert_eq!(manager(&named("vlt@1.0.0"), &["yarn.lock"]), "yarn");
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn package_managers_are_only_asked_in_a_site_that_is_installed() {
+        use std::os::unix::fs::PermissionsExt as _;
+        for (manager, lockfile) in [("yarn", "yarn.lock"), ("pnpm", "pnpm-lock.yaml")] {
+            let dir = tempfile::tempdir().unwrap();
+            let (site, app) = (dir.path().join("site"), dir.path().join("app"));
+            let backend = Backend::new(crate::AppDirs::in_root(&app));
+            let program = corepack_shim_dir(&backend).unwrap().join(manager);
+            let asked = dir.path().join("asked");
+            std::fs::create_dir_all(&site).unwrap();
+            std::fs::create_dir_all(program.parent().unwrap()).unwrap();
+            let script = format!("#!/bin/sh\npwd -P > '{}'\necho 4.9.1\n", asked.display());
+            std::fs::write(&program, script).unwrap();
+            std::fs::set_permissions(&program, std::fs::Permissions::from_mode(0o755)).unwrap();
+            let package = r#"{"dependencies":{"astro":"7"}}"#;
+            std::fs::write(site.join("package.json"), package).unwrap();
+            std::fs::write(site.join(lockfile), "").unwrap();
+
+            trust::trust(&backend, &site.to_text(), &site.to_text()).unwrap();
+            let asked_in = || {
+                let node = check_environment(&backend, site.to_text()).unwrap().node;
+                let node = node.unwrap();
+                assert_eq!(node.package_manager, manager);
+                assert_eq!(node.package_manager_version.as_deref(), Some("4.9.1"));
+                let folder = std::fs::read_to_string(&asked).unwrap();
+                (node.needs_install, PathBuf::from(folder.trim_end()))
+            };
+            let data = app.join("data").canonicalize().unwrap();
+            assert_eq!(asked_in(), (true, data));
+            std::fs::create_dir(site.join("node_modules")).unwrap();
+            assert_eq!(asked_in(), (false, site.canonicalize().unwrap()));
+        }
     }
 
     #[test]

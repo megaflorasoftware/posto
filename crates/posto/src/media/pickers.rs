@@ -93,6 +93,16 @@ fn clear_button(request: &ImageRequest) -> Button {
         })
 }
 
+/// Shows a folder in the file manager. Not by opening it on a Mac: apps are folders there,
+/// under any name, and a site can come with one for its media.
+fn show_folder(folder: &Path, cx: &App) {
+    if cfg!(target_os = "macos") {
+        cx.reveal_path(folder);
+    } else {
+        cx.open_with_system(folder);
+    }
+}
+
 fn open_folder_button(label: &'static str, folder: String) -> Button {
     Button::new("open-folder")
         .w_full()
@@ -100,7 +110,7 @@ fn open_folder_button(label: &'static str, folder: String) -> Button {
         .on_click(move |_, window, cx| {
             let path = Path::new(&folder);
             if path.is_dir() {
-                cx.open_with_system(path);
+                show_folder(path, cx);
             } else {
                 notify_error("That folder doesn't exist yet.", window, cx);
             }

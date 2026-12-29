@@ -26,6 +26,7 @@ impl Site {
         std::fs::write(&program, script).unwrap();
         std::fs::set_permissions(&program, std::fs::Permissions::from_mode(0o755)).unwrap();
         let backend = Backend::new(AppDirs::in_root(&dir.path().join("app")));
+        posto_backend::trust::trust(&backend, &root.to_text(), &root.to_text()).unwrap();
         format::use_in(&backend, &root.to_text());
         Self {
             root: root.to_text(),

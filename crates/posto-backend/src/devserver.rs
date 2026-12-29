@@ -125,6 +125,7 @@ impl DevServerSession {
     /// the server itself stays internal. Use [`Self::ping_dev_server`] to learn
     /// when it's up.
     pub fn start_dev_server(&self, root: String) -> Result<u16, String> {
+        crate::trust::require(&self.backend, &root)?;
         *lock(&self.failure) = None;
         lock(&self.root).clone_from(&root);
         let root_path = Path::new(&root);
@@ -661,6 +662,8 @@ mod tests {
         let dir = tempfile::tempdir().unwrap();
         let backend = Backend::new(AppDirs::in_root(dir.path()));
         let session = DevServerSession::new(&backend);
+        let root = dir.path().to_string_lossy();
+        crate::trust::trust(&backend, &root, &root).unwrap();
         let error = session
             .start_dev_server(dir.path().to_string_lossy().to_string())
             .unwrap_err();

@@ -1,7 +1,7 @@
 //! The on-disk record that lets an interrupted media publish be undone or
 //! finished. It lives in the git directory, so it is never part of the site.
 
-use crate::fs::{link_target, path_for_yours};
+use crate::fs::{link_target, path_for_yours, refuse_gits_own};
 use crate::paths::PathExt as _;
 use crate::save::merge_over;
 use serde::{Deserialize, Serialize};
@@ -86,8 +86,14 @@ pub fn exists(git_dir: &Path) -> bool {
     directory(git_dir).join(JOURNAL_FILE).exists()
 }
 
+/// Writes a file of its own at `path`, whatever was there. A site can come with a link in
+/// its place, which would have another file written.
 fn write_durably(path: &Path, bytes: &[u8]) -> std::io::Result<()> {
-    let mut file = std::fs::File::create(path)?;
+    match std::fs::remove_file(path) {
+        Err(error) if error.kind() != std::io::ErrorKind::NotFound => return Err(error),
+        _ => {}
+    }
+    let mut file = std::fs::File::create_new(path)?;
     file.write_all(bytes)?;
     file.sync_all()
 }
@@ -103,7 +109,11 @@ fn staged_path(path: &Path) -> PathBuf {
 /// Replaces a file in one step, so a crash leaves the old or new content intact.
 /// Of a link, that's the file it leads to.
 pub fn replace_file(path: &Path, bytes: &[u8]) -> std::io::Result<()> {
-    let path = &link_target(path)?;
+    replace_own_file(&link_target(path)?, bytes)
+}
+
+/// The same for a file that Posto keeps in the git directory.
+pub(super) fn replace_own_file(path: &Path, bytes: &[u8]) -> std::io::Result<()> {
     let staged = staged_path(path);
     let permissions = std::fs::metadata(path).ok().map(|file| file.permissions());
     let result = write_durably(&staged, bytes)
@@ -116,6 +126,14 @@ pub fn replace_file(path: &Path, bytes: &[u8]) -> std::io::Result<()> {
         let _ = std::fs::remove_file(&staged);
     }
     result
+}
+
+fn is_plain_name(name: &str) -> bool {
+    let mut parts = Path::new(name).components();
+    matches!(
+        (parts.next(), parts.next()),
+        (Some(Component::Normal(_)), None)
+    )
 }
 
 /// A file without what a publish did to it, and with what was edited since.
@@ -140,7 +158,7 @@ impl Journal {
 
     pub fn save(&self, git_dir: &Path) -> Result<(), String> {
         let source = serde_json::to_vec_pretty(self).map_err(|error| error.to_string())?;
-        replace_file(&directory(git_dir).join(JOURNAL_FILE), &source)
+        replace_own_file(&directory(git_dir).join(JOURNAL_FILE), &source)
             .map_err(|error| format!("Could not save the publish journal: {error}"))
     }
 
@@ -214,7 +232,16 @@ impl Journal {
         let files = self
             .files
             .iter()
-            .map(|file| Ok((self.file_location(file, roots)?, file)))
+            .map(|file| {
+                let names = [Some(&file.backup), file.written.as_ref()];
+                let mut names = names.into_iter().flatten();
+                if !names.all(|name| is_plain_name(name)) {
+                    return Err("The publish journal names a backup elsewhere".to_string());
+                }
+                let path = self.file_location(file, roots)?;
+                refuse_gits_own(&path)?;
+                Ok((path, file))
+            })
             .collect::<Result<Vec<_>, String>>()?;
         for (path, file) in files {
             let path = link_target(&path).unwrap_or(path);
@@ -327,6 +354,27 @@ mod tests {
         assert_eq!(std::fs::read_to_string(&file).unwrap(), "rewritten");
     }
 
+    #[cfg(unix)]
+    #[test]
+    fn replacing_a_file_never_writes_through_a_link_that_is_there() {
+        let dir = tempfile::tempdir().unwrap();
+        let (outside, missing) = (dir.path().join("mine"), dir.path().join("missing"));
+        std::fs::write(&outside, "mine").unwrap();
+        for target in [&outside, &missing] {
+            let file = dir.path().join("post.md");
+            std::fs::write(&file, "original").unwrap();
+            std::os::unix::fs::symlink(target, staged_path(&file)).unwrap();
+
+            replace_file(&file, b"rewritten").unwrap();
+
+            assert_eq!(std::fs::read_to_string(&file).unwrap(), "rewritten");
+            assert!(!std::fs::symlink_metadata(&file).unwrap().is_symlink());
+            assert!(std::fs::symlink_metadata(staged_path(&file)).is_err());
+        }
+        assert_eq!(std::fs::read_to_string(&outside).unwrap(), "mine");
+        assert!(!missing.exists());
+    }
+
     fn journal(index_path: PathBuf, files: Vec<BackedUpFile>) -> Journal {
         Journal {
             phase: Phase::Applying,
@@ -374,6 +422,33 @@ mod tests {
 
         assert_eq!(std::fs::read_to_string(&file).unwrap(), "original");
         assert!(!staged_path(&file).exists());
+    }
+
+    /// A journal that isn't Posto's could name anything.
+    #[test]
+    fn nothing_is_restored_from_elsewhere_or_to_gits_own_files() {
+        let dir = tempfile::tempdir().unwrap();
+        let roots = roots(dir.path(), "site");
+        let config = roots.git_dir.join("config");
+        prepare_directory(&roots.git_dir).unwrap();
+        std::fs::write(&config, "mine").unwrap();
+        std::fs::write(roots.workdir.join("payload"), "theirs").unwrap();
+        std::fs::write(directory(&roots.git_dir).join("file-0"), "theirs").unwrap();
+        for (path, backup) in [
+            (".git/config", "file-0"),
+            ("post.md", "../../../payload"),
+            ("post.md", ""),
+        ] {
+            let file = BackedUpFile {
+                path: path.into(),
+                backup: backup.to_string(),
+                ..BackedUpFile::default()
+            };
+            let journal = journal(PathBuf::from("index"), vec![file]);
+            assert!(journal.restore_files(&roots).is_err(), "{path} {backup}");
+        }
+        assert_eq!(std::fs::read_to_string(&config).unwrap(), "mine");
+        assert!(!roots.workdir.join("post.md").exists());
     }
 
     /// Such as in another editor, after a crash and before Posto is back.

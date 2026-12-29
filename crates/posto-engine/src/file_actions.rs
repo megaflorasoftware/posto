@@ -249,7 +249,7 @@ pub fn rename_open_filename(
     let entry = match_entry(config, root, from);
     let current = EntryName::of(root, from, entry);
     let filename = &project.entry_name((root, config), from, filename);
-    if filename.contains('/') {
+    if filename.contains(['/', '\\']) {
         return FilenameRename::Rejected;
     }
     let target = current.renamed(filename);

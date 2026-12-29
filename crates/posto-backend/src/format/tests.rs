@@ -20,6 +20,7 @@ fn site(files: &[(&str, &str)]) -> Fixture {
         root: root.to_text(),
         _dir: dir,
     };
+    trust_of::trust(&site.backend, &site.root, &site.root).unwrap();
     for (path, content) in files {
         site.write(path, content);
     }
@@ -315,6 +316,20 @@ mod running {
     }
 
     #[test]
+    fn nothing_is_formatted_before_the_site_is_trusted() {
+        let site = ready(&format!("touch \"$(dirname $0)/../../ran\"; {ITALICS}"));
+        let app = tempfile::tempdir().unwrap();
+        let other = Backend::new(AppDirs::in_root(app.path()));
+        use_in(&other, &site.root);
+        let page = site.path("a.md");
+        assert_eq!(formatted(&page, "*a*\n".into()), "*a*\n");
+        assert_eq!(check(&other, &site.root), Ok(()));
+        assert!(!Path::new(&site.path("ran")).exists());
+        trust_of::trust(&other, &site.root, &site.root).unwrap();
+        assert_eq!(formatted(&page, "*a*\n".into()), "_a_\n");
+    }
+
+    #[test]
     fn what_is_saved_is_formatted() {
         let site = ready(ITALICS);
         let saved = save_formatted(&site.path("a.md"), &"Hi\n".into(), "Hi *you*\n");
@@ -385,7 +400,13 @@ mod running {
     #[test]
     fn one_that_hangs_is_stopped() {
         for script in ["sleep 30", "trap '' TERM; sleep 30; sleep 30"] {
-            let site = ready(&format!("echo $$ > \"$(dirname $0)/../../id\"; {script}"));
+            let site = ready(&format!(
+                "[ \"$1\" = first ] && exit; echo $$ > \"$(dirname $0)/../../id\"; {script}"
+            ));
+            // A Mac looks at new programs before they start, which takes a while when it's busy.
+            let program = site.path("node_modules/.bin/prettier");
+            let first = std::process::Command::new(program).arg("first").status();
+            assert!(first.unwrap().success());
             let setup = Setup::find(&site.root, Formatter::Prettier);
             let end = Instant::now() + Duration::from_secs(2);
             let result = run(&site.backend, &setup, &site.path("a.md"), "Hi\n", end);

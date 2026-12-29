@@ -30,6 +30,7 @@ pub(crate) fn kill_listings() {
 /// can't, or fails to: its tools can be missing, and a site can have errors.
 /// Blocks.
 pub fn list_pages(backend: &Backend, root: &str) -> Option<Vec<FileRoute>> {
+    crate::trust::require(backend, root).ok()?;
     let project = Project::from(detect_project(root, &NativeIo).ok()?);
     let list = project.page_list(root, &NativeIo)?;
     let printed = run(&list, Path::new(root), &setup_path(backend))?;

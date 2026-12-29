@@ -437,7 +437,11 @@ fn renamed(
     if let (Some(language), None) = (language, language_suffix(&next)) {
         next.insert_str(next.rfind('.').unwrap_or(next.len()), language);
     }
-    if next == current_name || next.is_empty() || next.contains('/') || next.starts_with('.') {
+    if next == current_name
+        || next.is_empty()
+        || next.contains(['/', '\\'])
+        || next.starts_with('.')
+    {
         return None;
     }
     Some(next)

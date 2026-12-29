@@ -106,6 +106,7 @@ fn check(name: &str, config: &[(&str, &str)]) -> Vec<&'static str> {
     }
     let backend = Backend::new(AppDirs::in_root(&dir.path().join("app")));
     let root = root.to_str().unwrap();
+    posto_backend::trust::trust(&backend, root, root).unwrap();
     use_in(&backend, root);
     assert!(!configured(root).is_empty(), "{name}");
     let mut same = Vec::new();

@@ -26,6 +26,8 @@ pub enum PreviewEvent {
     Leaving,
     /// The site's dev server runs, perhaps again.
     ServerStarted,
+    /// The user trusts the site.
+    Trusted,
     /// The user wants to see the file, given in full, that keeps the site's
     /// dev server from starting.
     OpenFailed(String),
@@ -508,6 +510,15 @@ impl PreviewPane {
         }
         match self.server.read(cx).status().clone() {
             ServerStatus::Idle => div().into_any_element(),
+            ServerStatus::Untrusted => placeholder()
+                .child(
+                    Button::new("trust")
+                        .primary()
+                        .small()
+                        .label("Trust site")
+                        .on_click(cx.listener(|_, _, _, cx| cx.emit(PreviewEvent::Trusted))),
+                )
+                .into_any_element(),
             ServerStatus::Setup {
                 steps,
                 awaiting_install,
@@ -706,5 +717,54 @@ impl Render for PreviewPane {
             .map(|port| (self.route.clone(), port));
         self.seo.update(cx, |seo, cx| seo.show(seo_page, cx));
         self.render_window(content, cx)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{PreviewEvent, PreviewPane, ServerStatus};
+    use gpui_kit::component::Root;
+    use gpui_kit::test::TestWindowExt as _;
+    use gpui_kit::{prelude::*, TestAppContext};
+    use std::cell::Cell;
+    use std::rc::Rc;
+
+    #[gpui_kit::test]
+    fn a_site_that_isnt_trusted_only_gets_a_button(cx: &mut TestAppContext) {
+        let dir = tempfile::tempdir().unwrap();
+        cx.update(|cx| {
+            gpui_kit::init(cx);
+            crate::backend::init_in(&dir.path().join("app"), cx);
+        });
+        let root = dir.path().join("site");
+        std::fs::create_dir(&root).unwrap();
+        std::fs::write(root.join("index.html"), "Hi").unwrap();
+        let mut shown = None;
+        let (_, cx) = cx.add_window_view(|window, cx| {
+            let pane = cx.new(|cx| PreviewPane::new(window, cx));
+            shown = Some(pane.clone());
+            Root::new(pane, window, cx)
+        });
+        let pane = shown.unwrap();
+        let asked = Rc::new(Cell::new(0));
+        let count = asked.clone();
+        cx.update(|_, cx| {
+            cx.subscribe(&pane, move |_, event: &PreviewEvent, _| {
+                if matches!(event, PreviewEvent::Trusted) {
+                    count.set(count.get() + 1);
+                }
+            })
+            .detach();
+        });
+        pane.update(cx, |pane, cx| {
+            pane.open_site(root.to_string_lossy().into_owned(), cx)
+        });
+        cx.run_until_parked();
+        pane.read_with(cx, |pane, cx| {
+            assert_eq!(pane.server.read(cx).status(), &ServerStatus::Untrusted);
+        });
+        assert_eq!(asked.get(), 0);
+        cx.update(|window, cx| window.click("trust", cx));
+        assert_eq!(asked.get(), 1);
     }
 }

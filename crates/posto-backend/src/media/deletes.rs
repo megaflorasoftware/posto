@@ -4,7 +4,7 @@
 use serde::{Deserialize, Serialize};
 use std::path::{Path, PathBuf};
 
-use super::journal::replace_file;
+use super::journal::replace_own_file;
 use crate::git::Client;
 use crate::paths::PathExt as _;
 
@@ -50,7 +50,7 @@ pub fn save(git_dir: &Path, intents: &[DeleteIntent]) -> Result<(), String> {
             .map_err(|error| format!("Could not update pending CDN deletes: {error}"))?;
     }
     let source = serde_json::to_vec_pretty(intents).map_err(|error| error.to_string())?;
-    replace_file(&path, &source)
+    replace_own_file(&path, &source)
         .map_err(|error| format!("Could not update pending CDN deletes: {error}"))
 }
 

@@ -29,7 +29,7 @@ pub use programs::{check, install, Trouble};
 pub use tools::{configured, usable, Formatter};
 
 use crate::paths::PathExt as _;
-use crate::{settings, Backend};
+use crate::{settings, trust as trust_of, Backend};
 use posto_core::document::DocumentFormat;
 use posto_core::frontmatter::parse_entry;
 use posto_core::project::data_document::data_document_format;
@@ -142,6 +142,10 @@ fn try_formatters(path: &str, content: &str, deadline: Instant) -> Result<Option
         return Ok(None);
     };
     if content.trim().is_empty() || !settings::get_format_on_save(&backend) {
+        return Ok(None);
+    }
+    // One that the app brings runs nothing of the site.
+    if !host::is_offered() && !trust_of::is_trusted(&backend, &root) {
         return Ok(None);
     }
     if time_left(deadline).is_zero() {

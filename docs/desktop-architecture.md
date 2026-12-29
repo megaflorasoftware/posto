@@ -184,6 +184,11 @@ this at random.
   editor's. Otherwise the user is asked. When they keep their version, or the app quits,
   `merge::combine` takes theirs of each paragraph, item or heading that both changed, and
   finds those by their words.
+- Nothing of a site runs before the user trusts it (`posto_backend::trust`): not its dev
+  server, its package manager, its formatters, what lists its pages, or a credential helper
+  in its `.git/config`. The window asks when a site is opened, and the preview offers it
+  after a "Not now". Trust is for one repository, and sites that were opened before there
+  was a question have it. Whatever starts a program for a site has to ask first.
 - Nothing of a site runs before its packages are installed, and Python packages are
   only downloaded once someone agrees. Until then `format/trust.rs` only lets a
   formatter have a configuration whose every option is known to be data. Packages that

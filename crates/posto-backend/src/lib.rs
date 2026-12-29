@@ -93,6 +93,7 @@ pub mod runtime;
 pub mod save;
 pub mod secrets;
 pub mod settings;
+pub mod trust;
 pub mod workspace;
 
 #[cfg(feature = "desktop")]

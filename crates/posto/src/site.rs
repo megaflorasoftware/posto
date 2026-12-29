@@ -355,6 +355,11 @@ impl SiteSession {
         self.site.root_str()
     }
 
+    /// What needed the user's trust can go on.
+    pub fn trusted(&self, cx: &mut Context<Self>) {
+        prepare_formatter(self.root(), cx);
+    }
+
     /// What in the body of the file at `path` isn't Markdown.
     pub fn body_syntax(&self, path: &str) -> BodySyntax {
         self.data.body_syntax(&self.root(), path)

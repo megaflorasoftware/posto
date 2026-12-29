@@ -6,6 +6,7 @@ mod history;
 mod palettes;
 mod panes;
 mod schema;
+mod trusting;
 mod unsaved;
 
 use crate::app::{self, *};
@@ -47,6 +48,7 @@ pub use history::Place;
 use panes::{editor_margin, preview_frame, preview_margin, shade_width, PaneView, Panes};
 use posto_backend::paths::PathExt as _;
 use posto_backend::settings::{self, RootSelection};
+use posto_backend::trust;
 use posto_core::project::routes::FileRoute;
 use posto_core::project::workspace::{workspace_projects, ProjectCandidate, WorkspaceDecision};
 use posto_engine::media::media_browser::MediaTab;
@@ -389,21 +391,25 @@ impl Workspace {
     fn open_site(&mut self, site: Site, window: &mut Window, cx: &mut Context<Self>) {
         let load = run(cx, {
             let site = site.clone();
-            move |_| {
+            move |backend| {
                 let data = SiteData::load(&site)?;
                 let scan = site::scan_repository(&path_string(&site.repo_root))?;
-                Ok((data, !scan.candidates.is_empty()))
+                let trusted = trust::is_trusted(&backend, &path_string(&site.root));
+                Ok((data, !scan.candidates.is_empty(), trusted))
             }
         });
         self.opening = Some(cx.spawn_in(window, async move |this, cx| {
             let loaded: Result<_, String> = load.await;
             this.update_in(cx, |this, window, cx| match loaded {
-                Ok((data, has_siblings)) => {
+                Ok((data, has_siblings, trusted)) => {
                     this.opening = None;
                     let show =
                         move |this: &mut Self, window: &mut Window, cx: &mut Context<Self>| {
                             this.has_sibling_projects = has_siblings;
                             this.show_site(site, data, window, cx);
+                            if !trusted {
+                                this.ask_for_trust(window, cx);
+                            }
                         };
                     this.leave_site(show, window, cx);
                     cx.notify();
@@ -601,6 +607,7 @@ impl Workspace {
                     site.update(cx, |site, cx| site.list_pages(cx));
                 }
             }
+            PreviewEvent::Trusted => self.trust_site(window, cx),
             PreviewEvent::OpenFailed(path) => {
                 let file = self.listed_file(path, cx);
                 self.open_file(file, false, window, cx);

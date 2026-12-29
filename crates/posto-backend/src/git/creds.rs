@@ -127,6 +127,22 @@ pub fn platform_creds() -> impl CredentialProvider {
     MobileCreds
 }
 
+/// The configuration that says what to ask for credentials. A folder can come with a `.git`
+/// of its own, whose helpers would be any program, so the repository's counts once the site
+/// that was opened is trusted.
+pub fn credential_config(
+    repo: &Repository,
+    opened: &std::path::Path,
+) -> Result<git2::Config, git2::Error> {
+    #[cfg(feature = "desktop")]
+    if !crate::trust::is_known(opened) {
+        return git2::Config::open_default();
+    }
+    #[cfg(not(feature = "desktop"))]
+    let _ = opened;
+    repo.config()
+}
+
 /// How many candidate credentials one operation may offer before giving up.
 /// The cap matters: libgit2 re-asks the callback after every rejected
 /// credential, and a provider that keeps returning the same bad answer
@@ -150,4 +166,55 @@ pub fn remote_callbacks<'a>(
         provider.credential(&config, url, username_from_url, allowed, attempts - 1)
     });
     callbacks
+}
+
+#[cfg(all(test, feature = "desktop"))]
+mod tests {
+    use crate::git::Client;
+    use crate::paths::PathExt as _;
+    use crate::{trust, AppDirs, Backend};
+
+    #[test]
+    fn a_repository_only_names_helpers_once_its_site_is_trusted() {
+        let dir = tempfile::tempdir().unwrap();
+        let backend = Backend::new(AppDirs::in_root(&dir.path().join("app")));
+        let repository = |path: &str| {
+            let path = dir.path().join(path);
+            let repo = git2::Repository::init(&path).unwrap();
+            let mut config = repo.config().unwrap();
+            config.set_str("credential.helper", "!of-the-site").unwrap();
+            path.to_text()
+        };
+        let asks_site = |opened: &str| {
+            let client = Client::open(opened).unwrap();
+            let config = super::credential_config(&client.repo, &client.opened).unwrap();
+            let mut names = config.entries(Some("credential.helper")).unwrap();
+            let mut found = false;
+            while let Some(entry) = names.next() {
+                found |= entry
+                    .unwrap()
+                    .value()
+                    .is_ok_and(|value| value == "!of-the-site");
+            }
+            found
+        };
+        let (good, evil) = (repository("sites/good"), repository("sites/evil"));
+        let site = format!("{good}/site");
+        std::fs::create_dir(&site).unwrap();
+        assert!(!asks_site(&good) && !asks_site(&site) && !asks_site(&evil));
+
+        // Only a site in a folder of the repository was opened.
+        trust::trust(&backend, &site, &site).unwrap();
+        assert!(trust::is_trusted(&backend, &site));
+        assert!(asks_site(&site));
+
+        // One that says it's all of a trusted folder.
+        let sites = dir.path().join("sites").to_text();
+        crate::settings::add_trusted_roots(&backend, [sites.clone()]).unwrap();
+        assert!(trust::is_trusted(&backend, &sites));
+        let config = git2::Repository::open(&evil).unwrap().config();
+        config.unwrap().set_str("core.worktree", "../..").unwrap();
+        assert!(!trust::is_trusted(&backend, &evil));
+        assert!(!asks_site(&evil));
+    }
 }

@@ -36,7 +36,7 @@ pub enum Trouble {
 /// Gets the site's formatters ready, and says what's wrong if one can't run at all.
 /// Blocks, and may download Prettier.
 pub fn check(backend: &Backend, root: &str) -> Result<(), Trouble> {
-    if !settings::get_format_on_save(backend) {
+    if !settings::get_format_on_save(backend) || !crate::trust::is_trusted(backend, root) {
         return Ok(());
     }
     let formatters = chosen(backend, root).into_iter();
@@ -48,6 +48,7 @@ pub fn check(backend: &Backend, root: &str) -> Result<(), Trouble> {
 
 /// Installs what [`check`] says is missing. Blocks.
 pub fn install(backend: &Backend, root: &str) -> Result<(), String> {
+    crate::trust::require(backend, root)?;
     for formatter in chosen(backend, root) {
         let setup = Setup::find(root, formatter);
         if let Some(program) = setup.with_uv(backend, &[]) {
