@@ -42,9 +42,15 @@ pub fn require(backend: &Backend, root: &str) -> Result<(), String> {
     }
 }
 
-/// Trusts the site at `root`, in the folder that was opened for it.
+/// Trusts the site at `root`, and the rest of the repository if that was opened for it. A
+/// folder of projects can get others, which nobody was asked about.
 pub fn trust(backend: &Backend, opened: &str, root: &str) -> Result<(), String> {
-    settings::add_trusted_roots(backend, [opened, root].map(resolved))
+    let opened = Some(opened).filter(|opened| is_repository(opened));
+    settings::add_trusted_roots(backend, opened.into_iter().chain([root]).map(resolved))
+}
+
+pub(crate) fn is_repository(folder: &str) -> bool {
+    Path::new(folder).join(".git").exists()
 }
 
 fn resolved(root: &str) -> String {
@@ -99,12 +105,13 @@ mod tests {
         trust(&backend, &b, &b).unwrap();
         assert!(is_trusted(&backend, &folder("sites/b/one/more")));
         assert!(!is_trusted(&backend, &folder("sites/b/two")));
-        // A folder with repositories in it, of which one was opened.
-        let (sites, c) = (folder("sites"), folder("sites/a/vendor/c"));
-        trust(&backend, &sites, &c).unwrap();
-        assert!(is_trusted(&backend, &c));
-        folder("sites/d/.git");
-        assert!(!is_trusted(&backend, &folder("sites/d")));
+        // A folder of projects, of which one was chosen.
+        let (sites, plain) = (folder("sites"), folder("sites/plain"));
+        trust(&backend, &sites, &plain).unwrap();
+        assert!(is_trusted(&backend, &plain));
+        for other in ["sites/other", "sites/a/vendor/c", "sites/b"] {
+            assert!(!is_trusted(&backend, &folder(other)), "{other}");
+        }
     }
 
     #[test]
@@ -117,19 +124,31 @@ mod tests {
             path.to_text()
         };
         let (old, new) = (folder("old"), folder("new"));
+        std::fs::create_dir(dir.path().join("old/.git")).unwrap();
+        // A folder of projects, and a site from before its place in there was kept.
+        let (projects, plain) = (folder("projects"), folder("plain"));
+        let site = format!("{projects}/site");
         let settings = dir.path().join("app/config/settings.json");
         std::fs::create_dir_all(settings.parent().unwrap()).unwrap();
-        let saved = serde_json::json!({ "recent_roots": [old], "last_root": old });
+        let saved = serde_json::json!({
+            "recent_roots": [old, projects, plain],
+            "last_root": projects,
+            "work_dirs": { projects.clone(): site },
+        });
         std::fs::write(settings, saved.to_string()).unwrap();
 
         assert!(is_trusted(&backend, &format!("{old}/site")));
+        assert!(is_trusted(&backend, &site) && is_trusted(&backend, &plain));
+        assert!(!is_trusted(&backend, &projects));
+        assert!(!is_trusted(&backend, &folder("projects/other")));
         // Opening another doesn't make it one of those.
         settings::set_last_root(&backend, new.clone(), Some(format!("{new}/site")));
         assert!(is_trusted(&backend, &old));
         assert!(!is_trusted(&backend, &new));
         assert!(!is_trusted(&backend, &format!("{new}/site")));
         trust(&backend, &new, &format!("{new}/site")).unwrap();
-        assert!(is_trusted(&backend, &old) && is_trusted(&backend, &new));
+        assert!(is_trusted(&backend, &old) && is_trusted(&backend, &format!("{new}/site")));
+        assert!(!is_trusted(&backend, &new));
     }
 
     #[test]

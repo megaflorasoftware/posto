@@ -719,3 +719,52 @@ impl Render for PreviewPane {
         self.render_window(content, cx)
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use super::{PreviewEvent, PreviewPane, ServerStatus};
+    use gpui_kit::component::Root;
+    use gpui_kit::test::TestWindowExt as _;
+    use gpui_kit::{prelude::*, TestAppContext};
+    use std::cell::Cell;
+    use std::rc::Rc;
+
+    #[gpui_kit::test]
+    fn a_site_that_isnt_trusted_only_gets_a_button(cx: &mut TestAppContext) {
+        let dir = tempfile::tempdir().unwrap();
+        cx.update(|cx| {
+            gpui_kit::init(cx);
+            crate::backend::init_in(&dir.path().join("app"), cx);
+        });
+        let root = dir.path().join("site");
+        std::fs::create_dir(&root).unwrap();
+        std::fs::write(root.join("index.html"), "Hi").unwrap();
+        let mut shown = None;
+        let (_, cx) = cx.add_window_view(|window, cx| {
+            let pane = cx.new(|cx| PreviewPane::new(window, cx));
+            shown = Some(pane.clone());
+            Root::new(pane, window, cx)
+        });
+        let pane = shown.unwrap();
+        let asked = Rc::new(Cell::new(0));
+        let count = asked.clone();
+        cx.update(|_, cx| {
+            cx.subscribe(&pane, move |_, event: &PreviewEvent, _| {
+                if matches!(event, PreviewEvent::Trusted) {
+                    count.set(count.get() + 1);
+                }
+            })
+            .detach();
+        });
+        pane.update(cx, |pane, cx| {
+            pane.open_site(root.to_string_lossy().into_owned(), cx)
+        });
+        cx.run_until_parked();
+        pane.read_with(cx, |pane, cx| {
+            assert_eq!(pane.server.read(cx).status(), &ServerStatus::Untrusted);
+        });
+        assert_eq!(asked.get(), 0);
+        cx.update(|window, cx| window.click("trust", cx));
+        assert_eq!(asked.get(), 1);
+    }
+}

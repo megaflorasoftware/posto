@@ -316,6 +316,20 @@ mod running {
     }
 
     #[test]
+    fn nothing_is_formatted_before_the_site_is_trusted() {
+        let site = ready(&format!("touch \"$(dirname $0)/../../ran\"; {ITALICS}"));
+        let app = tempfile::tempdir().unwrap();
+        let other = Backend::new(AppDirs::in_root(app.path()));
+        use_in(&other, &site.root);
+        let page = site.path("a.md");
+        assert_eq!(formatted(&page, "*a*\n".into()), "*a*\n");
+        assert_eq!(check(&other, &site.root), Ok(()));
+        assert!(!Path::new(&site.path("ran")).exists());
+        trust_of::trust(&other, &site.root, &site.root).unwrap();
+        assert_eq!(formatted(&page, "*a*\n".into()), "_a_\n");
+    }
+
+    #[test]
     fn what_is_saved_is_formatted() {
         let site = ready(ITALICS);
         let saved = save_formatted(&site.path("a.md"), &"Hi\n".into(), "Hi *you*\n");

@@ -109,6 +109,9 @@ fn parse_github_slug(url: &str) -> Option<GitHubSlug> {
 /// `CredentialProvider`.
 pub struct Client {
     repo: Repository,
+    /// The folder that was opened, with its links resolved. The repository can't say
+    /// otherwise, as it can of its working directory.
+    opened: PathBuf,
     /// Repo-relative subtree selected as the editor's work directory.
     scope: PathBuf,
 }
@@ -129,7 +132,11 @@ impl Client {
             .strip_prefix(&workdir)
             .map_err(|_| "Selected directory is outside the repository".to_string())?
             .to_path_buf();
-        Ok(Client { repo, scope })
+        Ok(Client {
+            repo,
+            opened: selected,
+            scope,
+        })
     }
 
     fn signature(&self) -> Result<Signature<'static>, String> {
@@ -372,7 +379,7 @@ impl Client {
             Err(_) => "origin".to_string(),
         };
         let mut remote = self.repo.find_remote(&remote_name).map_err(err_str)?;
-        let config = credential_config(&self.repo).map_err(err_str)?;
+        let config = credential_config(&self.repo, &self.opened).map_err(err_str)?;
         let mut opts = FetchOptions::new();
         opts.remote_callbacks(remote_callbacks(config, platform_creds()));
         // Empty refspec list = the remote's configured fetch refspecs, which
@@ -1189,7 +1196,7 @@ impl Client {
         let head = self.repo.head().map_err(transport)?;
         let refname = head.name().map_err(transport)?.to_string();
         let mut remote = self.repo.find_remote("origin").map_err(transport)?;
-        let config = credential_config(&self.repo).map_err(transport)?;
+        let config = credential_config(&self.repo, &self.opened).map_err(transport)?;
         // Per-ref push failures (non-fast-forward, rejected hooks) surface
         // through this callback, not as an Err from push().
         let rejection = std::rc::Rc::new(std::cell::RefCell::new(None::<String>));
@@ -1247,7 +1254,7 @@ impl Client {
         let Ok(mut remote) = self.repo.find_remote("origin") else {
             return RemoteCommit::Unreachable;
         };
-        let Ok(config) = credential_config(&self.repo) else {
+        let Ok(config) = credential_config(&self.repo, &self.opened) else {
             return RemoteCommit::Unreachable;
         };
         let callbacks = remote_callbacks(config, platform_creds());

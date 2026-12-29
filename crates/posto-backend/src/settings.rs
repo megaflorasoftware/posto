@@ -142,10 +142,17 @@ fn trusted_roots(settings: &serde_json::Value) -> Vec<String> {
         return trusted.filter_map(text).collect();
     }
     let recent = settings["recent_roots"].as_array().into_iter().flatten();
-    let work_dirs = settings["work_dirs"].as_object().into_iter().flatten();
-    let work_dirs = work_dirs.map(|(_, work_dir)| work_dir);
-    let opened = recent.chain(work_dirs).chain(settings.get("last_root"));
-    opened.filter_map(text).collect()
+    let recent = recent.chain(settings.get("last_root")).filter_map(text);
+    let mut opened = Vec::new();
+    for root in recent {
+        let site = settings["work_dirs"].get(&root).and_then(text);
+        // Any other folder can have projects that were never opened.
+        if site.is_none() || crate::trust::is_repository(&root) {
+            opened.push(root);
+        }
+        opened.extend(site);
+    }
+    opened
 }
 
 pub(crate) fn add_trusted_roots(
