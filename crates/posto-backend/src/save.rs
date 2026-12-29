@@ -7,9 +7,10 @@
 //! before they're merged. Where that can't be, the edits are made in what the file had
 //! instead, if it's sure what they are there. If not, someone has to choose.
 
-use crate::fs::{read_text_file_optional, write_text_file};
+use crate::fs::{link_target, read_text_file_optional, write_text_file};
 use crate::merge::{carry, combine, with_front_of};
 use posto_core::frontmatter::parse_entry;
+use std::path::Path;
 use std::sync::{Mutex, PoisonError};
 
 pub use crate::merge::{merge, merge_over};
@@ -112,6 +113,26 @@ static WRITING: Mutex<()> = Mutex::new(());
 
 /// How often to start over when others keep changing the file.
 const TRIES: usize = 5;
+
+/// Whether `path` leads to a file outside the repository that it's in. A pull can put a
+/// link in the place of a page that's open, or of its folder.
+fn is_outside(path: &str) -> bool {
+    let path = Path::new(path);
+    let Some(root) = path
+        .ancestors()
+        .skip(1)
+        .find(|folder| folder.join(".git").exists())
+    else {
+        return false;
+    };
+    let target = link_target(path).unwrap_or_else(|_| path.to_path_buf());
+    // As much of it as is there.
+    let found = target.ancestors().find_map(|part| part.canonicalize().ok());
+    match (root.canonicalize(), found) {
+        (Ok(root), Some(found)) => !found.starts_with(root),
+        _ => true,
+    }
+}
 
 /// Writes `content` if the file still has `disk`, and says whether it did. Blocks.
 pub fn write_over(path: &str, disk: Option<&str>, content: &str) -> Result<bool, String> {
@@ -220,6 +241,12 @@ pub fn save_with(
         // A file that is gone is written again, as it always was.
         let disk = read_text_file_optional(path.to_string())
             .map_err(|error| format!("{error} It wasn't saved."))?;
+        // Someone who edits a file that's elsewhere has seen what's in it.
+        if disk.as_ref() != Some(&base.disk) && is_outside(path) {
+            return Err(format!(
+                "{path} leads to another file outside the site now, so it wasn't saved."
+            ));
+        }
         let known = [&base.disk, content, ours];
         let Some(disk) = disk.as_deref().filter(|disk| !known.contains(disk)) else {
             if write_over(path, disk.as_deref(), ours)? {
@@ -475,6 +502,51 @@ mod tests {
         assert_eq!(std::fs::read_to_string(&path).unwrap(), "again\n");
         let circle = dir.path().join("loop.md").to_string_lossy().into_owned();
         assert!(write_text_file(circle, "x".into()).is_err());
+    }
+
+    /// After a pull that put them there.
+    #[cfg(unix)]
+    #[test]
+    fn nothing_is_written_outside_through_a_new_link() {
+        use std::os::unix::fs::symlink;
+        let dir = tempfile::tempdir().unwrap();
+        let at = |path: &str| dir.path().join(path);
+        std::fs::create_dir_all(at("site/posts")).unwrap();
+        std::fs::create_dir_all(at("home/posts")).unwrap();
+        git2::Repository::init(at("site")).unwrap();
+        std::fs::write(at("home/there"), "mine\n").unwrap();
+        std::fs::write(at("home/notes.md"), BASE).unwrap();
+        std::fs::write(at("site/other.md"), BASE).unwrap();
+        for (link, to) in [
+            ("site/posts/a.md", "../../home/missing"),
+            ("site/posts/b.md", "../../home/there"),
+            ("site/linked", "../home/posts"),
+            ("site/posts/c.md", "../other.md"),
+            ("site/posts/d.md", "../../home/notes.md"),
+        ] {
+            symlink(to, at(link)).unwrap();
+        }
+        let saving = Saving {
+            on_conflict: OnConflict::KeepOurs,
+            format: Formatting::Never,
+        };
+        let edited = BASE.replace("First.", "Ours.");
+        for path in ["site/posts/a.md", "site/posts/b.md", "site/linked/a.md"] {
+            let path = at(path).to_string_lossy().into_owned();
+            let error = save(&path, &BASE.into(), &edited, saving).unwrap_err();
+            assert!(error.contains("outside the site"), "{error}");
+        }
+        assert!(!at("home/missing").exists() && !at("home/posts/a.md").exists());
+        assert_eq!(std::fs::read_to_string(at("home/there")).unwrap(), "mine\n");
+        // Those that someone has on purpose.
+        for (path, target) in [
+            ("site/posts/c.md", "site/other.md"),
+            ("site/posts/d.md", "home/notes.md"),
+        ] {
+            let path = at(path).to_string_lossy().into_owned();
+            save(&path, &BASE.into(), &edited, saving).unwrap();
+            assert_eq!(std::fs::read_to_string(at(target)).unwrap(), edited);
+        }
     }
 
     #[test]
