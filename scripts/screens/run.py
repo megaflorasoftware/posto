@@ -182,7 +182,8 @@ def main():
     time.sleep(20)
     app.picture("00-trust")
     check("nothing runs before the site is trusted", not (site / "ran").exists())
-    app.do('click "label:Trust site"', pause=10)
+    # The preview has a button of the same name.
+    app.do("click id:ok", pause=10)
     check("the preview runs once it is", (site / "ran").exists())
     app.picture("01-start")
     app.do(f"key {MOD}-o", pause=1)
