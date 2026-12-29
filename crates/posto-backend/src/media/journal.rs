@@ -86,8 +86,14 @@ pub fn exists(git_dir: &Path) -> bool {
     directory(git_dir).join(JOURNAL_FILE).exists()
 }
 
+/// Writes a file of its own at `path`, whatever was there. A site can come with a link in
+/// its place, which would have another file written.
 fn write_durably(path: &Path, bytes: &[u8]) -> std::io::Result<()> {
-    let mut file = std::fs::File::create(path)?;
+    match std::fs::remove_file(path) {
+        Err(error) if error.kind() != std::io::ErrorKind::NotFound => return Err(error),
+        _ => {}
+    }
+    let mut file = std::fs::File::create_new(path)?;
     file.write_all(bytes)?;
     file.sync_all()
 }
@@ -325,6 +331,27 @@ mod tests {
         let mode = std::fs::metadata(&file).unwrap().permissions().mode() & 0o777;
         assert_eq!(mode, 0o640);
         assert_eq!(std::fs::read_to_string(&file).unwrap(), "rewritten");
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn replacing_a_file_never_writes_through_a_link_that_is_there() {
+        let dir = tempfile::tempdir().unwrap();
+        let (outside, missing) = (dir.path().join("mine"), dir.path().join("missing"));
+        std::fs::write(&outside, "mine").unwrap();
+        for target in [&outside, &missing] {
+            let file = dir.path().join("post.md");
+            std::fs::write(&file, "original").unwrap();
+            std::os::unix::fs::symlink(target, staged_path(&file)).unwrap();
+
+            replace_file(&file, b"rewritten").unwrap();
+
+            assert_eq!(std::fs::read_to_string(&file).unwrap(), "rewritten");
+            assert!(!std::fs::symlink_metadata(&file).unwrap().is_symlink());
+            assert!(std::fs::symlink_metadata(staged_path(&file)).is_err());
+        }
+        assert_eq!(std::fs::read_to_string(&outside).unwrap(), "mine");
+        assert!(!missing.exists());
     }
 
     fn journal(index_path: PathBuf, files: Vec<BackedUpFile>) -> Journal {
