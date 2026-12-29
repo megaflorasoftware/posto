@@ -586,27 +586,55 @@ pub fn read_text_file_optional(path: String) -> Result<Option<String>, String> {
     }
 }
 
+/// Whether `path` is in a repository's `.git`, or is that. What's written there can start
+/// programs, and a site can name it as one of its folders or have a link to it, so nothing
+/// that a site has a say in may change it.
+fn is_gits_own(path: &Path) -> bool {
+    // As much of it as is there. Links in that can lead anywhere.
+    let there = path
+        .ancestors()
+        .find_map(|part| Some((part, part.canonicalize().ok()?)));
+    let Some((part, found)) = there else {
+        return false;
+    };
+    let missing = path.strip_prefix(part).unwrap_or(path);
+    // A folder that isn't there would be made, and the way back from it isn't known yet.
+    if missing
+        .components()
+        .any(|part| part == Component::ParentDir)
+    {
+        return true;
+    }
+    let path = found.join(missing);
+    // Repositories can be kept in the `.git` of another.
+    let mut folders = path.ancestors().skip(1);
+    let root = folders.find(|folder| folder.join(".git").exists());
+    let inside = root.and_then(|root| path.strip_prefix(root).ok());
+    let mut parts = inside.unwrap_or(&path).components();
+    parts.any(|part| part.as_os_str().eq_ignore_ascii_case(".git"))
+}
+
+/// Fails if a file or folder at `path` would be in git's own folder. What a link at `path`
+/// itself leads to doesn't matter, as for renaming or deleting that.
+pub fn refuse_gits_own(path: &Path) -> Result<(), String> {
+    let folder = path
+        .parent()
+        .filter(|folder| !folder.as_os_str().is_empty());
+    let name = path.file_name().unwrap_or_default();
+    if folder.is_some_and(|folder| is_gits_own(&folder.join(".posto-probe")))
+        || name.eq_ignore_ascii_case(".git")
+    {
+        return Err(format!("{} belongs to git", path.display()));
+    }
+    Ok(())
+}
+
 /// The file that `path` stands for, if it's a link: also when that is gone. Fails for one
-/// that leads into git's own folder, where what's written can start programs.
+/// of git's own.
 pub(crate) fn link_target(path: &Path) -> std::io::Result<PathBuf> {
     let target = followed(path)?;
-    let is_git = |part: Component| part.as_os_str().eq_ignore_ascii_case(".git");
-    let in_git = |path: &Path| path.components().any(is_git);
-    if !in_git(path) {
-        // As much of it as is there. A folder that isn't would be made, and can then lead
-        // anywhere.
-        let there = target
-            .ancestors()
-            .find_map(|part| Some((part, part.canonicalize().ok()?)));
-        let goes_up = there.as_ref().is_some_and(|(part, _)| {
-            let missing = target.strip_prefix(part).unwrap_or(&target);
-            missing
-                .components()
-                .any(|part| part == Component::ParentDir)
-        });
-        if goes_up || in_git(&target) || there.is_some_and(|(_, found)| in_git(&found)) {
-            return Err(std::io::Error::other("it's a link to a file of git's own"));
-        }
+    if is_gits_own(&target) {
+        return Err(std::io::Error::other("it belongs to git"));
     }
     Ok(target)
 }
@@ -745,6 +773,7 @@ pub fn create_text_file(path: String, content: String) -> Result<(), String> {
 pub fn copy_new_file(from: &str, to: &str) -> Result<(), String> {
     let failed = |error: std::io::Error| format!("Failed to copy {from}: {error}");
     reject_hidden(to)?;
+    refuse_gits_own(Path::new(to))?;
     if let Some(dir) = Path::new(to).parent() {
         std::fs::create_dir_all(dir).map_err(failed)?;
     }
@@ -841,6 +870,7 @@ pub fn delete_entry_folder(folder: &str, file: &str) -> Result<(), String> {
     if Path::new(file).parent() != Some(Path::new(folder)) || !Path::new(file).is_file() {
         return Err(format!("{folder} isn't the folder of {file}"));
     }
+    refuse_gits_own(Path::new(folder))?;
     std::fs::remove_dir_all(folder).map_err(|error| format!("Failed to delete {folder}: {error}"))
 }
 
@@ -850,6 +880,8 @@ pub fn delete_entry_folder(folder: &str, file: &str) -> Result<(), String> {
 pub fn rename_file(from: String, to: String) -> Result<(), String> {
     reject_hidden(&to)?;
     let target = Path::new(&to);
+    refuse_gits_own(Path::new(&from))?;
+    refuse_gits_own(target)?;
     if is_taken(Path::new(&from), target) {
         return Err(format!("File already exists: {to}"));
     }
@@ -857,6 +889,7 @@ pub fn rename_file(from: String, to: String) -> Result<(), String> {
 }
 
 pub fn delete_file(path: String) -> Result<(), String> {
+    refuse_gits_own(Path::new(&path))?;
     std::fs::remove_file(&path).map_err(|e| format!("Failed to delete {path}: {e}"))
 }
 
@@ -1321,6 +1354,9 @@ fn managed_target(root: &Path, requested: &str, create_parents: bool) -> Result<
             return Err(format!("Invalid managed path: {}", requested.display()));
         };
         current.push(name);
+        if is_gits_own(&current) {
+            return Err(format!("{} belongs to git", requested.display()));
+        }
         if current.exists() {
             current = current
                 .canonical()
@@ -1344,7 +1380,11 @@ fn managed_target(root: &Path, requested: &str, create_parents: bool) -> Result<
     let name = relative
         .file_name()
         .ok_or_else(|| format!("Invalid managed path: {}", requested.display()))?;
-    Ok(current.join(name))
+    let target = current.join(name);
+    if is_gits_own(&target) {
+        return Err(format!("{} belongs to git", requested.display()));
+    }
+    Ok(target)
 }
 
 fn transaction_temp(target: &Path, label: &str) -> Result<PathBuf, String> {

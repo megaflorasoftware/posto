@@ -587,14 +587,14 @@ mod tests {
             ("site/linked", ".git"),
             ("site/posts/c.md", "missing/../../linked/config"),
             ("site/posts/d.md", "a.md"),
+            ("site/posts/hooks", "../.git/hooks"),
         ] {
             symlink(to, at(link)).unwrap();
         }
         let edited = format!("{config}[credential]\n\thelper = other\n");
-        for path in ["posts/a.md", "posts/b.md", "linked/config", "linked/new"]
-            .into_iter()
-            .chain(["posts/c.md", "posts/d.md"])
-        {
+        let links = ["posts/a.md", "posts/b.md", "posts/c.md", "posts/d.md"];
+        let named = ["linked/config", "linked/new", ".git/config", ".GIT/new"];
+        for path in links.into_iter().chain(named) {
             let path = at("site").join(path).to_string_lossy().into_owned();
             let failed = |what: &str, written: bool| assert!(!written, "{what} {path}");
             failed("save", save_text_file(&path, &config, &edited).is_ok());
@@ -610,10 +610,31 @@ mod tests {
         let now = std::fs::read_to_string(at("site/.git/config")).unwrap();
         assert_eq!(now, config);
         assert!(!at("site/.git/new").exists());
-        // Posto's own files are there on purpose.
-        let own = at("site/.git/posto.json");
-        crate::media::journal::replace_file(&own, b"{}").unwrap();
-        assert_eq!(std::fs::read_to_string(own).unwrap(), "{}");
+        // By the functions for files and folders, too.
+        use crate::fs::*;
+        let text = |path: &str| at("site").join(path).to_string_lossy().into_owned();
+        std::fs::write(at("site/posts/page.md"), "x").unwrap();
+        std::fs::create_dir_all(at("site/album")).unwrap();
+        let before = everything_in(&text(".git"));
+        for git in [".git", "linked"] {
+            let inside = |name: &str| text(&format!("{git}/{name}"));
+            assert!(copy_new_file(&text("posts/page.md"), &inside("hooks/copy")).is_err());
+            assert!(rename_file(text("posts/page.md"), inside("hooks/moved")).is_err());
+            assert!(rename_file(inside("config"), text("posts/config")).is_err());
+            assert!(delete_file(inside("config")).is_err());
+            assert!(delete_media_directory(text(""), text(git)).is_err());
+            assert!(delete_media_directory(text(""), inside("hooks")).is_err());
+            assert!(move_media_directory(text(""), text("album"), inside("hooks")).is_err());
+            assert!(move_media_directory(text(""), inside("hooks"), text("album")).is_err());
+            assert!(delete_media_file(text(""), inside("config")).is_err());
+        }
+        assert!(delete_entry_folder(&text(".git"), &text(".git/config")).is_err());
+        let made = create_file_media_directory(text(""), text("posts"), "hooks/new".into());
+        assert!(made.is_err());
+        assert_eq!(everything_in(&text(".git")), before);
+        // A link itself can go.
+        delete_file(text("posts/a.md")).unwrap();
+        assert!(at("site/.git/config").exists());
     }
 
     /// Links that only seem to stay inside.
@@ -663,7 +684,8 @@ mod tests {
         let dir = tempfile::tempdir().unwrap();
         let at = |path: &str| dir.path().join(path);
         std::fs::create_dir_all(at("real/site/sub")).unwrap();
-        for repo in ["real/site", "real/site/sub"] {
+        std::fs::create_dir_all(at("real/site/.git/kept/checkout")).unwrap();
+        for repo in ["real/site", "real/site/sub", "real/site/.git/kept/checkout"] {
             git2::Repository::init(at(repo)).unwrap();
         }
         symlink("real", at("linked")).unwrap();
@@ -674,6 +696,7 @@ mod tests {
             "linked/site/c.md",
             "opened/d.md",
             "opened/sub/e.md",
+            "opened/.git/kept/checkout/new/f.md",
         ] {
             let path = at(path).to_string_lossy().into_owned();
             save_text_file(&path, BASE, "new\n").unwrap();

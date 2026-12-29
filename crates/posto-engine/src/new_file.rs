@@ -45,6 +45,7 @@ pub struct NewFile {
 impl NewFile {
     /// Writes it. Blocks.
     pub fn create(&self) -> Result<(), String> {
+        posto_backend::fs::refuse_gits_own(std::path::Path::new(&self.path))?;
         // dprint takes no file in a folder that isn't there.
         if let Some((folder, _)) = self.path.rsplit_once('/') {
             std::fs::create_dir_all(folder)
@@ -322,7 +323,7 @@ pub fn new_entry_file(
         Some((_, file)) => generated.strip_suffix(&format!("/{file}")).unwrap_or(""),
         None => generated,
     };
-    let usable = !named.is_empty() && !named.contains('/') && !named.starts_with('.');
+    let usable = !named.is_empty() && !named.contains(['/', '\\']) && !named.starts_with('.');
     let extension = EXTENSION
         .captures(pattern)
         .map(|found| found[1].to_string())
@@ -628,6 +629,36 @@ mod tests {
             created.content,
             "---\ntitle: \"Untitled\"\ndraft: true\n---\n"
         );
+    }
+
+    #[test]
+    fn names_stay_in_their_folder() {
+        for template in [r"x\..\..\.git\config.json", "../{primary}.json"] {
+            let config = config(json!({
+                "name": "posts", "type": "collection", "path": "posts", "filename": template,
+                "fields": [{"name": "title", "type": "string"}]
+            }));
+            let created = build(&group("/site/posts", &[]), &config);
+            assert_eq!(created.path, "/site/posts/untitled.json");
+        }
+    }
+
+    #[test]
+    fn nothing_is_made_in_gits_own_folder() {
+        let dir = tempfile::tempdir().expect("temp dir");
+        let root = dir.path().to_string_lossy().replace('\\', "/");
+        std::fs::create_dir_all(dir.path().join(".git")).expect("folder");
+        std::fs::write(dir.path().join("a.png"), "").expect("file");
+        for path in [".git/hooks/a.md", ".git/a.md"] {
+            let file = NewFile {
+                path: format!("{root}/{path}"),
+                files: vec![(format!("{root}/a.png"), format!("{root}/.git/a.png"))],
+                ..NewFile::default()
+            };
+            assert!(file.create().is_err());
+        }
+        let made = std::fs::read_dir(dir.path().join(".git")).expect("folder");
+        assert_eq!(made.count(), 0);
     }
 
     #[test]
