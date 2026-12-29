@@ -10,7 +10,7 @@ struct CollectionSettingsView: View {
 
     var body: some View {
         NavigationStack {
-            Form {
+            ThemedForm {
                 if let binding = Binding($settings) {
                     Section {
                         TextField(binding.wrappedValue.name, text: binding.displayName)
@@ -119,7 +119,7 @@ struct CollectionOrderView: View {
 
     var body: some View {
         NavigationStack {
-            List {
+            ThemedList {
                 ForEach(order) { collection in
                     Text(collection.label)
                 }

@@ -8,7 +8,6 @@ mod input_context;
 mod keys;
 mod look;
 mod movement;
-mod node_ids;
 mod nodes;
 mod rich_clipboard;
 mod spelling;
@@ -19,7 +18,6 @@ mod wrap;
 
 pub use drop::DropLocation;
 pub use keys::init;
-pub use node_ids::NodeId;
 pub use nodes::{DraggedNode, NodeHost, NodeRef};
-pub use view::slash::{Adds, SlashItem};
+pub use posto_engine::body::NodeId;
 pub use view::{AddComponent, RichText, RichTextEvent};

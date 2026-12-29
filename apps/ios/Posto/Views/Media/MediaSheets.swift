@@ -65,7 +65,7 @@ struct LibraryImportSheet: View {
     }
 
     private func draftPage(view: ImportView, draft: ImportDraftView, index: Int) -> some View {
-        Form {
+        ThemedForm {
             Section {
                 Thumbnail(path: draft.sourceImagePath, maxPixels: 900)
                     .aspectRatio(4 / 3, contentMode: .fit)
@@ -160,10 +160,12 @@ struct AssetEditorSheet: View {
     @State private var confirmingDelete = false
     @State private var question: MediaQuestion?
     @State private var error: String?
+    /// The files it's in, once they're found.
+    @State private var documents: [TreeFile]?
 
     var body: some View {
         NavigationStack {
-            Form {
+            ThemedForm {
                 if let asset {
                     Section {
                         Thumbnail(path: asset.imagePath, url: asset.imagePath == nil ? asset.imageUrl : nil, maxPixels: 900)
@@ -192,8 +194,18 @@ struct AssetEditorSheet: View {
                     if let form, let state = form.formState() {
                         FieldSections(sink: form, state: state, fields: form.fields)
                     }
+                    if let documents, !documents.isEmpty {
+                        Section("Used in") {
+                            ForEach(documents) { file in
+                                Button { open(file) } label: {
+                                    Label(file.label, systemImage: "doc.text").frame(maxWidth: .infinity, alignment: .leading).contentShape(.rect)
+                                }
+                                .buttonStyle(.plain)
+                            }
+                        }
+                    }
                     Section {
-                        Button("Delete Image", role: .destructive) { confirmingDelete = true }
+                        Button("Delete Image", role: .destructive) { confirmingDelete = true }.foregroundStyle(.red)
                     }
                 }
             }
@@ -234,6 +246,9 @@ struct AssetEditorSheet: View {
                     asset = opened
                     filename = opened.filename ?? ""
                     form = MetadataFormModel(engine: media.engine, target: "asset", fields: opened.fields, values: opened.values, errors: opened.errors, dates: opened.dates)
+                    if let paths: [String] = try? await media.engine.call("media.assetDocuments") {
+                        documents = paths.compactMap { path in media.repo?.files.first { $0.path == path } }
+                    }
                 } catch {
                     self.error = error.localizedDescription
                 }
@@ -244,6 +259,12 @@ struct AssetEditorSheet: View {
         // On the stack, not its page, which also disappears under a pushed
         // page: the asset closes when the sheet does.
         .onDisappear { Task { try? await media.engine.run("media.closeAsset") } }
+    }
+
+    private func open(_ file: TreeFile) {
+        dismiss()
+        media.repo?.settingsOpen = false
+        media.repo?.selectedKey = file.key
     }
 
     private func save(agreed: [String] = []) async {
@@ -272,7 +293,7 @@ struct PublicFileSheet: View {
 
     var body: some View {
         NavigationStack {
-            Form {
+            ThemedForm {
                 Section {
                     Group {
                         if item.kind == "image" {
@@ -297,7 +318,7 @@ struct PublicFileSheet: View {
                     Text("Renaming updates everything on the site that uses this file.")
                 }
                 Section {
-                    Button("Delete File", role: .destructive) { confirmingDelete = true }
+                    Button("Delete File", role: .destructive) { confirmingDelete = true }.foregroundStyle(.red)
                 }
             }
             .navigationTitle("Edit \(item.name)")
@@ -347,7 +368,7 @@ struct MoveSheet: View {
 
     var body: some View {
         NavigationStack {
-            List(targets ?? [], id: \.self) { target in
+            ThemedList { ForEach(targets ?? [], id: \.self) { target in
                 Button {
                     self.target = target
                     Task { await move() }
@@ -356,7 +377,7 @@ struct MoveSheet: View {
                         .foregroundStyle(.primary)
                 }
                 .disabled(target == media.directory)
-            }
+            } }
             .overlay { if targets == nil { ProgressView() } }
             .navigationTitle("Move To")
             .inlineNavigationTitle()

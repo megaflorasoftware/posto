@@ -16,7 +16,6 @@ final class DemoTour {
     static let shared = DemoTour()
     var presented: Screen?
     /// Opens (object: true) or closes the open document's body full screen.
-    static let focusBodyNotification = Notification.Name("PostoTourFocusBody")
 
     /// Absolute paths are used as given (Mac Catalyst); relative ones land in
     /// the app's Documents folder, where the simulator script collects them.
@@ -101,17 +100,11 @@ final class DemoTour {
             model.selectedKey = file.key
             await waitFor(timeout: 30) { model.document?.key == file.key }
             await snap("editor", wait: 2)
-            if model.document?.view.body != nil {
-                NotificationCenter.default.post(name: Self.focusBodyNotification, object: true)
-                await snap("body", wait: 1.5)
-                NotificationCenter.default.post(name: Self.focusBodyNotification, object: false)
-                try? await Task.sleep(for: .seconds(0.8))
-            }
         }
 
         if live, let document = model.document, document.view.body != nil {
             // One edit, so Publish has a change to show.
-            document.bodyChanged(document.bodyText + "\n\nA new paragraph, written in Posto.\n")
+            await document.saveBody((document.view.body?.text ?? "") + "\n\nA new paragraph, written in Posto.\n", revision: document.view.textRevision)
             await document.flush()
         } else if !live {
             model.selectedKey = nil

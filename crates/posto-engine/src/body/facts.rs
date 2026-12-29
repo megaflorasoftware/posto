@@ -2,26 +2,67 @@
 //! without a form. It goes by the types a component declares and never by what
 //! its props are called, so it's as good for one component as for another.
 
-use crate::form::FieldForm;
-use crate::rich_text::components::Facts;
-use gpui_kit::SharedString;
+use crate::form::{Control, FieldRow, ListControl};
 use posto_core::project::adapter::ComponentFields;
 use posto_core::Field;
-use posto_engine::form::{Control, FieldRow, ListControl};
 
 /// The most of a value to show, in characters.
 const LONGEST: usize = 80;
 
-pub fn read_facts(name: &str, schema: Option<&ComponentFields>, form: &FieldForm) -> Facts {
-    let rows = form.rows();
-    let label = schema.and_then(|schema| label(&schema.fields, &rows));
+/// What can be told of any component from its declared props and its content.
+/// Nothing here goes by what a prop is called.
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct Facts {
+    pub name: String,
+    /// The first plain text it declares, which most often tells it from others
+    /// of its kind. A guess, so the component's name is always shown with it.
+    pub label: Option<String>,
+    /// The other props it's given, by name, in the order they're declared.
+    pub values: Vec<(String, String)>,
+    /// A prop that takes an image, and the image's file.
+    pub picture: Option<(String, String)>,
+    /// Whether another image can be picked for that.
+    pub picks_picture: bool,
+    pub has_props: bool,
+}
+
+impl Facts {
+    /// What to call it in a menu, or while it's dragged.
+    pub fn title(&self) -> &str {
+        self.label.as_ref().unwrap_or(&self.name)
+    }
+
+    /// The props it's given, by name, on one line.
+    pub fn values_line(&self) -> String {
+        let values = self.values.iter();
+        let values = values.map(|(name, value)| format!("{name} {value}"));
+        values.collect::<Vec<_>>().join(" · ")
+    }
+
+    /// By what a prop takes, not by its name. The one shown isn't said too.
+    pub fn show_picture(&mut self, prop: String, path: String, picks: bool) {
+        self.picks_picture = picks;
+        self.values.retain(|(name, _)| *name != prop);
+        self.picture = Some((prop, path));
+    }
+}
+
+/// `is_given` says whether a component has a prop, whatever a control shows
+/// without it.
+pub fn read_facts(
+    name: &str,
+    schema: Option<&ComponentFields>,
+    rows: &[FieldRow],
+    is_given: impl Fn(&str) -> bool,
+) -> Facts {
+    let label = schema.and_then(|schema| label(&schema.fields, rows));
     let values = rows
         .iter()
         .filter(|row| Some(&row.name) != label.map(|row| &row.name));
     let values = values.filter_map(|row| {
         // A switch shows its default too, which isn't something it's given.
         let value = match &row.control {
-            Control::Boolean { checked } if form.is_given(&row.name) => {
+            Control::Boolean { checked } if is_given(&row.name) => {
                 if *checked { "on" } else { "off" }.into()
             }
             Control::Boolean { .. } => return None,
@@ -30,7 +71,7 @@ pub fn read_facts(name: &str, schema: Option<&ComponentFields>, form: &FieldForm
         Some((shown(&row.name), value))
     });
     Facts {
-        name: name.to_string().into(),
+        name: name.to_string(),
         label: label.and_then(|row| value(&row.control)),
         values: values.collect(),
         ..Facts::default()
@@ -62,17 +103,17 @@ fn is_address(value: &str) -> bool {
     !value.contains(char::is_whitespace) && value.contains('/')
 }
 
-fn shown(text: &str) -> SharedString {
+fn shown(text: &str) -> String {
     let words: Vec<_> = text.split_whitespace().collect();
     let line = words.join(" ");
     match line.char_indices().nth(LONGEST) {
-        Some((end, _)) => format!("{}…", &line[..end]).into(),
-        None => line.into(),
+        Some((end, _)) => format!("{}…", &line[..end]),
+        None => line,
     }
 }
 
 /// A prop's value on one line, or `None` when it isn't given.
-fn value(control: &Control) -> Option<SharedString> {
+fn value(control: &Control) -> Option<String> {
     let text = match control {
         Control::Text { value, .. }
         | Control::LongText { value }
@@ -102,7 +143,7 @@ fn items(list: &ListControl) -> String {
     let named = list.items.iter().take(NAMED);
     let mut names: Vec<_> = named
         .filter_map(|item| match &item.row {
-            Some(row) => value(&row.control).map(|value| value.to_string()),
+            Some(row) => value(&row.control),
             None => Some(item.summary.clone()).filter(|summary| !summary.is_empty()),
         })
         .collect();
@@ -118,8 +159,8 @@ fn items(list: &ListControl) -> String {
 #[cfg(test)]
 mod tests {
     use super::{is_address, label, value};
+    use crate::form::{Control, FieldRow};
     use posto_core::Field;
-    use posto_engine::form::{Control, FieldRow};
 
     fn field(name: &str, kind: &str, required: bool) -> Field {
         Field {

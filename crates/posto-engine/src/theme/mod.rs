@@ -6,8 +6,11 @@ pub mod community;
 pub mod css;
 pub mod faces;
 mod file;
+pub mod install;
 mod look;
 mod look_reader;
+mod packed;
+pub mod page;
 pub mod reader;
 mod token;
 

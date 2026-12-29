@@ -226,8 +226,8 @@ pub(super) fn config(
         "font.size": 15,
         "mono_font.family": font(Part::Code, &default_fonts.code),
         "mono_font.size": 12.5,
-        "radius": f32::from(palette.corners.controls).round() as usize,
-        "radius.lg": f32::from(palette.corners.large).round() as usize,
+        "radius": palette.corners.controls.round() as usize,
+        "radius.lg": palette.corners.large.round() as usize,
         "shadow": true,
         "colors": set,
         "highlight": {

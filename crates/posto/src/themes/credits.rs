@@ -1,6 +1,5 @@
 //! Whose a theme is, and what one may do with it.
 
-use super::import::fetch_license;
 use super::report;
 use crate::backend::run;
 use crate::theme::{self, ActiveColors as _, Token};
@@ -10,6 +9,7 @@ use gpui_kit::component::link::Link;
 use gpui_kit::component::spinner::Spinner;
 use gpui_kit::component::{v_flex, Sizable as _, WindowExt as _};
 use gpui_kit::{prelude::*, *};
+use posto_engine::theme::install::fetch_license;
 use posto_engine::theme::ThemeFile;
 
 const NO_LICENSE: &str = "No license file found.";

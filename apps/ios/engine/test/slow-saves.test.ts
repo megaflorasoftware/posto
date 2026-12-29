@@ -149,7 +149,7 @@ class Editor {
     this.sending += 1;
     await wait(this.random() * 10);
     if (this.view.raw === null) this.document.setBody(text, revision);
-    else this.document.setRaw(text, revision);
+    else await this.document.setRaw(text, revision);
     await wait(this.random() * 10);
     this.sending -= 1;
     await this.catchUp();

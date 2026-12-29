@@ -6986,7 +6986,6 @@ dependencies = [
  "anyhow",
  "arboard",
  "async-channel",
- "base64 0.22.1",
  "embed-resource",
  "env_logger",
  "git2",
@@ -7005,15 +7004,12 @@ dependencies = [
  "reqwest 0.13.5",
  "serde",
  "serde_json",
- "sha2 0.10.9",
  "static_vcruntime",
  "tempfile",
- "ttf-parser",
  "unicode-linebreak",
  "unicode-segmentation",
  "windows 0.62.2",
  "wry",
- "wuff",
  "x11",
 ]
 
@@ -7079,6 +7075,7 @@ dependencies = [
 name = "posto-engine"
 version = "0.11.2"
 dependencies = [
+ "base64 0.22.1",
  "chrono",
  "git2",
  "posto-backend",
@@ -7087,9 +7084,12 @@ dependencies = [
  "regex",
  "serde",
  "serde_json",
+ "sha2 0.10.9",
  "tempfile",
  "tokio",
+ "ttf-parser",
  "url",
+ "wuff",
 ]
 
 [[package]]

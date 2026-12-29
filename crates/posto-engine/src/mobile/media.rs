@@ -19,6 +19,7 @@ use crate::media::media_manage::{
 use crate::media::media_moves::{
     prepare_file_media_move, prepare_image_library_move, FileMediaMoveInput, ImageLibraryMoveInput,
 };
+use crate::media::mentions::{documents_with, MentionedImage};
 use crate::media::public_media_files::{import_media_files, MediaDirectoryFiles, MediaFolder};
 use crate::publish::cdn_plan::{count_pending_cdn_media, plan_cdn_publish, CdnPublishPlan};
 use crate::publish::publish_notes::{delete_note, kept_copy_notes, upload_notes};
@@ -83,6 +84,27 @@ pub fn import_media(
 ) -> Result<Vec<String>, String> {
     let folder = folder_at(&config, &folder);
     import_media_files(backend, &root, &folder, &directory, &sources, &mut |_| {})
+}
+
+/// The documents that an image is in, by its file, its entry in a library or its
+/// address on the web.
+pub fn documents_with_image(
+    root: String,
+    config: SiteConfig,
+    path: Option<String>,
+    entry_id: Option<String>,
+    url: Option<String>,
+) -> Result<Vec<String>, String> {
+    let mut groups = load_physical_groups(&root, &config)?;
+    groups.extend(load_data_groups(&root, Some(&config)));
+    let image = MentionedImage {
+        layout: config.layout,
+        root,
+        path,
+        entry_id,
+        url,
+    };
+    Ok(documents_with(&image, &groups))
 }
 
 /// What to ask before a change to media. Nothing has changed yet.

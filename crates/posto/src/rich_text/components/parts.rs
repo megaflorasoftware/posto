@@ -10,6 +10,7 @@ use gpui_kit::component::menu::{DropdownMenu as _, PopupMenuItem};
 use gpui_kit::component::{h_flex, ActiveTheme as _, Icon, Sizable as _};
 use gpui_kit::{prelude::*, *};
 use posto_core::project::adapter::ComponentRef;
+use posto_engine::body::components;
 use posto_richtext::model::Node;
 
 /// How many of the components it usually holds are offered by name.
@@ -36,15 +37,7 @@ impl Part {
     /// What to call it in a menu, or while it's dragged: its label, or the
     /// start of its text.
     pub fn title(&self) -> SharedString {
-        const LONGEST: usize = 40;
-        let text = super::text_of(&self.node);
-        if self.facts.label.is_some() || text.is_empty() || self.is_container() {
-            return self.facts.title();
-        }
-        match text.char_indices().nth(LONGEST) {
-            Some((end, _)) => format!("{}…", &text[..end]).into(),
-            None => text.into(),
-        }
+        components::title(&self.facts, &self.node, self.is_container()).into()
     }
 
     pub fn takes_content(&self) -> bool {
@@ -54,7 +47,7 @@ impl Part {
     /// Whether it's there to hold others: it does, or is empty and does so
     /// elsewhere.
     pub fn is_container(&self) -> bool {
-        super::is_container(&self.node, !self.usual.is_empty())
+        components::is_container(&self.node, !self.usual.is_empty())
     }
 
     pub fn drag(&self) -> DraggedNode {
@@ -172,13 +165,6 @@ impl Part {
                     .child(label)
             }))
             .when(named, |heading| heading.child(self.type_name(cx)))
-    }
-
-    /// The props it's given, by name, on one line.
-    pub fn values_line(&self) -> String {
-        let values = self.facts.values.iter();
-        let values = values.map(|(name, value)| format!("{name} {value}"));
-        values.collect::<Vec<_>>().join(" · ")
     }
 }
 

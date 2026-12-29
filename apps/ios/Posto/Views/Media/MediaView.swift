@@ -117,6 +117,7 @@ struct MediaBrowser: View {
             }
             .padding(.vertical)
         }
+        .modifier(ThemedBackground())
     }
 
     private func parentDirectory(_ directory: String) -> String {
@@ -206,7 +207,7 @@ struct MediaBrowser: View {
             .sheet(item: credentialBinding) { request in
                 Group {
                     NavigationStack {
-                        Form {
+                        ThemedForm {
                             CredentialFormSection(request: request, purpose: .upload) { credential in
                                 Task { await media.repo?.submitMediaCredential(credential) }
                             }

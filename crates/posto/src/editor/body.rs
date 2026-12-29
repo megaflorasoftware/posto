@@ -1,11 +1,9 @@
 //! The formatted editor for a file's markdown body, with its toolbar.
 
-use super::components::load_components;
 use super::find::{FindBar, FIND_HEIGHT};
 use super::host::BodyHost;
 use super::props::DocumentContext;
 use super::toolbar::TOOLBAR_HEIGHT;
-use super::usage::{names, read_others};
 use crate::form::{ImageRequest, MediaReference};
 use crate::media::{path_strings, MediaDrag};
 use crate::rich_text::{DropLocation, NodeRef, RichText, RichTextEvent};
@@ -18,6 +16,8 @@ use posto_backend::NativeIo;
 use posto_core::project::adapter::{ComponentFields, ComponentSchemaSource};
 use posto_core::project::layout::SiteLayout;
 use posto_core::shortcodes::TagForm;
+use posto_engine::body::components as body_components;
+use posto_engine::body::usage::{names, read_others};
 use posto_engine::media::dropped_images::dropped_image_paths;
 use posto_engine::media::media_browser::{
     accepts_media_drop, MarkdownMediaPick, MediaDropCategory,
@@ -28,7 +28,7 @@ use posto_richtext::commands::{Command, Content, InsertOptions};
 use posto_richtext::document::{LoadedBody, ManagedImports};
 use posto_richtext::markdown::{BodySyntax, Loss, Original};
 use posto_richtext::model::{Attrs, MarkKind};
-use posto_richtext::state::{ComponentSlots, EditorConfig, EditorState};
+use posto_richtext::state::{EditorConfig, EditorState};
 use std::collections::HashMap;
 use std::rc::Rc;
 
@@ -219,7 +219,7 @@ impl BodyEditor {
         self.read_usage(source, wanted.1, cx);
         let components = cx.background_executor().spawn(async move {
             let config = &data.schemas.config;
-            let components = load_components(source, &path, &imports, config);
+            let components = body_components::load(source, &path, &imports, config, &NativeIo);
             (components, names(source, &path, &imports))
         });
         self.components_read = Some(wanted);
@@ -275,14 +275,7 @@ impl BodyEditor {
         components: HashMap<String, ComponentFields>,
         cx: &mut Context<Self>,
     ) {
-        let slots = components.iter().map(|(name, fields)| {
-            let slots = ComponentSlots {
-                slots: fields.slots.clone().unwrap_or_default(),
-                has_default_slot: fields.has_default_slot.unwrap_or(false),
-            };
-            (name.clone(), slots)
-        });
-        let slots = slots.collect();
+        let slots = body_components::slots(&components);
         self.host.set_components(Rc::new(components));
         self.rich
             .update(cx, |rich, cx| rich.set_component_schemas(slots, cx));
@@ -297,11 +290,13 @@ impl BodyEditor {
             return;
         }
         let loaded = LoadedBody::load(body, &self.syntax);
-        self.imports = loaded.imports;
+        let before = std::mem::replace(&mut self.imports, loaded.imports);
         self.emitted = None;
         if loaded.body != self.serialize(cx) {
             self.original = loaded.original;
             self.rich.update(cx, |rich, cx| rich.reset(loaded.doc, cx));
+        } else {
+            self.imports.keep_dropped(before);
         }
         self.read_components(cx);
     }

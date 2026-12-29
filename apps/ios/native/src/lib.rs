@@ -6,6 +6,7 @@ mod abi;
 mod bridge;
 mod channel;
 mod commands;
+mod editor;
 
 pub use abi::{posto_init, posto_invoke, PostoEventCallback, PostoResponseCallback};
 pub use commands::{Command, COMMANDS};

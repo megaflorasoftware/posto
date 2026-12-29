@@ -4,6 +4,10 @@
 #   build-native.sh          release static libraries for iOS devices and the
 #                            simulator (Apple Silicon and Intel), packaged as
 #                            apps/ios/native/build/PostoNative.xcframework
+#   build-native.sh --simulator
+#                            a debug library for this Mac's own simulator alone,
+#                            packaged the same way: what to run while working on
+#                            the app, since it takes a fraction of the time
 #   build-native.sh --host   a release static library for this Mac only, for
 #                            trying the C ABI without Xcode
 #
@@ -28,13 +32,14 @@ mode=ios
 case "${1:-}" in
   "") ;;
   --host) mode=host ;;
+  --simulator) mode=simulator ;;
   -h | --help)
     # The header comment above.
     awk 'NR > 1 && /^#/ { sub(/^# ?/, ""); print; next } NR > 1 { exit }' "$script"
     exit 0
     ;;
   *)
-    echo "error: unknown option '$1' (expected --host or nothing)" >&2
+    echo "error: unknown option '$1' (expected --host, --simulator or nothing)" >&2
     exit 64
     ;;
 esac
@@ -90,6 +95,15 @@ export IPHONEOS_DEPLOYMENT_TARGET="${IPHONEOS_DEPLOYMENT_TARGET:-15.0}"
 device_target=aarch64-apple-ios
 simulator_targets=(aarch64-apple-ios-sim x86_64-apple-ios)
 targets=("$device_target" "${simulator_targets[@]}")
+profile=release
+if [ "$mode" = simulator ]; then
+  case "$(uname -m)" in
+    arm64) simulator_targets=(aarch64-apple-ios-sim) ;;
+    *) simulator_targets=(x86_64-apple-ios) ;;
+  esac
+  targets=("${simulator_targets[@]}")
+  profile=dev
+fi
 
 # rust-toolchain.toml in $native_dir pins the toolchain these apply to.
 installed="$(rustup target list --installed)"
@@ -101,7 +115,7 @@ done
 
 for target in "${targets[@]}"; do
   echo "Building for $target"
-  cargo build --release --locked --lib --target "$target"
+  cargo build --profile "$profile" --locked --lib --target "$target"
 done
 
 library=libposto_native.a
@@ -118,12 +132,17 @@ cp include/posto_native.h include/module.modulemap "$headers/PostoNative/"
 
 simulator_inputs=()
 for target in "${simulator_targets[@]}"; do
-  simulator_inputs+=("target/$target/release/$library")
+  simulator_inputs+=("target/$target/${profile/dev/debug}/$library")
 done
 lipo -create "${simulator_inputs[@]}" -output "$simulator_library"
 
+device_input=()
+if [ "$mode" != simulator ]; then
+  device_input=(-library "target/$device_target/release/$library" -headers "$headers")
+fi
+# An empty array is an unset variable to the bash that comes with macOS.
 xcodebuild -create-xcframework \
-  -library "target/$device_target/release/$library" -headers "$headers" \
+  ${device_input[@]+"${device_input[@]}"} \
   -library "$simulator_library" -headers "$headers" \
   -output "$xcframework"
 

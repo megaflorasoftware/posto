@@ -8,7 +8,7 @@ use super::marked::{Lexer, LinkDef, Token};
 use super::merge::merge;
 use super::parse::Parser;
 use super::serialize::{is_empty_paragraph, other_marker, render, Rendering};
-use super::stand_ins::{joined_tags, StandIns};
+use super::stand_ins::{joined_tags, leftovers, Layouts, StandIns};
 use super::{clear_component_raw, document, extensions, BodySyntax, Style};
 use crate::model::{Attrs, Node, NodeKind};
 use std::cell::{OnceCell, RefCell};
@@ -728,20 +728,34 @@ impl Original {
             let text = text.trim_matches('\n').to_string();
             let whole = hidden.iter().all(|gap| text.contains(gap.as_str()));
             let fits = whole && !is_blank(&text) && joined_tags(&text) <= joined_tags(was);
+            // Part of a tag that went can stay behind, which reads as nothing here.
+            let left = leftovers(&text);
+            let is_clean = || left <= leftovers(was) || left <= leftovers(&self.render_anew(nodes));
             let ends = || self.reads_as(&format!("{text}\n\nbelow"), &all);
-            (fits && ends()).then_some(text)
+            (fits && is_clean() && ends()).then_some(text)
         };
         // Components within that weren't edited go as the file has them, so one
         // that was moved stays the same.
         let kept = StandIns::new(nodes, was).and_then(|(stand_ins, ours)| {
-            let render = |nodes: &[Arc<Node>]| self.render(&stand_ins.put_in(nodes), None);
-            let (mut base, mut theirs) = (render(&base), render(nodes));
-            // With as much space between them as the file has.
-            if let Some(space) = stand_ins.space_between(&ours) {
-                base = stand_ins.with_space_between(&base, space);
-                theirs = stand_ins.with_space_between(&theirs, space);
-            }
-            accept(stand_ins.take_out(&merge(&base, &ours, &theirs)?, &theirs)?)
+            let write = |nodes: &[Arc<Node>]| self.render(nodes, None);
+            let merged = |base: &str, theirs: &str| {
+                accept(stand_ins.take_out(&merge(base, &ours, theirs)?, theirs)?)
+            };
+            // Those that were edited or added as close as the others in the same
+            // component, if that reads the same.
+            let layouts = Layouts::new(&stand_ins, &ours);
+            let render =
+                |nodes: &[Arc<Node>]| layouts.apply(&write(&layouts.put_in(nodes, &write)));
+            merged(&render(&base), &render(nodes)).or_else(|| {
+                let render = |nodes: &[Arc<Node>]| write(&stand_ins.put_in(nodes));
+                let (mut base, mut theirs) = (render(&base), render(nodes));
+                // With as much space between them as the file has.
+                if let Some(space) = stand_ins.space_between(&ours) {
+                    base = stand_ins.with_space_between(&base, space);
+                    theirs = stand_ins.with_space_between(&theirs, space);
+                }
+                merged(&base, &theirs)
+            })
         });
         kept.or_else(|| {
             let (base, theirs) = (self.render_anew(&base), self.render_anew(nodes));

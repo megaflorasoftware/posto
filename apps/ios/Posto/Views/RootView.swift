@@ -25,6 +25,7 @@ struct RootView: View {
                 }
             }
         }
+        .modifier(ThemedRoot())
         .animation(.default, value: app.stage)
         .task { await app.start() }
         #if DEBUG

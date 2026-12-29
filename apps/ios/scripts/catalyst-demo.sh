@@ -22,6 +22,7 @@ swiftc -parse-as-library -Onone -g -D DEBUG \
   -sdk "$sdk" \
   -Fsystem "$sdk/System/iOSSupport/System/Library/Frameworks" \
   -I "$sdk/System/iOSSupport/usr/include" \
+  -I native/include \
   -L "$sdk/System/iOSSupport/usr/lib" \
   -I "$sdk/System/iOSSupport/usr/lib/swift" \
   -L "$sdk/System/iOSSupport/usr/lib/swift" \

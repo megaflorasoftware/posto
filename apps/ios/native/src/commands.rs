@@ -114,14 +114,18 @@ mod project {
     }
 }
 
-/// What only iOS asks for. The host has a Prettier, which formats what's saved: the event
+/// What only iOS asks for, beside the desktop: the app's themes, where images are,
+/// and formatting. The host has a Prettier, which formats what's saved: the event
 /// "format" has a text for it, and it answers with a command.
 mod ios {
     use crate::bridge::Bridge;
     use posto_backend::format::{host, use_in};
     pub use posto_backend::settings::{get_format_on_save, set_format_on_save};
     use posto_backend::Backend;
-    pub use posto_engine::mobile::{format_saved_file, save_formatted_file};
+    pub use posto_engine::mobile::{
+        choose_theme, documents_with_image, format_saved_file, install_theme, list_themes,
+        remove_theme, save_formatted_file, search_themes, theme_license, theme_picture,
+    };
 
     /// From now on, the host formats.
     pub fn offer_formatter(app: &'static Bridge) {
@@ -301,6 +305,14 @@ commands! {
     sync repos::doctor_repo(backend, root, expected_url);
     sync repos::list_repos(backend);
     sync repos::remove_repo(app, backend, root);
+    sync ios::documents_with_image(root, config, path, entry_id, url);
+    sync ios::list_themes(backend);
+    sync ios::choose_theme(backend, id, appearance);
+    sync ios::remove_theme(backend, id);
+    sync ios::search_themes(backend, query);
+    sync ios::theme_picture(backend, url);
+    sync ios::install_theme(backend, repo);
+    sync ios::theme_license(backend, id);
     sync ios::get_format_on_save(backend);
     sync ios::set_format_on_save(backend, enabled);
     sync ios::offer_formatter(app);

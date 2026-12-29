@@ -65,6 +65,7 @@ struct SiteMenu: View {
         } label: {
             Label("Site", systemImage: "globe")
         }
+        .tint(.primary)
         .task(id: PageKey(file: document.key, siteUrlVersion: repo.siteUrlVersion, canPublish: repo.view?.git.canPublish)) {
             page = try? await repo.engine.call("site.page")
         }
@@ -116,7 +117,7 @@ struct SeoPreviewView: View {
 
     var body: some View {
         NavigationStack {
-            List {
+            ThemedList {
                 pageSection
                 if let error {
                     Section {

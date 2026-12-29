@@ -232,8 +232,9 @@ fn remove_folder(folder: &Path) -> std::io::Result<()> {
     }
 }
 
-/// The fonts kept with a theme, as many as can be read.
-pub fn load_fonts(backend: &Backend, id: &str) -> Vec<Vec<u8>> {
+/// The files of the fonts kept with a theme.
+pub fn font_files(backend: &Backend, id: &str) -> Vec<String> {
+    use crate::paths::PathExt as _;
     let Ok(theme) = file(backend, id) else {
         return Vec::new();
     };
@@ -242,8 +243,14 @@ pub fn load_fonts(backend: &Backend, id: &str) -> Vec<Vec<u8>> {
     files
         .map(|file| file.path())
         .filter(|path| path.extension().is_some_and(|extension| extension == "ttf"))
-        .filter_map(|path| std::fs::read(path).ok())
+        .map(|path| path.to_text())
         .collect()
+}
+
+/// The fonts kept with a theme, as many as can be read.
+pub fn load_fonts(backend: &Backend, id: &str) -> Vec<Vec<u8>> {
+    let files = font_files(backend, id).into_iter();
+    files.filter_map(|path| std::fs::read(path).ok()).collect()
 }
 
 pub fn remove(backend: &Backend, id: &str) -> Result<(), String> {

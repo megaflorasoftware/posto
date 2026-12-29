@@ -82,10 +82,22 @@ color of its own for what's behind it.
 
 ## The body of a page
 
-`rich_text/look.rs` has Posto's own sizes, gaps and lines, and what a theme makes of
-them: `cx.look(Part::Quote)` is what the theme changes of quotes, and
+`theme/page.rs` in posto-engine has Posto's own sizes, gaps and lines, for desktops
+and for phones, and what a theme makes of them. `rich_text/look.rs` turns that into
+GPUI's styles: `cx.look(Part::Quote)` is what the theme changes of quotes, and
 `cx.font(Part::H1)` its font for the largest headings. Everything in there is
 optional. Where a theme says nothing, the page is as Posto has it.
+
+## On iOS
+
+The iOS app has the same themes, kept in the same form and installed from the same
+list: `posto_engine::mobile` gives it the colors, the page's look and the fonts, all
+worked out. `ThemeStore` in `apps/ios` loads them. Lists and forms are a `ThemedList`
+or a `ThemedForm`, and the page is drawn by its `PageStyle`.
+
+Posto's own theme leaves an iPhone in the system's colors. What a theme says of the
+interface's font, and of buttons, fields and menus, isn't used there, as those are
+the system's.
 
 ## Themes
 
@@ -109,7 +121,7 @@ wins, what refers to what, what's inherited, and colors and sizes that are compu
   to what it is without the theme, in `reader.css`, and keeps what's different.
 - **Fonts** are the first of those a theme names that's installed, or that's packed
   in the stylesheet. Packed ones are unpacked to TrueType and get a name of their
-  own, in `themes/packed.rs`. Fonts from elsewhere on the web aren't fetched.
+  own, in `theme/packed.rs`. Fonts from elsewhere on the web aren't fetched.
 
 What can't be read or would break the app is left out, in `Style::sound` and in the
 tokens' roles.

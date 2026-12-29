@@ -193,6 +193,29 @@ fn file_url(repo: &str, path: &str) -> Option<String> {
     Some(url.into())
 }
 
+/// What's known of a theme that only a link was pasted to.
+pub fn from_repository(repo: String) -> CommunityTheme {
+    let (owner, name) = repo.split_once('/').unwrap_or(("", &repo));
+    CommunityTheme {
+        name: name.to_string(),
+        author: owner.to_string(),
+        screenshot: None,
+        light: false,
+        dark: false,
+        downloads: 0,
+        repo: repo.clone(),
+    }
+}
+
+/// How often something was downloaded, in short.
+pub fn readable_count(count: u64) -> String {
+    match count {
+        0..1_000 => count.to_string(),
+        1_000..1_000_000 => format!("{}k", count / 1_000),
+        _ => format!("{:.1}M", count as f64 / 1_000_000.),
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -294,5 +317,24 @@ mod tests {
         ] {
             assert_eq!(repository(text).as_deref(), repo, "{text}");
         }
+    }
+
+    #[test]
+    fn counts_are_short() {
+        for (count, text) in [
+            (7, "7"),
+            (1_999, "1k"),
+            (585_478, "585k"),
+            (2_853_603, "2.9M"),
+        ] {
+            assert_eq!(readable_count(count), text);
+        }
+    }
+
+    #[test]
+    fn names_a_pasted_repository() {
+        let theme = from_repository("kepano/flexoki-obsidian".to_string());
+        assert_eq!(theme.name, "flexoki-obsidian");
+        assert_eq!(theme.author, "kepano");
     }
 }

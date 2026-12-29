@@ -25,6 +25,12 @@ SwiftUI views ──► Swift models ──► engine.js in JavaScriptCore ─�
 - **`Posto/`** is the app: `Engine/` hosts the script, `Models/` hold
   observable state, and `Views/` hold the screens.
 
+The body of a page goes past the script. `Views/Page` edits it in place, on the
+document that the desktop edits: `PageCore` calls `posto_editor`, which answers at
+once, and `PageCanvas` draws the blocks it gives and is the system's text input
+(`UITextInput`). `PageLayout` sets text and boxes, and `PageItemViews` draws those on
+the screen. `PageModel` joins that with the file, the bars and the sheets.
+
 ## Building
 
 You need Xcode 26 or later with an iOS simulator runtime, Rust (via rustup),
@@ -55,7 +61,8 @@ GitHub sign-in (the same Keychain item) and downloaded repositories (the same
 `net.megaflora.posto.tauri`.
 
 The first Rust build takes several minutes. After editing Rust, rerun
-`scripts/build-native.sh`; the engine is rebundled on every Xcode build.
+`scripts/build-native.sh`, with `--simulator` to build only what this Mac's
+simulator needs; the engine is rebundled on every Xcode build.
 
 ## Checks that don't need Xcode
 
@@ -68,12 +75,10 @@ apps/ios/scripts/catalyst-demo.sh  # run the demo on this Mac (--tour snapshots 
 
 ## Differences from the Tauri app
 
-- The body is a markdown editor with live styling and a formatting bar,
-  not the TipTap rich-text editor. The elements the desktop editor renders
-  as nodes show as cards and pills instead: MDX components (a card on their
-  own lines, a pill inside text), imports, raw MDX blocks, HTML and images.
-  Tapping one opens its editor; a component's children are edited in its
-  sheet, one field per slot, rather than inline in the card.
+- The body is the desktop's document in a native view, instead of TipTap. The
+  props of a component open in a sheet, rather than in its row, and components
+  are dragged by holding them.
+- A page shows its fields at a glance above the body. They open in a sheet.
 - An image-library reference's metadata opens in the asset editor (long-press
   or swipe the field) rather than inline under the field.
 - iPad gets the file tree and the editor side by side.

@@ -7,7 +7,7 @@ struct AppSettingsView: View {
 
     var body: some View {
         NavigationStack {
-            Form {
+            ThemedForm {
                 if let user = app.user {
                     Section {
                         HStack(spacing: 14) {
@@ -20,6 +20,7 @@ struct AppSettingsView: View {
                         .padding(.vertical, 4)
                     }
                 }
+                Section { ThemesLink() }
                 Section {
                     Toggle("Format on save", isOn: Binding(
                         get: { app.formatOnSave },

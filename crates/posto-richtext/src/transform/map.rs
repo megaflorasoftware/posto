@@ -118,7 +118,11 @@ impl StepMap {
                         offset: pos - start,
                     })
                 };
-                let mut del = if pos == start {
+                let mut del = if old_size == 0 {
+                    // Unlike in ProseMirror, where what's inserted before a node
+                    // counts as deleting it, and undo loses changes to it.
+                    0
+                } else if pos == start {
                     DEL_AFTER
                 } else if pos == end {
                     DEL_BEFORE

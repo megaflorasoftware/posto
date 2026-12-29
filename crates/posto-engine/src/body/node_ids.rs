@@ -102,8 +102,23 @@ impl NodeIds {
         self.nodes = found;
     }
 
+    /// Has the next document's nodes named anew.
+    pub fn forget(&mut self) {
+        self.nodes.clear();
+    }
+
     pub fn at(&self, position: usize) -> Option<NodeId> {
         self.by_position.get(&position).copied()
+    }
+
+    /// The names of the nodes in this part of the document.
+    pub fn within(&self, range: std::ops::Range<usize>) -> impl Iterator<Item = NodeId> + '_ {
+        self.by_position.range(range).map(|(_, id)| *id)
+    }
+
+    /// The last name that was given out.
+    pub fn newest(&self) -> NodeId {
+        NodeId(self.next)
     }
 
     pub fn position(&self, id: NodeId) -> Option<usize> {

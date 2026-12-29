@@ -1,6 +1,5 @@
 //! The dialog that searches Obsidian's community themes.
 
-use super::import::fetch;
 use super::report;
 use crate::backend::{backend, run};
 use crate::theme::{self, ActiveColors as _, Token};
@@ -13,19 +12,18 @@ use gpui_kit::component::input::{Input, InputEvent, InputState};
 use gpui_kit::component::spinner::Spinner;
 use gpui_kit::component::{h_flex, v_flex, Disableable as _, Icon, Sizable as _, WindowExt as _};
 use gpui_kit::{prelude::*, IntoElement, *};
-use posto_backend::{block_on, themes};
+use posto_backend::themes;
 use posto_engine::theme::community::{
-    read_list, repository, search, CommunityTheme, DOWNLOADS_URL, LIST_URL,
+    from_repository, readable_count, repository, search, CommunityTheme,
 };
+use posto_engine::theme::install::{fetch, fetch_list};
 use std::future::Future;
 use std::path::PathBuf;
-use std::time::{Duration, Instant};
+use std::time::Instant;
 
 const TITLE: &str = "Install a theme";
 const PLACEHOLDER: &str = "Search themes, or paste a GitHub repository";
 const NOTHING_FOUND: &str = "No theme found";
-/// How long the list waits for how often each was downloaded.
-const COUNTS_TIME: Duration = Duration::from_secs(3);
 const ROW_HEIGHT: Pixels = px(76.);
 const LIST_HEIGHT: Pixels = px(420.);
 
@@ -89,23 +87,9 @@ impl ThemeSearch {
 
     fn load(&mut self, cx: &mut Context<Self>) {
         self.listing = Listing::Loading;
-        let list = run(cx, |_| block_on(themes::download(LIST_URL.to_string())));
-        let downloads = run(cx, |_| {
-            block_on(themes::download_within(
-                DOWNLOADS_URL.to_string(),
-                COUNTS_TIME,
-            ))
-        });
+        let list = run(cx, |_| fetch_list());
         cx.spawn(async move |this, cx| {
-            let list = match list.await {
-                Ok(Some(list)) => {
-                    // Only what order they are in depends on these.
-                    let downloads = downloads.await.ok().flatten();
-                    read_list(&list, downloads.as_deref())
-                }
-                Ok(None) => Err("Obsidian's list of themes is gone".to_string()),
-                Err(error) => Err(error),
-            };
+            let list = list.await;
             this.update(cx, |this, cx| {
                 this.listing = match list {
                     Ok(list) => Listing::Ready(list),
@@ -296,28 +280,6 @@ impl Render for ThemeSearch {
     }
 }
 
-/// What's known of a theme that only a link was pasted to.
-fn from_repository(repo: String) -> CommunityTheme {
-    let (owner, name) = repo.split_once('/').unwrap_or(("", &repo));
-    CommunityTheme {
-        name: name.to_string(),
-        author: owner.to_string(),
-        screenshot: None,
-        light: false,
-        dark: false,
-        downloads: 0,
-        repo: repo.clone(),
-    }
-}
-
-fn readable_count(count: u64) -> String {
-    match count {
-        0..1_000 => count.to_string(),
-        1_000..1_000_000 => format!("{}k", count / 1_000),
-        _ => format!("{:.1}M", count as f64 / 1_000_000.),
-    }
-}
-
 /// A theme's picture, or an icon until it's there.
 #[derive(IntoElement)]
 struct Picture(Option<String>, Instant);
@@ -375,29 +337,5 @@ impl Asset for SmallPicture {
         // On the runtime, as waiting for these would keep other work waiting.
         let picture = posto_backend::runtime::spawn(themes::picture(backend, url));
         async move { picture.await.ok()?.ok() }
-    }
-}
-
-#[cfg(test)]
-mod tests {
-    use super::{from_repository, readable_count};
-
-    #[test]
-    fn counts_are_short() {
-        for (count, text) in [
-            (7, "7"),
-            (1_999, "1k"),
-            (585_478, "585k"),
-            (2_853_603, "2.9M"),
-        ] {
-            assert_eq!(readable_count(count), text);
-        }
-    }
-
-    #[test]
-    fn names_a_pasted_repository() {
-        let theme = from_repository("kepano/flexoki-obsidian".to_string());
-        assert_eq!(theme.name, "flexoki-obsidian");
-        assert_eq!(theme.author, "kepano");
     }
 }

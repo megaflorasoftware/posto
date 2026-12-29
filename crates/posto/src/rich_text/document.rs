@@ -2,7 +2,6 @@
 
 use super::drop::NodeBoxes;
 use super::look::{self, TextStyle};
-use super::node_ids::{NodeId, NodeIds};
 use super::nodes::NodeHost;
 use super::spelling::Misspellings;
 use super::text_block::{Decorations, InlineContent, TextBlock, TextBoxes};
@@ -12,6 +11,7 @@ use gpui_kit::assets::IconName;
 use gpui_kit::component::checkbox::Checkbox;
 use gpui_kit::component::{h_flex, v_flex, Icon, Sizable as _};
 use gpui_kit::{prelude::*, *};
+use posto_engine::body::{NodeId, NodeIds};
 use posto_richtext::model::{MarkKind, Node, NodeKind};
 use posto_richtext::state::{gap_valid, Selection};
 use serde_json::Value;

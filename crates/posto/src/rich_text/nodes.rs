@@ -3,9 +3,7 @@
 use super::components::Facts;
 use super::document::Frame;
 use super::look::{self, TextStyle};
-use super::node_ids::NodeId;
 use super::text_block::InlineContent;
-use super::view::slash::SlashItem;
 use super::view::{RichText, RichTextEvent};
 use crate::media::MediaDrag;
 use crate::theme::{hsla, ActiveColors as _, Line, Part, Token};
@@ -18,6 +16,8 @@ use gpui_kit::component::{h_flex, v_flex, ActiveTheme as _, Icon, Sizable as _};
 use gpui_kit::{prelude::*, *};
 use posto_core::mdx::{import_info, scan_html_element};
 use posto_core::project::adapter::ComponentRef;
+use posto_engine::body::slash::SlashItem;
+use posto_engine::body::NodeId;
 use posto_richtext::markdown::{read_table, ColumnAlign};
 use posto_richtext::model::{Node, NodeKind};
 use posto_richtext::state::Selection;

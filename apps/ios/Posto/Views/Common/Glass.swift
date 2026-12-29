@@ -10,19 +10,9 @@ import UIKit
 // scripts/typecheck.sh keeps working with SDKs that predate the API.
 
 extension View {
-    /// The screen's main action: prominent glass, or bordered prominent.
-    @ViewBuilder
-    func prominentActionStyle() -> some View {
-        #if compiler(>=6.2)
-        if #available(iOS 26.0, macOS 26.0, *) {
-            buttonStyle(.glassProminent)
-        } else {
-            buttonStyle(.borderedProminent)
-        }
-        #else
-        buttonStyle(.borderedProminent)
-        #endif
-    }
+    /// The screen's main action: prominent glass, or bordered prominent, in the
+    /// theme's accent.
+    func prominentActionStyle() -> some View { modifier(ProminentAction()) }
 
     /// A secondary action: glass, or bordered (or the default style when
     /// `bordered` is false, for buttons that were plain before iOS 26).
@@ -114,6 +104,31 @@ extension View {
         @ViewBuilder then second: () -> Second
     ) -> some View {
         modifier(ToolbarGroups(placement: placement, gap: gap, active: active, split: split, first: first(), second: second()))
+    }
+}
+
+private struct ProminentAction: ViewModifier {
+    @Environment(\.palette) private var palette
+
+    func body(content: Content) -> some View {
+        if let accent = palette.uiAccent {
+            styled(content.foregroundStyle(palette.onAccent)).tint(Color(uiColor: accent))
+        } else {
+            styled(content)
+        }
+    }
+
+    @ViewBuilder
+    private func styled(_ content: some View) -> some View {
+        #if compiler(>=6.2)
+        if #available(iOS 26.0, macOS 26.0, *) {
+            content.buttonStyle(.glassProminent)
+        } else {
+            content.buttonStyle(.borderedProminent)
+        }
+        #else
+        content.buttonStyle(.borderedProminent)
+        #endif
     }
 }
 
@@ -219,7 +234,7 @@ struct CloseButton: View {
     var body: some View {
         #if compiler(>=6.2)
         if #available(iOS 26.0, macOS 26.0, *) {
-            Button(role: .close, action: action)
+            Button(role: .close, action: action).tint(.primary)
         } else {
             Button(title, action: action)
         }

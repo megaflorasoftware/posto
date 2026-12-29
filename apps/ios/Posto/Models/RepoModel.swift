@@ -190,6 +190,12 @@ final class RepoModel {
         return view.tree.first { $0.canCreate }
     }
 
+    /// Every file of the site that's listed.
+    var files: [TreeFile] {
+        func files(in nodes: [TreeNode]) -> [TreeFile] { nodes.flatMap { $0.files + files(in: $0.children) } }
+        return (view?.looseFiles ?? []) + files(in: view?.tree ?? [])
+    }
+
     func requestFindFile() {
         findFileRequests += 1
     }
@@ -393,33 +399,36 @@ final class DocumentModel {
     @ObservationIgnored private weak var owner: RepoModel?
     let engine: Engine
     private(set) var view: DocumentView
-    /// Body and raw text as the editor shows them. The engine bumps
-    /// `textRevision` when content changes underneath (pull, branch switch, raw
-    /// edits); only then is local text replaced, and not before the engine has
-    /// what was typed here, so typing is never undone.
-    var bodyText: String
+    /// Raw text as the editor shows it. The engine bumps `textRevision` when
+    /// content changes underneath (pull, branch switch, raw edits); only then is
+    /// local text replaced, and not before the engine has what was typed here, so
+    /// typing is never undone. The body's text is with its page (`PageModel`),
+    /// which goes by the same number.
     var rawText: String
-    /// The revision that these were made from. The engine puts what's typed in an
+    /// The revision that it was made from. The engine puts what's typed in an
     /// older one together with what has changed since.
     private var textRevision: Int
-    /// Texts on their way to the engine.
+    /// Raw texts on their way to the engine.
     private var sending = 0
     /// Another text waits for them, or for someone to leave the text.
     private var isOutdated = false
-    /// Whether someone is in the text. The text view keeps it as it is until then.
-    @ObservationIgnored var isEditing: () -> Bool = { false }
-    private var isBusy: Bool { sending > 0 || pendingBody != nil || pendingRaw != nil || isEditing() }
+    /// Whether someone is in the raw text, which stays as it is until they leave it.
+    @ObservationIgnored var isEditingRaw = false {
+        didSet { if !isEditingRaw { Task { await catchUp() } } }
+    }
+    private var isBusy: Bool { sending > 0 || pendingRaw != nil || isEditingRaw }
     var renameError: String?
-    private var pendingBody: String?
+    /// Starts a search in the page, while there is one.
+    var findsInPage: (() -> Void)?
+    /// Has the page hand over what was typed in it.
+    @ObservationIgnored var takesBody: (() async -> Void)?
     private var pendingRaw: String?
-    private var bodyTask: Task<Void, Never>?
     private var rawTask: Task<Void, Never>?
 
     init(repo: RepoModel, view: DocumentView) {
         owner = repo
         engine = repo.engine
         self.view = view
-        bodyText = view.body?.text ?? ""
         rawText = view.raw ?? ""
         textRevision = view.textRevision
     }
@@ -447,7 +456,6 @@ final class DocumentModel {
         }
         isOutdated = false
         textRevision = next.textRevision
-        bodyText = next.body?.text ?? ""
         rawText = next.raw ?? ""
     }
 
@@ -458,17 +466,14 @@ final class DocumentModel {
         await reload()
     }
 
-    /// Hands a text to the engine, and then shows what came in between.
-    private func send(_ method: String, _ text: String) async {
-        sending += 1
+    /// Hands a text to the engine.
+    private func send(_ method: String, _ text: String, revision: Int) async {
         let result: JSONValue? = try? await engine.call(method, [
             "session": .number(Double(view.session)),
             "text": .string(text),
-            "textRevision": .number(Double(textRevision)),
+            "textRevision": .number(Double(revision)),
         ])
-        sending -= 1
         if let state = result?["saveState"]?.stringValue { view.saveState = state }
-        await catchUp()
     }
 
     func reload() async {
@@ -477,35 +482,30 @@ final class DocumentModel {
 
     /// Sends any debounced text and waits for the write.
     func flush() async {
-        bodyTask?.cancel()
         rawTask?.cancel()
-        await sendBody()
+        await takesBody?()
         await sendRaw()
         try? await engine.run("doc.flush")
     }
 
     func setTab(_ tab: String) async {
         await flush()
-        if let next: DocumentView = try? await engine.call("doc.setTab", ["tab": .string(tab)]) { apply(next) }
-    }
-
-    func bodyChanged(_ text: String) {
-        guard text != bodyText || pendingBody != nil else { return }
-        bodyText = text
-        pendingBody = text
-        view.saveState = "saving"
-        bodyTask?.cancel()
-        bodyTask = Task {
-            try? await Task.sleep(for: .milliseconds(250))
-            guard !Task.isCancelled else { return }
-            await sendBody()
+        guard var next: DocumentView = try? await engine.call("doc.setTab", ["tab": .string(tab)]) else { return }
+        // Typing goes on until the other tab is there.
+        while takesBody != nil || pendingRaw != nil {
+            await takesBody?()
+            await sendRaw()
+            next = (try? await engine.call("doc.view")) ?? next
         }
+        apply(next)
     }
 
-    private func sendBody() async {
-        guard let text = pendingBody else { return }
-        pendingBody = nil
-        await send("doc.setBody", text)
+    func bodyIsChanging() { view.saveState = "saving" }
+
+    /// The body of the page, imports and all. `revision` is that of the text it
+    /// was typed in.
+    func saveBody(_ text: String, revision: Int) async {
+        await send("doc.setBody", text, revision: revision)
     }
 
     func rawChanged(_ text: String) {
@@ -524,7 +524,11 @@ final class DocumentModel {
     private func sendRaw() async {
         guard let text = pendingRaw else { return }
         pendingRaw = nil
-        await send("doc.setRaw", text)
+        sending += 1
+        await send("doc.setRaw", text, revision: textRevision)
+        sending -= 1
+        // Shows what came in between.
+        await catchUp()
     }
 
     func rename(to filename: String) async {
@@ -648,6 +652,8 @@ final class MetadataFormModel: FormSink {
     var errors: [String: String]
     var dates: [String: DateControl]
     var inherited: [String: String]?
+    /// After every edit, once its values are here.
+    @ObservationIgnored var onEdit: (() async -> Void)?
 
     init(engine: Engine, target: String, fields: [FieldView], values: JSONValue, errors: [String: String], dates: [String: DateControl], inherited: [String: String]? = nil) {
         self.engine = engine
@@ -671,5 +677,6 @@ final class MetadataFormModel: FormSink {
         errors = next.errors
         dates = next.dates
         inherited = next.inherited
+        if let onEdit { Task { await onEdit() } }
     }
 }

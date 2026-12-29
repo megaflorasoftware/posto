@@ -1,7 +1,8 @@
 /**
  * The open file. A headless port of useCurrentFile (load, debounced
  * autosave, a save/rename queue, save state) joined with EditorPane's tab and
- * filename rules and BodyEditor's managed MDX imports. Swift renders
+ * filename rules. The body is edited in Rust, which gets it from here and gives
+ * back the text to save. Swift renders
  * `view()` and sends edits; every edit runs through the shared form model.
  */
 import type { FileEntry, FileGroup } from "@posto/ipc";
@@ -22,17 +23,14 @@ import {
   type SiteConfig,
 } from "@posto/core/site/config";
 import type { ValuePath } from "@posto/core/site/frontmatter";
-import { importInfo, splitLeadingImports } from "@posto/core/mdx/mdx";
 import type {
   DataEntryRef,
   EditedFile,
   FormFields,
-  ImportedComponent,
   RenamedEntry,
 } from "@posto/core/project/project";
 import { AUTOSAVE_DELAY_MS } from "../../../../packages/editor/src/autosave";
 import {
-  markdownMediaHtml,
   markdownMediaKind,
   markdownMediaOutputPath,
   staticOutputPath,
@@ -54,7 +52,6 @@ import {
 import {
   collectionNamed,
   formFields,
-  importedComponents,
   placeOf,
   referenceChoices,
   formatSavedFile,
@@ -67,7 +64,6 @@ import {
   type FileChanges,
 } from "../../../../packages/editor/src/fileChanges";
 import { OpenEntry, type EditedEntry } from "../../../../packages/editor/src/openEntry";
-import { scanBodyEmbeds, type BodyEmbed } from "./bodyEmbeds";
 import { dateControls, type DateControl } from "./dates";
 import { fieldViews, inheritedNotes, shownValues, type FieldView } from "./fieldViews";
 import { errorMessage, invoke } from "./host";
@@ -98,17 +94,6 @@ export interface DocumentHost {
   afterFormat(): void;
   /** The document's visible state changed. */
   changed(): void;
-}
-
-/** An import statement managed outside the editable body. */
-interface ManagedImport {
-  statement: string;
-  names: string[];
-  pinned: boolean;
-}
-
-function bodyComponentNames(markdown: string): Set<string> {
-  return new Set([...markdown.matchAll(/<([A-Z][\w.]*)[\s/>]/g)].map((m) => m[1].split(".")[0]));
 }
 
 const IMAGE_EXTENSIONS = ["png", "jpg", "jpeg", "gif", "webp", "svg", "avif", "ico"];
@@ -151,7 +136,7 @@ export interface DocumentView {
     /** What the file inherits for its fields, by path. */
     inherited: Record<string, string>;
   } | null;
-  body: { kind: "markdown" | "mdx" | "plain"; text: string; componentBlocks: boolean } | null;
+  body: { kind: "markdown" | "mdx" | "plain"; text: string } | null;
   /** The whole file, only while the raw tab is showing. */
   raw: string | null;
 }
@@ -184,7 +169,6 @@ export class DocumentSession {
   private incomplete = false;
   tab: EditorTab;
   private form: FrontmatterForm | DataEntryForm | null = null;
-  private imports: ManagedImport[] = [];
   private revision = 0;
   private bodyText = "";
   /** The last revision whose text the editor's was made from. Text that's typed can come
@@ -366,57 +350,30 @@ export class DocumentSession {
     }
     const form = new FrontmatterForm(this.content, fields, () => this.entry);
     this.form = form;
-    const body = form.body();
-    if (this.isMdx) {
-      const split = splitLeadingImports(body);
-      const used = bodyComponentNames(split.body);
-      this.imports = split.imports.map((statement) => {
-        const { names } = importInfo(statement);
-        return { statement, names, pinned: !names.some((name) => used.has(name)) };
-      });
-      this.bodyText = split.body;
-    } else {
-      this.imports = [];
-      this.bodyText = body;
-    }
+    this.bodyText = form.body();
   }
 
-  /** Managed imports (filtered to what the body still uses) above the body. */
-  private composeBody(body: string): string {
-    if (!this.isMdx) return body;
-    const used = bodyComponentNames(body);
-    this.imports = this.imports.filter((imp) => {
-      if (imp.names.length === 0) return true;
-      if (imp.names.some((name) => used.has(name))) {
-        imp.pinned = false;
-        return true;
-      }
-      return imp.pinned;
-    });
-    if (this.imports.length === 0) return body;
-    return this.imports.map((imp) => imp.statement).join("\n") + "\n\n" + body;
-  }
-
-  /** Adds an import for a component inserted into the body. */
-  addImport(statement: string): void {
-    if (this.imports.some((imp) => imp.statement === statement)) return;
-    const { names } = importInfo(statement);
-    if (names.some((name) => this.imports.some((imp) => imp.names.includes(name)))) return;
-    this.imports.push({ statement, names, pinned: false });
-  }
-
-  hasImportFor(name: string): boolean {
-    return this.imports.some((imp) => imp.names.includes(name));
-  }
-
-  /** The component a name in the body stands for, when its import says. */
-  async importedComponent(name: string): Promise<ImportedComponent | null> {
-    const statement = this.imports.find((imp) => imp.names.includes(name))?.statement;
-    if (statement === undefined) return null;
-    const imported = await importedComponents(this.host.root, this.host.project(), this.path, [
-      statement,
-    ]);
-    return imported[name] ?? null;
+  /** What Rust needs to edit the body (`BodyContext`), and the body. */
+  bodyContext(): {
+    context: Record<string, unknown>;
+    body: string;
+    revision: number;
+    textRevision: number;
+  } {
+    const { project, config } = this.host.project();
+    return {
+      context: {
+        root: this.host.root,
+        project,
+        config,
+        path: this.path,
+        collection: this.collection,
+        values: this.formValues ?? {},
+      },
+      body: this.bodyText,
+      revision: this.revision,
+      textRevision: this.textRevision,
+    };
   }
 
   view(): DocumentView {
@@ -467,7 +424,6 @@ export class DocumentSession {
           ? {
               kind: markdown ? (this.isMdx ? "mdx" : "markdown") : "plain",
               text: this.bodyText,
-              componentBlocks: this.isMdx && project.capabilities.componentBlocks,
             }
           : null,
       raw: tab === "raw" ? this.content : null,
@@ -476,7 +432,10 @@ export class DocumentSession {
 
   async setTab(tab: EditorTab): Promise<void> {
     if (tab === this.tab) return;
+    // Save before this. What's typed until the other tab is there is an edit of the
+    // text from before it.
     if (tab === "content") await this.rebuild();
+    else this.leave();
     this.tab = tab;
   }
 
@@ -552,12 +511,14 @@ export class DocumentSession {
     if (!(form instanceof FrontmatterForm)) throw new Error("This file has no body");
     this.takeUp(revision);
     this.bodyText = text;
-    this.onFormEdit(form.setBody(this.composeBody(text)));
+    this.onFormEdit(form.setBody(text));
   }
 
-  setRaw(content: string, revision?: number): void {
+  async setRaw(content: string, revision?: number): Promise<void> {
     this.takeUp(revision);
     this.onEdit(content);
+    // It came after the switch to the form.
+    if (this.tab === "content" && this.form) await this.rebuild();
   }
 
   // --- Saving ------------------------------------------------------------
@@ -830,18 +791,6 @@ export class DocumentSession {
     };
   }
 
-  /** The body's cards and pills (see bodyEmbeds.ts), with where each image
-   * can be previewed. */
-  bodyEmbeds(
-    text: string,
-  ): Array<BodyEmbed & { image?: { path: string | null; url: string | null } }> {
-    return scanBodyEmbeds(text, this.isMdx).map((embed) =>
-      embed.kind === "image" && embed.src !== undefined
-        ? { ...embed, image: this.bodyImagePreview(embed.src) }
-        : embed,
-    );
-  }
-
   /** Where a body image can be previewed, resolved as the desktop body
    * editor does: document-relative paths, then the entry's media folder and
    * the image libraries, then the site's static files. */
@@ -1025,12 +974,10 @@ export class DocumentSession {
     );
   }
 
-  /** The markdown the desktop body editor inserts for picked media
-   * (markdownMediaEditorContent, as Tiptap writes it out): an image, an
-   * `<audio>`/`<video>` element, or a link. A local file gets its path from
-   * bodyMediaValue; `url` (a CDN image) is used as is. Without `kind`, the
-   * file's extension decides. */
-  bodyMediaSnippet(pick: {
+  /** Media picked for the body, as Rust inserts it (`MediaPick`). A local file
+   * gets its path from bodyMediaValue; `url` (a CDN image) is used as is.
+   * Without `kind`, the file's extension decides. */
+  bodyMediaPick(pick: {
     absolutePath?: string | null;
     url?: string | null;
     kind?: string | null;
@@ -1039,7 +986,7 @@ export class DocumentSession {
     alt?: string | null;
     /** The file's name, which a link shows. */
     label?: string | null;
-  }): { snippet: string; kind: MarkdownMediaKind } {
+  }): { outputPath: string; label: string; kind: MarkdownMediaKind; alt: string | null } {
     const outputPath = pick.url
       ? pick.url
       : pick.absolutePath
@@ -1052,14 +999,8 @@ export class DocumentSession {
       : markdownMediaKind(pick.absolutePath ?? outputPath);
     const file = pick.absolutePath ?? outputPath.replace(/[?#].*$/, "");
     const label = pick.label || file.slice(file.lastIndexOf("/") + 1);
-    const html = markdownMediaHtml({ outputPath, label, kind });
-    if (html) return { snippet: html, kind };
-    if (kind === "image") {
-      const alt =
-        pick.alt ?? (label.includes(".") ? label.slice(0, label.lastIndexOf(".")) : label);
-      return { snippet: markdownImage(alt, outputPath), kind };
-    }
-    return { snippet: `[${markdownLabel(label)}](${markdownDestination(outputPath)})`, kind };
+    const named = label.includes(".") ? label.slice(0, label.lastIndexOf(".")) : label;
+    return { outputPath, label, kind, alt: kind === "image" ? (pick.alt ?? named) : null };
   }
 
   async referenceOptions(
@@ -1099,24 +1040,6 @@ export class DocumentSession {
 export function defaultLibraryMedia(library: MediaLibrary): MediaEntry {
   const input = library.base.replace(/^\.\//, "").replace(/^\/+|\/+$/g, "");
   return { name: `library:${library.collection}`, input, output: `/${input}` };
-}
-
-/** Alt or link text that stays one label: brackets and backslashes escaped,
- * line breaks folded (a newline would end the image's paragraph). */
-function markdownLabel(text: string): string {
-  return text.replace(/[\\[\]]/g, "\\$&").replace(/\s*[\r\n]+\s*/g, " ");
-}
-
-/** A link or image destination; one with spaces, parentheses or angle
- * brackets (a document-relative path keeps its file's name as is) goes in
- * `<…>`, as CommonMark allows. */
-function markdownDestination(path: string): string {
-  if (!/[\s()<>]/.test(path)) return path;
-  return `<${path.replace(/[<>]/g, (character) => encodeURIComponent(character))}>`;
-}
-
-function markdownImage(alt: string, src: string): string {
-  return `![${markdownLabel(alt)}](${markdownDestination(src)})`;
 }
 
 /** An absolute path with `.` and `..` segments resolved; null when it

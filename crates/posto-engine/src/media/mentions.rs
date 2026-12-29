@@ -50,11 +50,10 @@ impl MentionedImage {
                 .next()
                 .is_none_or(|next| next.is_whitespace() || "\"'`)>?#,]".contains(next));
             let before = &text[..start];
-            let from = before
-                .char_indices()
-                .rfind(|(_, c)| c.is_whitespace() || "\"'`(<,[".contains(*c))
-                .map_or(0, |(index, c)| index + c.len_utf8());
-            ends && self.is_at(document, &format!("{}{name}", &before[from..]))
+            ends && starts(before).any(|from| {
+                let reference = format!("{}{name}", &before[from..]);
+                self.is_at(document, &reference)
+            })
         })
     }
 
@@ -108,6 +107,37 @@ impl MentionedImage {
     }
 }
 
+/// Where the address that a text ends in can start: the nearest place first. Folders can
+/// have spaces, commas and brackets in their names, so if it isn't whole yet, it goes on
+/// up to what it's in: quotes, brackets, or the value of a field.
+fn starts(text: &str) -> impl Iterator<Item = usize> + '_ {
+    const LONGEST: usize = 1000;
+    let mut is_done = false;
+    let mut is_first = true;
+    let places = text.char_indices().rev().take(LONGEST);
+    let places = places.take_while(|(_, c)| *c != '\n');
+    let places = places.filter(|(_, c)| c.is_whitespace() || "\"'`(<,[".contains(*c));
+    let places = places.map_while(move |(at, c)| {
+        if is_done {
+            return None;
+        }
+        let from = at + c.len_utf8();
+        let is_whole = text[from..].starts_with(['.', '/', '@', '~', '#']);
+        let is_value = c == ' ' && text[..at].ends_with([':', '-']);
+        let is_next = c == ' ' && text[..at].ends_with(',');
+        let opens = "\"'`(<[".contains(c) || is_value || is_next;
+        is_done = is_whole || "\"`<".contains(c) || is_value;
+        let counts = std::mem::take(&mut is_first) || opens || is_whole;
+        Some(counts.then_some(from))
+    });
+    let found: Vec<usize> = places.flatten().collect();
+    // Nothing before it on its line.
+    let alone = found
+        .is_empty()
+        .then(|| text.rfind('\n').map_or(0, |at| at + 1));
+    found.into_iter().chain(alone)
+}
+
 /// Whether `id` is a value in the document: in quotes, or a whole value of its
 /// fields. As a mere word it could be about anything.
 pub(super) fn has_value(document: &str, text: &str, id: &str) -> bool {
@@ -140,7 +170,7 @@ fn holds(value: &Value, text: &str) -> bool {
     }
 }
 
-fn normalized(path: &Path) -> PathBuf {
+pub(crate) fn normalized(path: &Path) -> PathBuf {
     let mut whole = PathBuf::new();
     for part in path.components() {
         match part {
@@ -173,6 +203,23 @@ pub fn decoded(text: &str) -> String {
     unescape(&unescape(text))
 }
 
+/// Whether the file at this path mentions an image. Reads it.
+fn mentions(image: &MentionedImage, path: &str) -> bool {
+    let text = posto_backend::fs::read_text_file(path.to_string());
+    text.is_ok_and(|text| image.in_document(path, &text))
+}
+
+/// The site's documents that mention an image, each once.
+pub fn documents_with(image: &MentionedImage, groups: &[FileGroup]) -> Vec<String> {
+    let files = groups.iter().flat_map(|group| &group.files);
+    let mut paths: Vec<_> = files.map(|file| file.path.clone()).collect();
+    // One data file has many entries.
+    let mut seen = std::collections::HashSet::new();
+    paths.retain(|path| seen.insert(path.clone()));
+    paths.retain(|path| mentions(image, path));
+    paths
+}
+
 /// The pages of the documents that mention an image. One that isn't certain has
 /// to be served to be real.
 pub fn document_routes(
@@ -182,12 +229,9 @@ pub fn document_routes(
 ) -> Vec<FileRoute> {
     let pages = |path: String| {
         let pages = routes.routes_of(&path);
-        let text = (!pages.is_empty()).then(|| posto_backend::fs::read_text_file(path.clone()));
-        let mentioned = matches!(text, Some(Ok(text)) if image.in_document(&path, &text));
-        if mentioned {
-            pages
-        } else {
-            Vec::new()
+        match !pages.is_empty() && mentions(image, &path) {
+            true => pages,
+            false => Vec::new(),
         }
     };
     let site = list_site(&image.root, groups);
@@ -236,6 +280,40 @@ mod tests {
         assert!(!has("![Sea](./fjord.png)"));
         assert!(!has("see fjord.png"));
         assert!(!has("![Sea](../../media/north/fjord.png.txt)"));
+    }
+
+    #[test]
+    fn folders_can_have_any_name() {
+        let in_folder = |folder: &str, text: &str| {
+            let image = MentionedImage {
+                root: "/site".into(),
+                path: Some(format!("/site/public/{folder}/cat.png")),
+                ..MentionedImage::default()
+            };
+            image.in_document("/site/src/posts/trip/index.md", text)
+        };
+        assert!(in_folder("a b", "![](/a%20b/cat.png)"));
+        assert!(in_folder("a b", "![](</a b/cat.png>)"));
+        assert!(in_folder("a b", "cover: /a b/cat.png"));
+        assert!(in_folder("a,b", "![](/a,b/cat.png)"));
+        assert!(in_folder("a b", "gallery: [a b/cat.png, c.png]"));
+        assert!(in_folder("a b", "gallery: [c.png, a b/cat.png]"));
+        assert!(in_folder("a (b)", "<img src=\"/a (b)/cat.png\">"));
+        // What's before an address isn't a folder that ".." leaves.
+        let beside = MentionedImage {
+            path: Some("/site/src/posts/trip/images/cat.png".into()),
+            root: "/site".into(),
+            ..MentionedImage::default()
+        };
+        let document = "/site/src/posts/trip/index.md";
+        for text in [
+            "![a](../../images/cat.png)",
+            "<img src=\"../../images/cat.png\">",
+            "cover: ../../images/cat.png",
+        ] {
+            assert!(!beside.in_document(document, text), "{text}");
+        }
+        assert!(!in_folder("photos", "# See old/photos/cat.png"));
     }
 
     #[test]
@@ -314,5 +392,32 @@ mod tests {
         let routes = document_routes(&image, &groups, &index);
         let routes: Vec<_> = routes.iter().map(|route| route.route.as_str()).collect();
         assert_eq!(routes, ["/works/0"]);
+    }
+
+    #[test]
+    fn finds_the_documents_with_an_image() {
+        let dir = tempfile::tempdir().unwrap();
+        let root = dir.path().to_text();
+        let write = |name: &str, text: &str| {
+            std::fs::write(dir.path().join(name), text).unwrap();
+            FileEntry {
+                path: format!("{root}/{name}"),
+                ..FileEntry::default()
+            }
+        };
+        let files = vec![
+            write("a.md", "![A cat](https://cdn.example.com/cat.png)"),
+            write("b.md", "No cat"),
+        ];
+        let group = FileGroup {
+            files: [files.clone(), files].concat(),
+            ..FileGroup::default()
+        };
+        let image = MentionedImage {
+            root: root.clone(),
+            url: Some("https://cdn.example.com/cat.png".into()),
+            ..MentionedImage::default()
+        };
+        assert_eq!(documents_with(&image, &[group]), [format!("{root}/a.md")]);
     }
 }

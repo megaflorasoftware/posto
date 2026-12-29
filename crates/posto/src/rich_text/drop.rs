@@ -553,7 +553,7 @@ mod tests {
     }
 
     fn holds(node: &posto_richtext::model::Node) -> bool {
-        crate::rich_text::components::is_container(node, false)
+        posto_engine::body::components::is_container(node, false)
     }
 
     /// Two cards side by side in a grid, with a third below the grid.
