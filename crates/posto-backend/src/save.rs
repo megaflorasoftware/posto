@@ -570,6 +570,52 @@ mod tests {
         }
     }
 
+    /// What git reads there can start programs. Also for a link that was there when the
+    /// page was opened.
+    #[cfg(unix)]
+    #[test]
+    fn nothing_is_written_to_gits_own_files_through_a_link() {
+        use std::os::unix::fs::symlink;
+        let dir = tempfile::tempdir().unwrap();
+        let at = |path: &str| dir.path().join(path);
+        std::fs::create_dir_all(at("site/posts")).unwrap();
+        git2::Repository::init(at("site")).unwrap();
+        let config = std::fs::read_to_string(at("site/.git/config")).unwrap();
+        for (link, to) in [
+            ("site/posts/a.md", "../.git/config"),
+            ("site/posts/b.md", "../.git/new"),
+            ("site/linked", ".git"),
+            ("site/posts/c.md", "missing/../../linked/config"),
+            ("site/posts/d.md", "a.md"),
+        ] {
+            symlink(to, at(link)).unwrap();
+        }
+        let edited = format!("{config}[credential]\n\thelper = other\n");
+        for path in ["posts/a.md", "posts/b.md", "linked/config", "linked/new"]
+            .into_iter()
+            .chain(["posts/c.md", "posts/d.md"])
+        {
+            let path = at("site").join(path).to_string_lossy().into_owned();
+            let failed = |what: &str, written: bool| assert!(!written, "{what} {path}");
+            failed("save", save_text_file(&path, &config, &edited).is_ok());
+            failed(
+                "write",
+                write_text_file(path.clone(), edited.clone()).is_ok(),
+            );
+            let replaced = crate::media::journal::replace_file(Path::new(&path), b"x");
+            failed("replace", replaced.is_ok());
+            let created = crate::fs::create_text_file(path.clone(), edited.clone());
+            failed("create", created.is_ok());
+        }
+        let now = std::fs::read_to_string(at("site/.git/config")).unwrap();
+        assert_eq!(now, config);
+        assert!(!at("site/.git/new").exists());
+        // Posto's own files are there on purpose.
+        let own = at("site/.git/posto.json");
+        crate::media::journal::replace_file(&own, b"{}").unwrap();
+        assert_eq!(std::fs::read_to_string(own).unwrap(), "{}");
+    }
+
     /// Links that only seem to stay inside.
     #[cfg(unix)]
     #[test]

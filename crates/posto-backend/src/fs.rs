@@ -586,8 +586,32 @@ pub fn read_text_file_optional(path: String) -> Result<Option<String>, String> {
     }
 }
 
-/// The file that `path` stands for, if it's a link: also when that is gone.
+/// The file that `path` stands for, if it's a link: also when that is gone. Fails for one
+/// that leads into git's own folder, where what's written can start programs.
 pub(crate) fn link_target(path: &Path) -> std::io::Result<PathBuf> {
+    let target = followed(path)?;
+    let is_git = |part: Component| part.as_os_str().eq_ignore_ascii_case(".git");
+    let in_git = |path: &Path| path.components().any(is_git);
+    if !in_git(path) {
+        // As much of it as is there. A folder that isn't would be made, and can then lead
+        // anywhere.
+        let there = target
+            .ancestors()
+            .find_map(|part| Some((part, part.canonicalize().ok()?)));
+        let goes_up = there.as_ref().is_some_and(|(part, _)| {
+            let missing = target.strip_prefix(part).unwrap_or(&target);
+            missing
+                .components()
+                .any(|part| part == Component::ParentDir)
+        });
+        if goes_up || in_git(&target) || there.is_some_and(|(_, found)| in_git(&found)) {
+            return Err(std::io::Error::other("it's a link to a file of git's own"));
+        }
+    }
+    Ok(target)
+}
+
+fn followed(path: &Path) -> std::io::Result<PathBuf> {
     // As many as Linux follows.
     const MOST: usize = 40;
     let mut path = path.to_path_buf();
@@ -697,6 +721,7 @@ fn reject_hidden(path: &str) -> Result<(), String> {
 pub fn create_text_file(path: String, content: String) -> Result<(), String> {
     use std::io::Write;
     reject_hidden(&path)?;
+    link_target(Path::new(&path)).map_err(|e| format!("Failed to create {path}: {e}"))?;
     // A collection's first entry may need its folder.
     if let Some(dir) = Path::new(&path).parent() {
         std::fs::create_dir_all(dir).map_err(|e| format!("Failed to create {path}: {e}"))?;
@@ -2080,7 +2105,12 @@ mod tests {
         assert!(TransactionReservation::acquire(&locks, &[&other_metadata, &image]).is_err());
 
         drop(paired);
-        assert!(TransactionReservation::acquire(&locks, &[&image, &metadata]).is_ok());
+        // Programs that other tests start have it for a moment, until they run.
+        let end = std::time::Instant::now() + std::time::Duration::from_secs(5);
+        while let Err(error) = TransactionReservation::acquire(&locks, &[&image, &metadata]) {
+            assert!(std::time::Instant::now() < end, "{error}");
+            std::thread::sleep(std::time::Duration::from_millis(10));
+        }
     }
 
     #[test]
