@@ -93,11 +93,14 @@ fn clear_button(request: &ImageRequest) -> Button {
         })
 }
 
-/// Whether opening a folder can start something: apps are folders on a Mac, and a site can
-/// come with one and name it for its media.
-fn can_start(folder: &Path) -> bool {
-    let real = folder.canonicalize();
-    cfg!(target_os = "macos") && real.map_or(true, |real| real.extension().is_some())
+/// Shows a folder in the file manager. Not by opening it on a Mac: apps are folders there,
+/// under any name, and a site can come with one for its media.
+fn show_folder(folder: &Path, cx: &App) {
+    if cfg!(target_os = "macos") {
+        cx.reveal_path(folder);
+    } else {
+        cx.open_with_system(folder);
+    }
 }
 
 fn open_folder_button(label: &'static str, folder: String) -> Button {
@@ -106,10 +109,8 @@ fn open_folder_button(label: &'static str, folder: String) -> Button {
         .label(label)
         .on_click(move |_, window, cx| {
             let path = Path::new(&folder);
-            if path.is_dir() && can_start(path) {
-                cx.reveal_path(path);
-            } else if path.is_dir() {
-                cx.open_with_system(path);
+            if path.is_dir() {
+                show_folder(path, cx);
             } else {
                 notify_error("That folder doesn't exist yet.", window, cx);
             }
@@ -901,21 +902,5 @@ impl Render for ImageNodeDialog {
                         .on_click(cx.listener(|this, _, window, cx| this.save(window, cx))),
                 ),
             )
-    }
-}
-
-#[cfg(all(test, target_os = "macos"))]
-mod tests {
-    use super::can_start;
-
-    #[test]
-    fn apps_are_not_opened_as_folders() {
-        let dir = tempfile::tempdir().unwrap();
-        let at = |name: &str| dir.path().join(name);
-        std::fs::create_dir(at("photos")).unwrap();
-        std::fs::create_dir(at("Photos.app")).unwrap();
-        std::os::unix::fs::symlink("Photos.app", at("pictures")).unwrap();
-        assert!(!can_start(&at("photos")));
-        assert!(can_start(&at("Photos.app")) && can_start(&at("pictures")));
     }
 }
