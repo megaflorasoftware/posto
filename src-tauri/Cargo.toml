@@ -3,7 +3,7 @@
 
 [package]
 name = "posto"
-version = "0.11.2"
+version = "0.12.0"
 description = "Posto's Tauri mobile app, for Android."
 authors = ["you"]
 edition = "2021"
