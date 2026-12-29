@@ -162,11 +162,11 @@ pub fn check_environment(backend: &Backend, root: String) -> Result<EnvCheck, St
         let packages = dependency_root(path);
         let pm = package_manager(packages);
         let needs_install = needs_install(&root);
-        // Yarn starts what a site's own settings name, whatever it's asked, and nobody
-        // has agreed to that yet.
+        // Yarn and pnpm start what a site's own files name, whatever they're asked, and
+        // nobody has agreed to that yet.
         let own = backend.dirs().data_dir().ok();
         let own = own.filter(|own| std::fs::create_dir_all(own).is_ok());
-        let folder = match pm == "yarn" && needs_install {
+        let folder = match needs_install {
             true => own.unwrap_or_else(std::env::temp_dir),
             false => packages.to_path_buf(),
         };
@@ -441,35 +441,36 @@ mod tests {
 
     #[cfg(unix)]
     #[test]
-    fn yarn_is_only_asked_in_a_site_that_is_installed() {
+    fn package_managers_are_only_asked_in_a_site_that_is_installed() {
         use std::os::unix::fs::PermissionsExt as _;
-        let dir = tempfile::tempdir().unwrap();
-        let (site, app) = (dir.path().join("site"), dir.path().join("app"));
-        let backend = Backend::new(crate::AppDirs::in_root(&app));
-        let (yarn, asked) = (
-            corepack_shim_dir(&backend).unwrap().join("yarn"),
-            dir.path().join("asked"),
-        );
-        std::fs::create_dir_all(&site).unwrap();
-        std::fs::create_dir_all(yarn.parent().unwrap()).unwrap();
-        let script = format!("#!/bin/sh\npwd -P > '{}'\necho 4.9.1\n", asked.display());
-        std::fs::write(&yarn, script).unwrap();
-        std::fs::set_permissions(&yarn, std::fs::Permissions::from_mode(0o755)).unwrap();
-        let package = r#"{"dependencies":{"astro":"7"}}"#;
-        std::fs::write(site.join("package.json"), package).unwrap();
-        std::fs::write(site.join("yarn.lock"), "").unwrap();
+        for (manager, lockfile) in [("yarn", "yarn.lock"), ("pnpm", "pnpm-lock.yaml")] {
+            let dir = tempfile::tempdir().unwrap();
+            let (site, app) = (dir.path().join("site"), dir.path().join("app"));
+            let backend = Backend::new(crate::AppDirs::in_root(&app));
+            let program = corepack_shim_dir(&backend).unwrap().join(manager);
+            let asked = dir.path().join("asked");
+            std::fs::create_dir_all(&site).unwrap();
+            std::fs::create_dir_all(program.parent().unwrap()).unwrap();
+            let script = format!("#!/bin/sh\npwd -P > '{}'\necho 4.9.1\n", asked.display());
+            std::fs::write(&program, script).unwrap();
+            std::fs::set_permissions(&program, std::fs::Permissions::from_mode(0o755)).unwrap();
+            let package = r#"{"dependencies":{"astro":"7"}}"#;
+            std::fs::write(site.join("package.json"), package).unwrap();
+            std::fs::write(site.join(lockfile), "").unwrap();
 
-        let asked_in = || {
-            let node = check_environment(&backend, site.to_text()).unwrap().node;
-            let node = node.unwrap();
-            assert_eq!(node.package_manager_version.as_deref(), Some("4.9.1"));
-            let folder = std::fs::read_to_string(&asked).unwrap();
-            (node.needs_install, PathBuf::from(folder.trim_end()))
-        };
-        let data = app.join("data").canonicalize().unwrap();
-        assert_eq!(asked_in(), (true, data));
-        std::fs::create_dir(site.join("node_modules")).unwrap();
-        assert_eq!(asked_in(), (false, site.canonicalize().unwrap()));
+            let asked_in = || {
+                let node = check_environment(&backend, site.to_text()).unwrap().node;
+                let node = node.unwrap();
+                assert_eq!(node.package_manager, manager);
+                assert_eq!(node.package_manager_version.as_deref(), Some("4.9.1"));
+                let folder = std::fs::read_to_string(&asked).unwrap();
+                (node.needs_install, PathBuf::from(folder.trim_end()))
+            };
+            let data = app.join("data").canonicalize().unwrap();
+            assert_eq!(asked_in(), (true, data));
+            std::fs::create_dir(site.join("node_modules")).unwrap();
+            assert_eq!(asked_in(), (false, site.canonicalize().unwrap()));
+        }
     }
 
     #[test]
