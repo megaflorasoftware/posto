@@ -439,6 +439,39 @@ mod tests {
         assert_eq!(manager(&named("vlt@1.0.0"), &["yarn.lock"]), "yarn");
     }
 
+    #[cfg(unix)]
+    #[test]
+    fn yarn_is_only_asked_in_a_site_that_is_installed() {
+        use std::os::unix::fs::PermissionsExt as _;
+        let dir = tempfile::tempdir().unwrap();
+        let (site, app) = (dir.path().join("site"), dir.path().join("app"));
+        let backend = Backend::new(crate::AppDirs::in_root(&app));
+        let (yarn, asked) = (
+            corepack_shim_dir(&backend).unwrap().join("yarn"),
+            dir.path().join("asked"),
+        );
+        std::fs::create_dir_all(&site).unwrap();
+        std::fs::create_dir_all(yarn.parent().unwrap()).unwrap();
+        let script = format!("#!/bin/sh\npwd -P > '{}'\necho 4.9.1\n", asked.display());
+        std::fs::write(&yarn, script).unwrap();
+        std::fs::set_permissions(&yarn, std::fs::Permissions::from_mode(0o755)).unwrap();
+        let package = r#"{"dependencies":{"astro":"7"}}"#;
+        std::fs::write(site.join("package.json"), package).unwrap();
+        std::fs::write(site.join("yarn.lock"), "").unwrap();
+
+        let asked_in = || {
+            let node = check_environment(&backend, site.to_text()).unwrap().node;
+            let node = node.unwrap();
+            assert_eq!(node.package_manager_version.as_deref(), Some("4.9.1"));
+            let folder = std::fs::read_to_string(&asked).unwrap();
+            (node.needs_install, PathBuf::from(folder.trim_end()))
+        };
+        let data = app.join("data").canonicalize().unwrap();
+        assert_eq!(asked_in(), (true, data));
+        std::fs::create_dir(site.join("node_modules")).unwrap();
+        assert_eq!(asked_in(), (false, site.canonicalize().unwrap()));
+    }
+
     #[test]
     fn a_workspaces_packages_are_installed_at_its_top_or_beside_each_site() {
         let dir = tempfile::tempdir().unwrap();
